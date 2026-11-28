@@ -406,3 +406,68 @@ func (keyless) Models(context.Context, llm.Credentials) ([]string, error) { retu
 type verifiedOnly struct{ keyless }
 
 func (verifiedOnly) Verified() string { return "signed in" }
+
+// The retry after a broken connection must not land on the connection that
+// broke: every agent shares one pool, so reusing it would fail them together.
+func TestRetryUsesADifferentConnection(t *testing.T) {
+	fast(t)
+	var mu sync.Mutex
+	var addrs []string
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		hits++
+		n := hits
+		addrs = append(addrs, r.RemoteAddr)
+		mu.Unlock()
+		if n == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, sse)
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := openaiAdapter().Stream(context.Background(), llm.Credentials{BaseURL: srv.URL + "/v1"}, llm.Turn{Model: "m"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(addrs) != 2 || addrs[0] == addrs[1] {
+		t.Fatalf("requests came from %v; the retry reused the broken connection", addrs)
+	}
+}
+
+// An answer that says "busy" leaves the connection good, so the retry keeps
+// using it: a fresh connection per attempt would cost a handshake every time.
+func TestRetryAfter503KeepsTheConnection(t *testing.T) {
+	fast(t)
+	var mu sync.Mutex
+	var addrs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		addrs = append(addrs, r.RemoteAddr)
+		n := len(addrs)
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, sse)
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := openaiAdapter().Stream(context.Background(), llm.Credentials{BaseURL: srv.URL + "/v1"}, llm.Turn{Model: "m"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(addrs) != 2 || addrs[0] != addrs[1] {
+		t.Fatalf("requests came from %v; a 503 opened a new connection", addrs)
+	}
+}
