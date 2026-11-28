@@ -30,6 +30,7 @@ import (
 	"github.com/devark28/xhaos/app/danger"
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/llm/retry"
 	"github.com/devark28/xhaos/app/policy"
 	"github.com/devark28/xhaos/app/provider"
 	"github.com/devark28/xhaos/app/sandbox"
@@ -40,10 +41,13 @@ import (
 )
 
 // Delta is a live, unpersisted text chunk of an agent's reply in progress.
+// Reset, with no Text, says the draft so far is void: the call failed
+// part-way and is being tried again from the start.
 type Delta struct {
 	WorkspaceID string `json:"workspaceId"`
 	AgentID     int64  `json:"agentId"`
 	Text        string `json:"text"`
+	Reset       bool   `json:"reset,omitempty"`
 }
 
 // Notifier delivers live-only notifications (not part of the event log).
@@ -626,7 +630,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 		}
 
 		_ = r.agents.SetStatus(ws, id, agent.StatusRunning)
-		res, err := adapter.Stream(ctx, creds, turn, func(text string) { r.notify(Delta{WorkspaceID: ws, AgentID: id, Text: text}) })
+		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
 		r.count(ws, a, kind, usage.Turn, res)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1006,6 +1010,30 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 		return errors.New("the model returned an empty summary")
 	}
 	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: strings.TrimSpace(res.Text), Covers: cut, Seen: len(conv)})
+}
+
+// stream makes one model call of an agent's turn, telling the owner about a
+// retry instead of failing the turn: a provider that is briefly busy or a
+// connection that resets costs a short wait, not the agent.
+func (r *Runner) stream(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, turn llm.Turn) (llm.Result, error) {
+	ctx = retry.WithReporter(ctx, func(n retry.Note) {
+		if n.Restarted {
+			// Part of the reply arrived before the failure: the new attempt
+			// streams it again from the start, so the draft is cleared.
+			r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Reset: true})
+		}
+		_ = r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromSystem,
+			Body: fmt.Sprintf("Model call failed (%s), retrying in %s (attempt %d/%d)", n.Reason, roundWait(n.Wait), n.Attempt+1, n.Max)})
+	})
+	return adapter.Stream(ctx, creds, turn, func(text string) { r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Text: text}) })
+}
+
+// roundWait says a backoff wait the way the owner should read it.
+func roundWait(d time.Duration) string {
+	if d < time.Second {
+		return "a moment"
+	}
+	return fmt.Sprintf("%d s", int(d.Round(time.Second)/time.Second))
 }
 
 // count records a call's tokens (a failed count is logged, never fatal).
