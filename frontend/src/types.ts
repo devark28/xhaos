@@ -239,6 +239,7 @@ export interface Delta {
   workspaceId: string;
   agentId: number;
   text: string;
+  reset?: boolean; // the draft is void: the call is being retried from the start
 }
 
 export interface Provider {

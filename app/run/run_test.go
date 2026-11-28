@@ -32,6 +32,7 @@ import (
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/llm/openai"
+	"github.com/devark28/xhaos/app/llm/retry"
 	"github.com/devark28/xhaos/app/llm/sim"
 	"github.com/devark28/xhaos/app/mcp"
 	"github.com/devark28/xhaos/app/policy"
@@ -89,8 +90,10 @@ func setupIn(t *testing.T, root string, reply func(llm.Turn) (llm.Result, error)
 	t.Helper()
 	h := &harness{fake: &fake{reply: reply}}
 	opts := backend.Options{
-		Root:     root,
-		Adapters: []llm.Adapter{h.fake},
+		Root: root,
+		// Wrapped as in the server, so a test sees the same retry policy the
+		// real adapters get (a transient failure is waited out, not fatal).
+		Adapters: []llm.Adapter{retry.New(h.fake)},
 		Publish:  func(e eventlog.Event) { h.mu.Lock(); h.events = append(h.events, e); h.mu.Unlock() },
 		Notify:   func(d run.Delta) { h.mu.Lock(); h.deltas = append(h.deltas, d); h.mu.Unlock() },
 	}
@@ -2349,5 +2352,65 @@ func TestSpawnChoosesAConfiguredModel(t *testing.T) {
 		if x.ParentID == a.ID && x.Model != "small" {
 			t.Fatalf("subagent model = %q", x.Model)
 		}
+	}
+}
+
+// A provider that resets the connection on the first call must not end the
+// agent's turn: the call is retried, the owner sees one short note about it,
+// and the turn finishes normally.
+func TestTransientModelFailureIsRetried(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	h := setup(t, func(turn llm.Turn) (llm.Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		switch {
+		case calls == 1:
+			return llm.Result{}, errors.New("Post \"https://api.example/v1/chat/completions\": read tcp 10.0.0.2:53412->10.0.0.3:443: read: connection reset by peer")
+		case calls == 2:
+			return llm.Result{}, errors.New("no capacity available")
+		}
+		return llm.Result{Text: "answered after two retries", StopReason: "end_turn"}, nil
+	})
+	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}})
+	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Prompt: "hi", Provider: "f", Model: "m1"})
+	h.waitStatus(t, a.ID, agent.StatusComplete)
+
+	got := strings.Join(transcript(t, h), "\n")
+	if !strings.Contains(got, "answered after two retries") {
+		t.Fatalf("the turn did not finish:\n%s", got)
+	}
+	if strings.Contains(got, "Model call failed") {
+		t.Fatalf("a retried call was reported as a failure:\n%s", got)
+	}
+	if n := strings.Count(got, "retrying in"); n != 2 {
+		t.Fatalf("notes = %d, want one per retry:\n%s", n, got)
+	}
+	if !strings.Contains(got, "model call failed (connection reset), retrying in") || !strings.Contains(got, "(attempt 2/6)") || !strings.Contains(got, "(attempt 3/6)") {
+		t.Fatalf("notes do not say what the owner needs:\n%s", got)
+	}
+}
+
+// A failure that is not transient (a rejected request) still ends the turn
+// with "Model call failed", and is not tried again.
+func TestRejectedModelCallIsNotRetried(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	h := setup(t, func(llm.Turn) (llm.Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return llm.Result{}, errors.New("400: invalid_request_error: model does not exist")
+	})
+	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}})
+	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Prompt: "hi", Provider: "f", Model: "m1"})
+	h.waitStatus(t, a.ID, agent.StatusAttention)
+	got := strings.Join(transcript(t, h), "\n")
+	if !strings.Contains(got, "Model call failed") || strings.Contains(got, "retrying in") {
+		t.Fatalf("transcript:\n%s", got)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
 	}
 }

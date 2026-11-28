@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	sdkparam "github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 
 	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/llm/retry"
 )
 
 const Kind = "anthropic"
@@ -28,7 +30,14 @@ type Adapter struct {
 func (Adapter) Kind() string { return Kind }
 
 func (a Adapter) client(creds llm.Credentials) sdk.Client {
-	opts := []option.RequestOption{option.WithAPIKey(creds.APIKey)}
+	// The client's pool drops a connection that broke under a retried call,
+	// and the SDK's own retries are off: package retry decides, in one place,
+	// what is retried and for how long.
+	opts := []option.RequestOption{
+		option.WithAPIKey(creds.APIKey),
+		option.WithHTTPClient(retry.Client()),
+		option.WithMaxRetries(0),
+	}
 	if creds.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(creds.BaseURL))
 	}
@@ -83,7 +92,7 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		}
 	}
 	if err := stream.Err(); err != nil {
-		return llm.Result{}, err
+		return llm.Result{}, statusError(err)
 	}
 	var text strings.Builder
 	var calls []llm.ToolCall
@@ -110,6 +119,17 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		CacheWriteTokens: msg.Usage.CacheCreationInputTokens,
 		OutputTokens:     msg.Usage.OutputTokens,
 	}, nil
+}
+
+// statusError keeps an API error's HTTP status, so the retry policy can tell
+// a busy or overloaded provider (retried) from a rejected request (not). A
+// stream that dies without one keeps its own error.
+func statusError(err error) error {
+	var apiErr *sdk.Error
+	if errors.As(err, &apiErr) && apiErr.StatusCode != 0 {
+		return &retry.StatusError{Code: apiErr.StatusCode, RetryAfter: retry.ParseRetryAfter(apiErr.Response.Header), Err: err}
+	}
+	return err
 }
 
 // params converts the conversation. Consecutive user messages (tool results,

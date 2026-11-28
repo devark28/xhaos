@@ -267,6 +267,12 @@ export function applyDelta(view: Workspace, delta: Delta): number | null {
   // Text that arrives after the agent stopped running belongs to a reply
   // already saved; it must not bring the streamed draft back.
   if (!agent || delta.workspaceId !== view.id || agent.status !== 'running') return null;
+  // A reset means the call failed part-way and is being tried again: the
+  // draft it had streamed is void, so the restarted call starts empty.
+  if (delta.reset) {
+    delete agent.live;
+    return agent.id;
+  }
   agent.live = (agent.live || '') + delta.text;
   return agent.id;
 }
