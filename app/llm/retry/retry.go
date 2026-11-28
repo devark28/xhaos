@@ -127,6 +127,10 @@ var transientHints = []string{
 	"no such host", "http2:", "goaway", "stream error", "overloaded",
 	"rate limit", "rate_limit", "internal server error", "bad gateway",
 	"service unavailable", "gateway timeout",
+	// A provider with no room right now (OpenRouter says it in these words,
+	// with no status code to go by).
+	"no capacity", "at capacity", "capacity available", "server busy",
+	"no healthy upstream", "try again later", "temporarily unable",
 }
 
 // Transient reports whether err is worth another attempt, and how long the

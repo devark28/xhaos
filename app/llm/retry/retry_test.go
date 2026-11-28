@@ -141,7 +141,8 @@ func TestStatusClassification(t *testing.T) {
 		}
 	}
 	texts := []string{"read tcp: connection reset by peer", "unexpected EOF", "http2: server sent GOAWAY and closed",
-		"stream error: stream ID 3; INTERNAL_ERROR", "i/o timeout", "connection refused", "overloaded_error"}
+		"stream error: stream ID 3; INTERNAL_ERROR", "i/o timeout", "connection refused", "overloaded_error",
+		"no capacity available", "503: No capacity available for model"}
 	for _, text := range texts {
 		if _, ok := retry.Transient(errors.New(text)); !ok {
 			t.Errorf("%q should be retried", text)
@@ -337,6 +338,22 @@ func TestStreamCutMidReplyIsRetriedAndReported(t *testing.T) {
 	}
 	if notes[0].Reason != "connection closed" {
 		t.Fatalf("reason = %q", notes[0].Reason)
+	}
+}
+
+// "no capacity available" arrives as text, with no status to go by: it is a
+// busy provider, so the call is tried again instead of ending the turn.
+func TestNoCapacityIsRetried(t *testing.T) {
+	fast(t)
+	a := &adapter{f: func(n int) (llm.Result, error) {
+		if n < 3 {
+			return llm.Result{}, errors.New("no capacity available")
+		}
+		return llm.Result{Text: "ok"}, nil
+	}}
+	res, err := retry.New(a).Stream(context.Background(), llm.Credentials{}, llm.Turn{Model: "m"}, nil)
+	if err != nil || res.Text != "ok" || a.count() != 3 {
+		t.Fatalf("result = %+v, %v after %d attempts", res, err, a.count())
 	}
 }
 

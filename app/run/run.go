@@ -1023,7 +1023,7 @@ func (r *Runner) stream(ctx context.Context, ws string, a agent.Agent, adapter l
 			r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Reset: true})
 		}
 		_ = r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromSystem,
-			Body: fmt.Sprintf("Model call failed (%s), retrying in %s (attempt %d/%d)", n.Reason, roundWait(n.Wait), n.Attempt+1, n.Max)})
+			Body: fmt.Sprintf("model call failed (%s), retrying in %s (attempt %d/%d)", n.Reason, roundWait(n.Wait), n.Attempt+1, n.Max)})
 	})
 	return adapter.Stream(ctx, creds, turn, func(text string) { r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Text: text}) })
 }
