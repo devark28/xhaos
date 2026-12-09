@@ -52,8 +52,8 @@ export function NewAgentForm() {
           </select>
         </label>
         <span {...stylex.props(f.grow)} />
-        <Button id="cancel-new-agent" onClick={closeNewAgent}>Cancel</Button>
-        <Button variant="send" type="submit" id="start-agent" disabled={!backend || !options.length}>Start agent</Button>
+        <Button id="cancel-new-agent" onClick={closeNewAgent} sx={f.action}>Cancel</Button>
+        <Button variant="send" type="submit" id="start-agent" disabled={!backend || !options.length} sx={f.action}>Start agent</Button>
       </div>
     </form>
   );
@@ -63,7 +63,9 @@ const f = stylex.create({
   root: { display: 'flex', flexDirection: 'column', gap: 8, marginInline: 16, marginBottom: 10, padding: 10, flexShrink: 0, borderWidth: 1, borderStyle: 'solid', borderColor: colors.brandLine, borderRadius: 4, backgroundColor: colors.card },
   task: { width: '100%', boxSizing: 'border-box', resize: 'vertical', minHeight: 54, padding: 8, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, borderRadius: 3, backgroundColor: colors.input, color: colors.text, fontFamily: fonts.mono, fontSize: 11, lineHeight: 1.6 },
   row: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  label: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, color: colors.textFaint },
-  select: { maxWidth: 200, fontSize: 10, color: colors.textSub, backgroundColor: colors.input, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, borderRadius: 3, paddingBlock: 4, paddingInline: 4 },
+  label: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 10, color: colors.textFaint },
+  select: { minWidth: 0, maxWidth: 200, fontSize: 10, color: colors.textSub, backgroundColor: colors.input, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, borderRadius: 3, paddingBlock: 4, paddingInline: 4 },
   grow: { flexGrow: 1 },
+  // Buttons keep their text on one line and their width; the row wraps instead.
+  action: { flexShrink: 0, whiteSpace: 'nowrap' },
 });
