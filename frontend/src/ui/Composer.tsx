@@ -261,7 +261,8 @@ const form = stylex.create({
     backgroundColor: 'transparent',
   },
   dragging: { backgroundColor: colors.attached },
-  input: { flexGrow: 1, flexShrink: 0, flexBasis: '1.65em', minHeight: '1.65em', maxHeight: 180, overflowY: 'auto', padding: 0, fontFamily: fonts.mono },
+  // Three rows at least; it grows with the text up to maxHeight, then scrolls.
+  input: { flexGrow: 1, flexShrink: 0, flexBasis: '4.95em', minHeight: '4.95em', maxHeight: 220, overflowY: 'auto', padding: 0, fontFamily: fonts.mono },
   targets: { display: 'flex', gap: 6, flexWrap: 'nowrap', overflow: 'auto', maxHeight: 32, flexShrink: 0 },
   recipient: { display: 'inline-flex', alignItems: 'center', gap: 7, paddingBlock: 4, paddingInline: 7, borderRadius: 3, backgroundColor: colors.selected, fontSize: 10, flexShrink: 0, maxWidth: 270 },
   ellipsis: { whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' },
