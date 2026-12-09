@@ -9,13 +9,13 @@ The owner supervises agents today from Claude Code through the MCP endpoint (`ap
 start them, message them, answer their questions, wait for events. The supervisor chat does the same from
 inside Xhaos, so no outside client is needed. It does not replace MCP: both work on the same agents at once.
 
-## The panel: "left panel" means the side panel
+## The panel: "left panel" means the existing side panel
 
-The page has two columns: the work column (composer on top, agents below) and the **side panel** with the
-tabs Questions, Files, Channels, Boards, Memories, Nodes and Settings. The request calls the second one the
-"left panel". The code calls it the right-hand side panel (30% of the width), and it is the only panel
-that holds those tabs, so that is the one used here. If the owner meant moving it, it is one grid change
-in `App.tsx`; nothing else here depends on the side.
+The page has two columns: the work column (agents, with a one-line header) and the **side panel** with the
+tabs Supervisor, Questions, Files, Channels, Boards, Memories, Nodes and Settings. The request calls the panel
+"left"; the owner confirmed it means this existing side panel, which sits on the **right** (30% of the width), as on
+main. The chat is a tab of it. Nothing moves: an earlier attempt to put the panel on the left, with a setting for
+its side, was reverted.
 
 ## Decision 1: what the supervisor is
 
