@@ -546,18 +546,21 @@ func (s *Service) Create(req CreateRequest) (Agent, error) {
 				return fmt.Errorf("%w: a subagent works in its parent's project", apperr.Invalid)
 			}
 			req.ProjectID = parent.ProjectID
-		} else if req.ProjectID == 0 {
+		} else if req.ProjectID == 0 && req.Role != RoleSupervisor {
 			first, err := project.First(tx, req.WorkspaceID)
 			if err != nil {
 				return err
 			}
 			req.ProjectID = first
 		}
-		if req.ProjectID == 0 {
+		// A supervisor chat works in no folder: its tools are Xhaos's own.
+		if req.ProjectID == 0 && req.Role != RoleSupervisor {
 			return fmt.Errorf("%w: add a project (a folder for the agent to work in) in the Files tab first", apperr.Invalid)
 		}
-		if _, err := project.Get(tx, req.WorkspaceID, req.ProjectID); err != nil {
-			return err
+		if req.ProjectID != 0 {
+			if _, err := project.Get(tx, req.WorkspaceID, req.ProjectID); err != nil {
+				return err
+			}
 		}
 		if req.Policy != nil {
 			p = *req.Policy

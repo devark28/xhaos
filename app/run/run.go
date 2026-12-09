@@ -13,12 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/devark28/xhaos/app/attachment"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/classifier"
 	"github.com/devark28/xhaos/app/danger"
 	"github.com/devark28/xhaos/app/egress"
@@ -70,6 +71,9 @@ type Runner struct {
 	// Extras add tools beyond the built-in ones (MCP servers, channels and
 	// spawn_agent). Their calls pass the same gate as the built-in tools.
 	Extras []ExternalTools
+	// Profiles give agents with a role their own system prompt and tools
+	// (the supervisor chat). Agents without one get the usual.
+	Profiles map[string]Profile
 	// OnFinal, when set, receives an agent's final answer when a turn ends
 	// with one (channels use it to report a subagent's result to its parent).
 	OnFinal func(a agent.Agent, answer string)
@@ -118,16 +122,50 @@ type ExternalTools interface {
 	Execute(ctx context.Context, workspaceID string, a agent.Agent, call tool.Call) (string, error)
 }
 
+// Profile is what an agent's role changes: its system prompt, the tools only
+// it has, and which of the usual tools it keeps. The role's tools pass the
+// same policy gate as every other tool, and its agent has no project folder.
+type Profile struct {
+	// System is the system prompt (fixed per agent, like SystemPrompt).
+	System func(a agent.Agent) string
+	// Tools are the role's own tools; no other agent lists or runs them.
+	Tools ExternalTools
+	// Keep says which of the usual tools (built-in, channels, memory...) the
+	// role keeps; the others are neither listed nor run.
+	Keep func(name string) bool
+}
+
+// profile is the profile of the agent's role, if it has one.
+func (r *Runner) profile(a agent.Agent) (Profile, bool) {
+	if a.Role == "" {
+		return Profile{}, false
+	}
+	p, ok := r.Profiles[a.Role]
+	return p, ok
+}
+
 // specs lists every tool an agent in the workspace can call.
-func (r *Runner) specs(ws string) []llm.Tool {
+func (r *Runner) specs(ws string, a agent.Agent) []llm.Tool {
 	specs := append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...)
 	for _, x := range r.Extras {
 		specs = append(specs, x.Specs(ws)...)
 	}
+	if p, ok := r.profile(a); ok {
+		specs = slices.DeleteFunc(specs, func(t llm.Tool) bool { return !p.Keep(t.Name) })
+		if p.Tools != nil {
+			specs = append(specs, p.Tools.Specs(ws)...)
+		}
+	}
 	return specs
 }
 
-func (r *Runner) extra(name string) ExternalTools {
+// extra is the source of a tool the agent may call, or nil for a built-in
+// tool. A name the agent's role does not keep has no source and no built-in
+// either: prepare refuses it.
+func (r *Runner) extra(a agent.Agent, name string) ExternalTools {
+	if p, ok := r.profile(a); ok && p.Tools != nil && p.Tools.Owns(name) {
+		return p.Tools
+	}
 	if (attachTools{r}).Owns(name) {
 		return attachTools{r}
 	}
@@ -143,7 +181,10 @@ func (r *Runner) extra(name string) ExternalTools {
 }
 
 func (r *Runner) prepare(root, ws string, a agent.Agent, c llm.ToolCall) (tool.Call, error) {
-	if x := r.extra(c.Name); x != nil {
+	if p, ok := r.profile(a); ok && !(p.Tools != nil && p.Tools.Owns(c.Name)) && !p.Keep(c.Name) {
+		return tool.Call{ID: c.ID, Name: c.Name}, fmt.Errorf("%s is not a tool this chat has", c.Name)
+	}
+	if x := r.extra(a, c.Name); x != nil {
 		return x.Prepare(ws, a, c)
 	}
 	call, err := tool.Prepare(root, c)
@@ -355,7 +396,7 @@ func (r *Runner) execute(ctx context.Context, root, ws string, a agent.Agent, ca
 // run runs a call: an extra tool, a sealed command (with secrets), or a
 // built-in tool.
 func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call tool.Call, noNet bool) (string, error) {
-	if x := r.extra(call.Name); x != nil {
+	if x := r.extra(a, call.Name); x != nil {
 		return x.Execute(ctx, ws, a, call)
 	}
 	if len(call.Secrets) > 0 {
@@ -377,6 +418,9 @@ func (r *Runner) Catalog() []tool.Info {
 
 // rootFor is the folder an agent's tools work in.
 func (r *Runner) rootFor(a agent.Agent) (string, error) {
+	if _, ok := r.profile(a); ok {
+		return "", nil // a role with its own tools works in no folder
+	}
 	if a.ProjectID == 0 || r.ProjectRoot == nil {
 		return "", errors.New("this agent has no project; its tools have no folder to work in")
 	}
@@ -595,6 +639,9 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 			return
 		}
 		system := SystemPrompt(a, root)
+		if p, ok := r.profile(a); ok {
+			system = p.System(a)
+		}
 		if r.Memories != nil {
 			system += "\n\n" + r.Memories(ws)
 		}
@@ -603,7 +650,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 				system += "\n\n" + index
 			}
 		}
-		turn := llm.Turn{Model: a.Model, System: system, Tools: r.specs(ws)}
+		turn := llm.Turn{Model: a.Model, System: system, Tools: r.specs(ws, a)}
 		prefix := Prefix(turn)
 		start, madeAt := 0, 0
 		if last != nil {
