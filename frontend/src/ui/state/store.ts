@@ -17,7 +17,7 @@ enableMapSet();
 
 export type Layout = 'grid' | 'three' | 'list';
 export type Mode = 'message' | 'draw';
-export type PanelKind = 'questions' | 'files' | 'memories' | 'channels' | 'boards' | 'providers' | 'history' | 'status' | 'help' | 'settings' | 'tools' | 'layout' | 'btw' | 'nodes';
+export type PanelKind = 'questions' | 'files' | 'memories' | 'channels' | 'boards' | 'providers' | 'history' | 'status' | 'help' | 'settings' | 'tools' | 'layout' | 'btw' | 'nodes' | 'supervisor';
 export interface Panel { kind: PanelKind; section?: string; editId?: string; channelId?: string; message?: string; testing?: string; loading?: boolean }
 export type Btw = { question: string; pending?: boolean; answer?: string; error?: string };
 export type SlashCommand = [name: string, description: string, usage: string];
@@ -70,6 +70,11 @@ export interface State {
   transcribingSince: number; // when the take was sent (ms since the epoch), 0 when idle
   dictationEnabled: boolean | null; // whether the server has a speech sidecar; null until it has said
   btw: Btw | null; // the latest side question
+  chatId: number | null; // the supervisor chat the panel shows (state/supervisor.ts); null: the newest
+  chatFresh: boolean; // New chat: an empty chat, the next message starts it
+  chatHistory: boolean; // the chat tab shows the list of earlier chats
+  chatDelete: number | null; // the chat the delete dialog is open for
+  newAgentOpen: boolean; // the New agent form
   toast: { message: string; id: number } | null;
 
   questionAgentId: number | null;
@@ -117,7 +122,7 @@ function initial(): State {
     // Sample agents: a Developer mode tool (backend page only), off unless turned on there.
     showSamples: (() => { try { return localStorage.getItem('xhaos-samples') === 'on' && JSON.parse(localStorage.getItem('xhaos-appearance') || '{}').developer === 'on'; } catch { return false; } })(),
     mode: 'message',
-    panel: { kind: 'questions' },
+    panel: { kind: 'supervisor' },
     selected: new Set(),
     composerModelId: loadModelChoice(),
     pendingFiles: [],
@@ -130,6 +135,11 @@ function initial(): State {
     transcribingSince: 0,
     dictationEnabled: null,
     btw: null,
+    chatId: null,
+    chatFresh: false,
+    chatHistory: false,
+    chatDelete: null,
+    newAgentOpen: false,
     toast: null,
     questionAgentId: null,
     knownQuestionBatches: new Set(),

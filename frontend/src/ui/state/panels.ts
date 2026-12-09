@@ -14,12 +14,16 @@ import { isNarrow } from '../narrow.ts';
 export function openPanel(kind: PanelKind, args: Omit<Panel, 'kind'> = {}) { update(s => { s.panel = { kind, ...args }; if (isNarrow()) s.mobileView = 'panel'; }); }
 // showAgentsView goes back to the agents (phones; a no-op elsewhere).
 export function showAgentsView() { update(s => { s.mobileView = 'agents'; }); }
-export function showMessageComposer() { update(s => { s.mode = 'message'; }); focusComposer(); }
+// Ctrl/Cmd+K: back to the chat's text box, with the agents showing.
+export function showMessageComposer() { update(s => { s.mode = 'message'; }); selectPanel('supervisor'); }
+// showAgents is the work column's Agents switch: back from Draw.
+export function showAgents() { update(s => { s.mode = 'message'; }); }
 export function showDraw() { update(s => { s.mode = 'draw'; if (s.boardId !== null) delete s.boardChanges[s.boardId]; }); }
 // selectPanel shows a tab's panel in the side panel (which is always open).
 // Settings also refreshes the MCP server count it shows.
 export function selectPanel(kind: PanelKind) {
   if (kind === 'questions') showQuestions(get().questionAgentId);
+  else if (kind === 'supervisor') { openPanel('supervisor'); focusComposer(); }
   else if (kind === 'tools') showTools();
   else if (kind === 'files') showFiles();
   else if (kind === 'settings') { openPanel('settings'); if (connected()) refreshMcp(); }

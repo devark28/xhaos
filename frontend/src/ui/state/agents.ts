@@ -112,8 +112,7 @@ export async function restore(id: number) {
 
 // Ctrl/Cmd+Alt+N and bare /new: detach recipients so Enter creates a new agent.
 export function focusNewAgent() {
-  update(s => { s.selected.clear(); s.mode = 'message'; });
-  focusComposer();
+  update(s => { s.selected.clear(); s.mode = 'message'; s.newAgentOpen = true; });
 }
 
 // serverIds lists the IDs of attachments stored on the backend.
