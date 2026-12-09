@@ -95,7 +95,7 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
 - **Mobile.** The chat is a tab in the bottom navigation bar like the others; the composer sits above the bar. The
   keyboard handling and the zoom (`dvh / zoom`) follow the existing panels.
 - **Firefox and Chrome.** The editor is the existing `<xhaos-input>`. Scroll-follow uses the same `useFollow` as the transcripts
-  (explicit scrolling, not CSS scroll anchoring, which the two browsers treat differently). Checked in both.
+  (explicit scrolling, not CSS scroll anchoring, which the two browsers treat differently). **Not yet checked in a browser**: see "Not verified" below.
 
 ## Limits, stated up front
 
@@ -131,3 +131,8 @@ for one answer and the second sees it already answered), `app/supervisor` (start
 
 Not done: Firefox and Zen were not tried (see below); the supervisor does not run between the owner's messages;
 the chat has no rename.
+
+Not verified: the page was never opened in a browser. Chrome and Firefox could not start in the build sandbox
+(creating a Unix socket is denied, which Chrome needs at launch; the Firefox here is a snap that exits at once). So the
+layout, the mobile view, Firefox/Zen and the look of the chat are unchecked; only the types, the bundle build,
+the logic tests and the backend flow driven over HTTP are. Open the page and look before merging.
