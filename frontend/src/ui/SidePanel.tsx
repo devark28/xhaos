@@ -1,5 +1,4 @@
-// The side panel: a full-height column (on the left by default; Settings →
-// Appearance moves it to the right), always open at 30% of
+// The side panel: a full-height column on the right, always open at 30% of
 // the width. Its tab icons stay in one place, at the top; a tab switches
 // what the panel shows. On narrow screens it sits below the agents.
 import * as stylex from '@stylexjs/stylex';
@@ -29,7 +28,7 @@ const tabs: { kind: PanelKind; id: string; icon: IconName; label: string; also?:
 // The /btw answer's tab, shown while there is one.
 const btwTab: (typeof tabs)[number] = { kind: 'btw', id: 'show-btw', icon: 'aside', label: 'Side answer (/btw)' };
 
-export function SidePanel({ left = false }: { left?: boolean }) {
+export function SidePanel() {
   const kind = useApp(s => s.panel.kind);
   const hasBtw = useApp(s => s.btw !== null);
   const pending = useApp(s => pendingQuestionsIn(s).length);
@@ -39,7 +38,7 @@ export function SidePanel({ left = false }: { left?: boolean }) {
   const view = useApp(s => s.mobileView);
   const agentsView = narrow && view === 'agents';
   return (
-    <aside id="side" aria-label="Side panel" {...stylex.props(side.root, left && side.onLeft, narrow && side.phone, agentsView && side.phoneHidden)}>
+    <aside id="side" aria-label="Side panel" {...stylex.props(side.root, narrow && side.phone, agentsView && side.phoneHidden)}>
       {/* On a phone the tabs are a navigation bar at the bottom, with the agents first. */}
       <nav aria-label="Panels" {...stylex.props(side.tabs, narrow && side.phoneNav)}>
         {narrow
@@ -79,8 +78,6 @@ const side = stylex.create({
     borderColor: colors.lineFaint,
     backgroundColor: colors.bg,
   },
-  // On the left: the border runs down its right edge, and it sits in the first column.
-  onLeft: { gridColumn: 1, gridRow: 1, borderLeftWidth: 0, borderRightWidth: { default: 1, [breakpoints.tablet]: 0 } },
   tabs: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, height: 44, flexShrink: 0, paddingInline: 10 },
   tab: { position: 'relative', width: 30, height: 30, padding: 0 },
   attention: { color: colors.brand },

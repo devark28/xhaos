@@ -50,7 +50,6 @@ export interface State {
   openDirs: Set<string>; // expanded "projectId:dir" keys in the Files panel
 
   layout: Layout;
-  side: 'left' | 'right'; // the side panel's side (Settings → Appearance)
   agentsOnly: boolean; // full screen for the agents: no composer, no side panel
   search: string;
   collapsed: Set<number>;
@@ -115,7 +114,6 @@ function initial(): State {
     boardChanges: {},
     openDirs: new Set(),
     agentsOnly: false,
-    side: (() => { try { return JSON.parse(localStorage.getItem('xhaos-appearance') || '{}').side === 'right' ? 'right' as const : 'left' as const; } catch { return 'left' as const; } })(),
     layout: (() => { try { return (JSON.parse(localStorage.getItem('xhaos-appearance') || '{}').layout as Layout) || 'grid'; } catch { return 'grid' as Layout; } })(),
     search: '',
     collapsed: new Set(workspaces.flatMap(w => flatten(w.agents)).map(a => a.id)),

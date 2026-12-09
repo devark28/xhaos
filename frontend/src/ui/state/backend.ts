@@ -96,7 +96,7 @@ async function pullAppearance() {
       const a = { ...appearanceDefaults, ...stored };
       saveAppearance(a); applyAppearance(a);
       const samples = get().showSamples && a.developer === 'on';
-      update(s => { s.layout = a.layout; s.side = a.side === 'right' ? 'right' : 'left'; s.showSamples = samples; });
+      update(s => { s.layout = a.layout; s.showSamples = samples; });
       if (!samples) applySamples();
     } else {
       const local = loadAppearance();
