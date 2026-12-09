@@ -99,6 +99,7 @@ export interface Agent {
   sample?: boolean;
   questionBatch?: QuestionBatch;
   titleProposal?: TitleProposal; // the agent proposes a new title; it does not wait for the answer
+  createdAt?: string;
 }
 
 export interface ChannelMessage {

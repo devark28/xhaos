@@ -32,8 +32,8 @@ test('the current chat: the chosen one, else the newest that is not terminated, 
   const all = agents();
   assert.equal(currentChat(all, null)!.id, 4);
   assert.equal(currentChat(all, 3)!.id, 3);
-  assert.equal(currentChat(all, 5), null, 'a terminated chat is not brought back by its id');
-  assert.equal(currentChat(all, 99), null, 'a chosen chat that is gone: a blank one, not another chat');
+  assert.equal(currentChat(all, 5)!.id, 4, 'a terminated chat is not brought back by its id');
+  assert.equal(currentChat(all, 99)!.id, 4, 'a chosen chat that is gone: the newest one');
   assert.equal(currentChat(all, 3, true), null, 'New chat shows a blank one');
   assert.equal(currentChat(workers(all), null), null);
 });

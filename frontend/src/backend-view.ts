@@ -21,6 +21,7 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
     policy: agent.policy,
     danger: agent.danger || undefined,
     titleProposal: agent.titleProposal || undefined,
+    createdAt: agent.createdAt,
     archivedAt: agent.status === 'terminated' ? agent.createdAt : undefined,
     activity: [],
     children: [],

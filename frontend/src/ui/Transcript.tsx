@@ -177,7 +177,8 @@ function useFollow() {
   return ref;
 }
 
-export function Transcript({ agent, nested = false }: { agent: Agent; nested?: boolean }) {
+// fill: the chat's conversation, which takes the room it has instead of a card's 360px.
+export function Transcript({ agent, nested = false, fill = false }: { agent: Agent; nested?: boolean; fill?: boolean }) {
   const entries = agent.activity || [{ kind: 'assistant', text: agent.message || '' }];
   const ref = useFollow();
   // Older history loads as the top comes into view (or on a click), and the
@@ -203,7 +204,7 @@ export function Transcript({ agent, nested = false }: { agent: Agent; nested?: b
     if (el && fromBottom.current != null) { el.scrollTop = el.scrollHeight - fromBottom.current; fromBottom.current = null; }
   }, [firstSeq]); // only when older entries went in above
   return (
-    <div ref={ref} data-transcript={agent.id} aria-label={`Agent ${agent.id} activity`} {...stylex.props(styles.transcript, nested && styles.nested)}>
+    <div ref={ref} data-transcript={agent.id} aria-label={`Agent ${agent.id} activity`} {...stylex.props(styles.transcript, nested && styles.nested, fill && styles.fill)}>
       {agent.demo && <div {...stylex.props(styles.sample)}>Sample transcript · commands are illustrative</div>}
       {agent.older != null && <button ref={top} type="button" data-older onClick={earlier} {...stylex.props(styles.older)}>Earlier messages…</button>}
       {entries.map((entry, index) => <Entry key={entry.callId || (entry.seq != null ? `seq-${entry.seq}` : index)} entry={entry} agent={agent} />)}
@@ -233,6 +234,7 @@ const styles = stylex.create({
     scrollbarWidth: 'thin',
     scrollbarColor: `${colors.lineStrong} ${colors.card}`,
   },
+  fill: { maxHeight: 'none', flexGrow: 1, minHeight: 0, paddingInline: 12, paddingBottom: 8 },
   boardLine: { margin: 0, paddingBottom: 4, color: colors.textDim },
   boardLink: { backgroundColor: 'transparent', borderWidth: 0, padding: 0, cursor: 'pointer', color: colors.brand, fontFamily: 'inherit', fontSize: 'inherit', textDecoration: { default: 'none', ':hover': 'underline' } },
   nested: { paddingTop: 3, paddingInline: 9, paddingBottom: 9 },

@@ -16,12 +16,13 @@ export const workers = (agents: Agent[]): Agent[] => agents.filter(agent => !isS
 export const chats = (agents: Agent[]): Agent[] => agents.filter(isSupervisor).sort((a, b) => b.id - a.id);
 
 // currentChat is the chat the panel shows: the one chosen, when it is still
-// there; else the newest one that is not terminated. fresh (the New chat
-// button) shows an empty chat: the next message starts one.
+// there; else the newest one that is not terminated (after a reload, or when
+// the chosen one was deleted). fresh (the New chat button) shows an empty
+// chat: the next message starts one.
 export function currentChat(agents: Agent[], chosen: number | null, fresh = false): Agent | null {
   if (fresh) return null;
   const live = chats(agents).filter(chat => !chat.archivedAt && chat.status !== 'terminated');
-  return live.find(chat => chat.id === chosen) || (chosen === null ? live[0] : undefined) || null;
+  return live.find(chat => chat.id === chosen) || live[0] || null;
 }
 
 export interface Count { key: 'waiting' | 'running' | 'idle'; label: string; ids: number[] }
