@@ -82,6 +82,25 @@ test('status events and live deltas', () => {
   assert.equal(parent.activity.at(-1).kind, 'system');
 });
 
+test('a reset clears the half-streamed draft of a retried call', () => {
+  const view = viewFromSnapshot(snapshot);
+  const parent = view.agents[0];
+  applyEvent(view, { agentId: 1, kind: 'agent.status', data: { status: 'running' } });
+  applyDelta(view, { workspaceId: 'default', agentId: 1, text: 'Half an ans' });
+  assert.equal(parent.live, 'Half an ans');
+  // The call broke and is being tried again: the draft it made is void.
+  assert.equal(applyDelta(view, { workspaceId: 'default', agentId: 1, reset: true, text: '' }), 1);
+  assert.equal(parent.live, undefined);
+  applyDelta(view, { workspaceId: 'default', agentId: 1, text: 'The whole answer' });
+  assert.equal(parent.live, 'The whole answer');
+  // A reset for an agent that already stopped must not restart its draft
+  // (stopping dropped it already, at the status change).
+  applyEvent(view, { seq: 11, agentId: 1, kind: 'agent.status', data: { status: 'idle' } });
+  assert.equal(parent.live, undefined);
+  assert.equal(applyDelta(view, { workspaceId: 'default', agentId: 1, reset: true, text: '' }), null);
+  assert.equal(parent.live, undefined);
+});
+
 test('picker lists models of providers that have a key', () => {
   const choices = pickerChoices([
     { id: 'anthropic', kind: 'anthropic', name: 'Anthropic', hasKey: true, models: ['claude-opus-5-5', 'claude-haiku-5-5'] },

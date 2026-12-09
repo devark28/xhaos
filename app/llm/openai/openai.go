@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/llm/retry"
 )
 
 const Kind = "openai"
@@ -26,7 +27,8 @@ const Kind = "openai"
 const DefaultBaseURL = "https://api.openai.com/v1"
 
 type Adapter struct {
-	// Client sends the requests; nil uses http.DefaultClient.
+	// Client sends the requests; nil uses retry.Client(), whose pool drops a
+	// connection that broke under a retried call (see package retry).
 	Client *http.Client
 }
 
@@ -61,7 +63,7 @@ func (a Adapter) do(ctx context.Context, creds llm.Credentials, method, path str
 	}
 	client := a.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = retry.Client()
 	}
 	res, err := client.Do(req)
 	if err != nil {
@@ -70,7 +72,9 @@ func (a Adapter) do(ctx context.Context, creds llm.Credentials, method, path str
 	if res.StatusCode/100 != 2 {
 		defer res.Body.Close()
 		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return nil, apiError(res.Status, data)
+		// The status (and any Retry-After) tells the retry policy whether
+		// this is a busy server or a rejected request.
+		return nil, &retry.StatusError{Code: res.StatusCode, RetryAfter: retry.ParseRetryAfter(res.Header), Err: apiError(res.Status, data)}
 	}
 	return res, nil
 }
@@ -250,7 +254,7 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		args     strings.Builder
 	}
 	calls := map[int]*pending{}
-	finish := ""
+	finish, done := "", false
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
@@ -260,6 +264,7 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			done = true
 			break
 		}
 		var c chunk
@@ -308,6 +313,12 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 	}
 	if ctx.Err() != nil {
 		return llm.Result{}, ctx.Err()
+	}
+	if !done && finish == "" {
+		// The stream stopped without ending the reply (a dropped connection
+		// or a GOAWAY reads as a clean end of body): what arrived is half an
+		// answer, so the call is retried rather than saved as a finished one.
+		return llm.Result{}, errors.New("stream ended early: the connection closed before the reply finished")
 	}
 
 	out.Text = reply.String()

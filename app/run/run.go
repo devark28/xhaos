@@ -31,6 +31,7 @@ import (
 	"github.com/devark28/xhaos/app/danger"
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/llm/retry"
 	"github.com/devark28/xhaos/app/policy"
 	"github.com/devark28/xhaos/app/provider"
 	"github.com/devark28/xhaos/app/sandbox"
@@ -41,10 +42,13 @@ import (
 )
 
 // Delta is a live, unpersisted text chunk of an agent's reply in progress.
+// Reset, with no Text, says the draft so far is void: the call failed
+// part-way and is being tried again from the start.
 type Delta struct {
 	WorkspaceID string `json:"workspaceId"`
 	AgentID     int64  `json:"agentId"`
 	Text        string `json:"text"`
+	Reset       bool   `json:"reset,omitempty"`
 }
 
 // Notifier delivers live-only notifications (not part of the event log).
@@ -673,7 +677,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 		}
 
 		_ = r.agents.SetStatus(ws, id, agent.StatusRunning)
-		res, err := adapter.Stream(ctx, creds, turn, func(text string) { r.notify(Delta{WorkspaceID: ws, AgentID: id, Text: text}) })
+		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
 		r.count(ws, a, kind, usage.Turn, res)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -787,17 +791,19 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		default:
 			verdict, reason := a.Policy.Gate(call.Effect, call.Commit)
 			by := "policy"
-			// Dangerously allow: what would ask runs, except secrets and
-			// channels outside the family; git stays on its locked branch.
+			// Dangerously allow: what would ask runs, except secrets, channels outside
+			// the family, and deleting the owner's drawing; git stays on its locked branch.
 			if a.DangerActive(time.Now()) {
 				if why := lockBreak(a, call); why != "" {
 					verdict, reason = policy.Deny, why
-				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact {
+				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete {
 					verdict, reason, by = policy.Allow, "", "danger"
 				}
 			}
-			cc := classifier.Call{Name: call.Name, Effect: call.Effect, Commit: call.Commit, Command: call.Summary, Policy: a.Policy, Root: root}
-			creq = classifier.Request{Workspace: ws, Agent: a.ID, Project: root, Command: call.Summary}
+			// The project's own absolute path counts as inside it (tool.Relative); the command runs as written.
+			cmd := tool.Relative(root, call.Summary)
+			cc := classifier.Call{Name: call.Name, Effect: call.Effect, Commit: call.Commit, Command: cmd, Policy: a.Policy, Root: root}
+			creq = classifier.Request{Workspace: ws, Agent: a.ID, Project: root, Command: cmd}
 			if verdict == policy.Ask && r.Classifier != nil {
 				if name, ok := r.Classifier.List(creq, cc); ok { // the built-in list: no model
 					verdict, reason, by = policy.Allow, classifier.ReasonPrefix+classifier.ListReason(name), classifier.By
@@ -1051,6 +1057,30 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 		return errors.New("the model returned an empty summary")
 	}
 	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: strings.TrimSpace(res.Text), Covers: cut, Seen: len(conv)})
+}
+
+// stream makes one model call of an agent's turn, telling the owner about a
+// retry instead of failing the turn: a provider that is briefly busy or a
+// connection that resets costs a short wait, not the agent.
+func (r *Runner) stream(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, turn llm.Turn) (llm.Result, error) {
+	ctx = retry.WithReporter(ctx, func(n retry.Note) {
+		if n.Restarted {
+			// Part of the reply arrived before the failure: the new attempt
+			// streams it again from the start, so the draft is cleared.
+			r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Reset: true})
+		}
+		_ = r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromSystem,
+			Body: fmt.Sprintf("model call failed (%s), retrying in %s (attempt %d/%d)", n.Reason, roundWait(n.Wait), n.Attempt+1, n.Max)})
+	})
+	return adapter.Stream(ctx, creds, turn, func(text string) { r.notify(Delta{WorkspaceID: ws, AgentID: a.ID, Text: text}) })
+}
+
+// roundWait says a backoff wait the way the owner should read it.
+func roundWait(d time.Duration) string {
+	if d < time.Second {
+		return "a moment"
+	}
+	return fmt.Sprintf("%d s", int(d.Round(time.Second)/time.Second))
 }
 
 // count records a call's tokens (a failed count is logged, never fatal).

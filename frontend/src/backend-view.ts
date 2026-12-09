@@ -33,7 +33,7 @@ const toolVerbs: Record<string, string> = {
   list_agents: 'List agents', get_agent: 'Look at', list_questions: 'List questions', wait_for_events: 'Wait for events', list_projects: 'List projects', list_models: 'List models',
   list_channels: 'List channels', read_channel: 'Read channel', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', send_message: 'Message', answer_question: 'Answer',
   post_channel: 'Post to channel', open_channel: 'Open channel with', list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',
-  board_list: 'List', board_read: 'Read', board_create: 'Create board', board_add_note: 'Add a note to', board_add_image: 'Add an image to', board_add_shapes: 'Add shapes to' };
+  board_list: 'List', board_read: 'Read', board_create: 'Create board', board_add_note: 'Add a note to', board_add_image: 'Add an image to', board_add_shapes: 'Add shapes to', board_edit: 'Edit' };
 const stateNotes: Record<string, string> = { pending: 'waiting for you', allowed: 'allowed', denied: 'denied', done: '', failed: 'failed' };
 
 // viaNote names who decided a call for the owner, if someone did: an MCP client by its token, or the supervisor chat.
@@ -281,6 +281,12 @@ export function applyDelta(view: Workspace, delta: Delta): number | null {
   // Text that arrives after the agent stopped running belongs to a reply
   // already saved; it must not bring the streamed draft back.
   if (!agent || delta.workspaceId !== view.id || agent.status !== 'running') return null;
+  // A reset means the call failed part-way and is being tried again: the
+  // draft it had streamed is void, so the restarted call starts empty.
+  if (delta.reset) {
+    delete agent.live;
+    return agent.id;
+  }
   agent.live = (agent.live || '') + delta.text;
   return agent.id;
 }
