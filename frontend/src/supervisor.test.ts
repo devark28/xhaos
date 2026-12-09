@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isSupervisor, workers, chats, currentChat, statusCounts, resolveChatSubmit, chatPlaceholder, lastWords } from './supervisor.ts';
+import { isSupervisor, workers, chats, currentChat, statusCounts, resolveChatSubmit, chatPlaceholder, lastWords, startedBy } from './supervisor.ts';
 import { viewFromSnapshot, applyEvent, viaNote } from './backend-view.ts';
 
 const snapshot = {
@@ -72,6 +72,13 @@ test('a model switch updates the agent without a reload', () => {
   assert.equal(chat.provider, 'anthropic');
   assert.equal(chat.model, 'claude-haiku-5-5');
   assert.notEqual(chat.modelLabel, 'scripted-fast');
+});
+
+test('an agent the supervisor started says so; the owner\'s own agents do not', () => {
+  assert.equal(startedBy({ activity: [{ kind: 'user', text: 'do it', via: 'supervisor' }, { kind: 'user', text: 'later', via: 'Claude Code' }] }), 'supervisor');
+  assert.equal(startedBy({ activity: [{ kind: 'assistant', text: 'hi' }, { kind: 'user', text: 'do it', via: 'Claude Code' }] }), 'Claude Code');
+  assert.equal(startedBy({ activity: [{ kind: 'user', text: 'do it' }] }), undefined);
+  assert.equal(startedBy({}), undefined);
 });
 
 test('what the supervisor did says so, apart from MCP clients', () => {

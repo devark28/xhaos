@@ -3,6 +3,7 @@
 // render the same way, nested.
 import { memo, type KeyboardEvent, type MouseEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
+import { startedBy } from '../supervisor.ts';
 import { hasPendingQuestions } from '../questions.ts';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
@@ -119,6 +120,13 @@ function QuestionSummary({ agent }: { agent: Agent }) {
   );
 }
 
+// "via supervisor" (or "via MCP · token") on an agent that was not started by the owner's own hand.
+function StartedBy({ agent }: { agent: Agent }) {
+  const by = startedBy(agent);
+  if (!by) return null;
+  return <span data-started-by={by} title={by === 'supervisor' ? 'Started by the supervisor chat' : `Started by an MCP client (token ${by})`} {...stylex.props(header.startedBy)}>{by === 'supervisor' ? 'via supervisor' : `via MCP · ${by}`}</span>;
+}
+
 // The header row, shared by cards and subagents.
 function Header({ agent, closed, nested }: { agent: Agent; closed: boolean; nested: boolean }) {
   const attached = useApp(s => s.selected.has(agent.id));
@@ -128,6 +136,7 @@ function Header({ agent, closed, nested }: { agent: Agent; closed: boolean; nest
       {nested && <span aria-hidden="true" {...stylex.props(header.branch)} />}
       <HeaderButton agent={agent} closed={closed} nested={nested} attached={attached} />
       <SubagentChips agent={agent} />
+      <StartedBy agent={agent} />
       <PolicyLabel agent={agent} />
       {!['idle', 'paused', 'terminated'].includes(agent.status) && <span {...stylex.props(header.status, nested && header.statusNested)}><Badge agent={agent} /></span>}
       <Disclosure agent={agent} closed={closed} />
@@ -195,6 +204,7 @@ export const AgentCard = memo(function AgentCard({ agent }: { agent: Agent }) {
 });
 
 const header = stylex.create({
+  startedBy: { flexShrink: 0, marginInline: 4, fontSize: 9.5, color: colors.textFaint, whiteSpace: 'nowrap' },
   // The whole header row highlights on hover, not just the title button.
   root: { display: 'flex', alignItems: 'center', borderRadius: 3, backgroundColor: { default: 'transparent', ':hover': colors.hover } },
   rootNested: { position: 'relative', minHeight: 32 },

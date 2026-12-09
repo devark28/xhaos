@@ -12,6 +12,12 @@ export const isSupervisor = (agent: Pick<Agent, 'role'>): boolean => agent.role 
 // workers are the agents the owner supervises: everything but the chats.
 export const workers = (agents: Agent[]): Agent[] => agents.filter(agent => !isSupervisor(agent));
 
+// startedBy names who started an agent when it was not the owner: the first
+// message it got says so (its Via). "supervisor", or an MCP token's name.
+export function startedBy(agent: Pick<Agent, 'activity'>): string | undefined {
+  return agent.activity?.find(item => item.kind === 'user')?.via;
+}
+
 // chats lists the supervisor chats, newest first.
 export const chats = (agents: Agent[]): Agent[] => agents.filter(isSupervisor).sort((a, b) => b.id - a.id);
 
