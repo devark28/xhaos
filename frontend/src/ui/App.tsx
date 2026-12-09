@@ -7,7 +7,10 @@ import { colors, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentCard, TerminateDialog } from './AgentCard.tsx';
-import { ComposerArea } from './Composer.tsx';
+import { WorkHeader } from './Composer.tsx';
+import { NewAgentForm } from './NewAgent.tsx';
+import { openNewAgent } from './state/supervisor.ts';
+import { workers } from '../supervisor.ts';
 import { useApp, workspaceOf, flushAfterCommit } from './state/store.ts';
 import { toggleCollapseAll, notifyAttention } from './state/agents.ts';
 import { setLayout, clearSearch, toggleAgentsOnly } from './state/panels.ts';
@@ -16,7 +19,7 @@ import { useNarrow } from './narrow.ts';
 
 // The bar above the agents: search context, expand/collapse all, columns.
 function AgentsToolbar() {
-  const agents = activeAgents(useApp(s => workspaceOf(s).agents));
+  const agents = activeAgents(workers(useApp(s => workspaceOf(s).agents)));
   const collapsed = useApp(s => s.collapsed);
   const layout = useApp(s => s.layout);
   const search = useApp(s => s.search);
@@ -26,6 +29,7 @@ function AgentsToolbar() {
     <div data-agents-toolbar {...stylex.props(board.toolbar)}>
       {search && <span {...stylex.props(board.search)}>Search: {search}<Button variant="icon" id="clear-search" aria-label="Clear search" onClick={clearSearch}><Icon name="close" size={12} /></Button></span>}
       <div {...stylex.props(board.tools)}>
+        <Button id="new-agent" aria-label="New agent" title="Start an agent in a project" onClick={openNewAgent}><Icon name="plus" size={12} /> New agent</Button>
         <Button id="collapse-all" onClick={toggleCollapseAll}>{agents.every(a => collapsed.has(a.id)) ? 'Expand' : 'Collapse'} all</Button>
         {!narrow && <>{/* a phone shows one column */}
           <Button variant="icon" data-layout="list" aria-label="One column" chosen={layout === 'list'} onClick={() => setLayout('list')}><Icon name="list" size={14} /></Button>
@@ -46,7 +50,7 @@ function AgentsSection() {
   const layout = useApp(s => (narrow ? 'list' : s.layout));
   const drawing = useApp(s => s.mode === 'draw');
   const query = search.toLowerCase();
-  const agents = useApp(s => workspaceOf(s).agents).filter(a => !a.archivedAt && activeAgents([a]).some(x => `${x.title} ${x.id}`.toLowerCase().includes(query)));
+  const agents = workers(useApp(s => workspaceOf(s).agents)).filter(a => !a.archivedAt && activeAgents([a]).some(x => `${x.title} ${x.id}`.toLowerCase().includes(query)));
   const columns = layout === 'list' ? 1 : layout === 'three' ? 3 : 2;
   // Independent sticky columns: recalculated after every render.
   useLayoutEffect(() => watchStickyColumns(scroller.current!, [...scroller.current!.querySelectorAll<HTMLElement>('[data-sticky-column]')]));
@@ -54,10 +58,11 @@ function AgentsSection() {
   return (
     <section aria-label="Agents" {...stylex.props(board.section, drawing && board.hidden)}>
       <AgentsToolbar />
+      <NewAgentForm />
       <div id="agents" ref={scroller} {...stylex.props(board.scroll)}>
       <div data-layout={layout} {...stylex.props(board.grid, layout === 'list' ? board.list : layout === 'three' ? board.three : board.two)}>
         {!agents.length
-          ? <div data-empty-board {...stylex.props(board.empty)}>{search ? 'No matching agents.' : 'No agents yet. Describe a task in the composer and press Enter.'}</div>
+          ? <div data-empty-board {...stylex.props(board.empty)}>{search ? 'No matching agents.' : 'No agents yet. Ask the supervisor to start one, or press New agent.'}</div>
           : Array.from({ length: columns }, (_, column) => (
             <div key={column} data-sticky-column={columns > 1 || undefined} {...stylex.props(board.column, columns > 1 && board.sticky)}>
               {agents.filter((_, index) => columns === 1 || index % columns === column).map(agent => <AgentCard key={agent.id} agent={agent} />)}
@@ -98,7 +103,7 @@ export function App() {
     <main data-mobile-view={narrow ? view : undefined} data-agents-only={only || undefined} {...stylex.props(page.main, narrow && page.phone, only && page.only)}>
       <div {...stylex.props(page.left, drawing && !narrow && page.drawing, narrow && page.phoneLeft, narrow && view === 'panel' && page.gone, only && page.onlyLeft)}>
         <section id="command-center" aria-label="Command center" {...stylex.props(page.command, drawing && page.clip)}>
-          <ComposerArea />
+          <WorkHeader />
         </section>
         <AgentsSection />
       </div>
@@ -122,9 +127,8 @@ const page = stylex.create({
     gridTemplateRows: { default: 'minmax(0, 1fr)', [breakpoints.tablet]: 'minmax(0, 1fr) calc(45dvh / var(--x-zoom, 1))' },
     backgroundColor: colors.bg,
   },
-  // A fixed-height command row, so the agents below never move when its
-  // content changes; drawing gives the sketch pad the whole column.
-  left: { minWidth: 0, minHeight: 0, display: 'grid', gridTemplateRows: 'max(170px, 26dvh) minmax(0, 1fr)' },
+  // A one-line header (logo, Agents / Draw); drawing gives the sketch pad the whole column.
+  left: { minWidth: 0, minHeight: 0, display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' },
   drawing: { gridTemplateRows: 'minmax(0, 1fr) 0', overflow: 'hidden' },
   // Phones: the agents and the open panel share one cell, one at a time,
   // above the navigation bar (SidePanel).
@@ -139,7 +143,7 @@ const page = stylex.create({
   // unmounted, so it reopens as it was).
   only: { gridTemplateColumns: 'minmax(0, 1fr)' },
   onlyLeft: { gridTemplateRows: '0 minmax(0, 1fr)' },
-  phoneLeft: { gridArea: 'view', gridTemplateRows: 'max(150px, 22dvh) minmax(0, 1fr)' },
+  phoneLeft: { gridArea: 'view', gridTemplateRows: 'auto minmax(0, 1fr)' },
   gone: { display: 'none' },
   command: { display: 'flex', flexDirection: 'column', minHeight: 0, paddingTop: 8, position: 'relative', zIndex: 5 },
   clip: { overflow: 'hidden' },
