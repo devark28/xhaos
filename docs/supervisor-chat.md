@@ -80,16 +80,22 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
 - **History.** Each chat is a supervisor agent. The header has "New chat" and a History button that swaps
   the conversation for a list of earlier chats as cards (title, date, last words), each opening, renaming
   inline or deleting with a confirm. The newest open chat is the current one, and it is restored after a reload.
-- **Provider switching.** The chat header has a 3-dots menu: Model (the providers and models set up), Approvals (the
-  same menu as an agent's), New chat. Changing the model keeps the transcript; replies from another provider
-  are replayed without their thinking blocks, which the runner already does when the prompt prefix changes.
-  The backend call is small: `Supervisor.SetModel(workspaceId, agentId, provider, model)`.
-- **Starting an agent in a project.** The old composer was the only way to create agents. The path stays, three ways:
-  1. The agents toolbar gets a **New agent** button, which opens a small form: project, model, task. It uses the
-     same create call as the composer did.
-  2. In the chat, `/new <task>` still creates an agent, and `#12 ` still attaches an agent so that the message goes to it directly,
+- **Provider switching.** It is about the agents that already exist. Every agent card's 3-dots menu has a **Model**
+  section (the providers and models set up) beside Approvals. The composer keeps its old borderless model dropdown
+  next to the attach button, as it was above the agents; with a chat open, choosing there also switches the chat's model.
+  The chat's own 3-dots menu has Approvals, New chat, Earlier chats and Delete, no second model list.
+  Changing the model keeps the transcript; replies from another provider are replayed without their thinking
+  blocks, which the runner already does when the prompt prefix changes. The backend call is small:
+  `agent.Service.SetModel(workspaceId, agentId, provider, model)`.
+- **Starting an agent in a project.** The old composer was the only way to create agents. The path stays, three ways
+  (a New agent button and form were tried and dropped: the owner did not want a box above the agents):
+  1. In the chat, `/new <task>` still creates an agent, and `#12 ` still attaches an agent so that the message goes to it directly,
      both unchanged.
+  2. Ctrl/Cmd+Alt+N detaches the recipients and focuses the chat's text box.
   3. Ask the supervisor to do it.
+- **Dictation.** The mic, the timer and the waveform live in the composer's bottom row, so they come with it into
+  the chat. While recording or transcribing the model dropdown hides to give the waveform the row, and the Supervisor
+  tab shows a dot if you switch to another tab meanwhile.
 - **The work column.** It keeps the agents and the toolbar, and a small header row (logo, workspace, an Agents / Draw switch).
   Draw keeps its canvas there; it never belonged to the composer's text box.
 - **Mobile.** The chat is a tab in the bottom navigation bar like the others; the composer sits above the bar. The
@@ -112,13 +118,13 @@ What landed, and what each piece reuses.
 | Piece | Where | Reuses |
 |---|---|---|
 | The supervisor is an ordinary agent, `Role = "Supervisor"`, no project | `app/agent` (`RoleSupervisor`, `Create` allows `ProjectID == 0` for it) | the agent table, events, `Message`, `Decide`, `Terminate`; the run loop |
-| Model switch from the 3-dots menu | `agent.Service.SetModel`, event `agent.model` | an event on the agent's log, so a reload and other tabs agree |
+| Model switch from an agent's 3-dots menu and the composer's dropdown | `agent.Service.SetModel`, event `agent.model` | an event on the agent's log, so a reload and other tabs agree |
 | Its tools | `app/mcpserver/local.go` (`Local`, `Supervisor = "supervisor"`) | the MCP endpoint's own `toolDef` run functions: one list, one implementation, no copy |
 | Its prompt and tool set | `app/run` `Profiles`, `app/supervisor` | `run.ExternalTools` (`Specs`, `Owns`, `Prepare`, `Execute`), as MCP servers plug in |
 | Approvals | `app/supervisor` maps read tools to `read` and acting tools to file-write effects | the policy `Gate` and the chat's own Approvals menu: nothing new |
 | Who did it | `Via = "supervisor"`; MCP clients see no supervisor chats | the `Via` field and the "via MCP" badge in `Transcript.tsx` |
 | Offline model | `sim` `supervisorTurn` | the scripted sim, so the whole path is testable without a provider |
-| UI | `SupervisorChat.tsx`, `state/supervisor.ts`, `supervisor.ts` (logic, tested), `NewAgent.tsx` | `Transcript`, `PolicyMenu`, `Confirm`, `ComposerForm`, `Agents.Create`/`Message`/`Terminate` |
+| UI | `SupervisorChat.tsx`, `state/supervisor.ts`, `supervisor.ts` (logic, tested) | `Transcript`, `PolicyMenu`, `Confirm`, `ComposerForm`, `Agents.Create`/`Message`/`Terminate` |
 
 Two things differ from the plan above:
 
