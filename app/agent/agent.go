@@ -43,7 +43,13 @@ const (
 	EventTool    = "agent.tool"
 	EventTitle   = "agent.title"  // a better title: the model's first, or a rename it proposed (title.go)
 	EventDanger  = "agent.danger" // dangerously allow turned on (data: Danger) or off (data: null)
+	EventModel   = "agent.model"  // the owner switched its provider or model (data: ModelData)
 )
+
+// RoleSupervisor marks an agent that is the owner's supervisor chat (package
+// supervisor). It is an ordinary agent in every other way; the page shows it
+// in the chat instead of the agents list, and MCP clients do not see it.
+const RoleSupervisor = "Supervisor"
 
 // Message authors.
 const (
