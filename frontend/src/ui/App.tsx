@@ -98,16 +98,17 @@ export function App() {
   const view = useApp(s => s.mobileView);
   const workspaceName = useApp(s => s.workspaceName);
   const only = useApp(s => s.agentsOnly) && !narrow && !drawing;
+  const sideLeft = useApp(s => s.side) === 'left' && !narrow && !only;
   if (!ready) return <Toast />;
   return (
-    <main data-mobile-view={narrow ? view : undefined} data-agents-only={only || undefined} {...stylex.props(page.main, narrow && page.phone, only && page.only)}>
-      <div {...stylex.props(page.left, drawing && !narrow && page.drawing, narrow && page.phoneLeft, narrow && view === 'panel' && page.gone, only && page.onlyLeft)}>
+    <main data-mobile-view={narrow ? view : undefined} data-agents-only={only || undefined} {...stylex.props(page.main, sideLeft && page.sideLeft, narrow && page.phone, only && page.only)}>
+      <div {...stylex.props(page.left, drawing && !narrow && page.drawing, narrow && page.phoneLeft, narrow && view === 'panel' && page.gone, only && page.onlyLeft, sideLeft && page.workRight)}>
         <section id="command-center" aria-label="Command center" {...stylex.props(page.command, drawing && page.clip)}>
           <WorkHeader />
         </section>
         <AgentsSection />
       </div>
-      <SidePanel />
+      <SidePanel left={sideLeft} />
       {/* The workspace's name, in the middle of the page at the logo's height. */}
       {workspaceName && <span id="workspace-name" title="This workspace" {...stylex.props(page.workspace)}>{workspaceName}</span>}
       <DangerDialog />
@@ -127,6 +128,9 @@ const page = stylex.create({
     gridTemplateRows: { default: 'minmax(0, 1fr)', [breakpoints.tablet]: 'minmax(0, 1fr) calc(45dvh / var(--x-zoom, 1))' },
     backgroundColor: colors.bg,
   },
+  // The side panel on the left (the default): it comes first in the row, the work after it.
+  sideLeft: { gridTemplateColumns: { default: '30% minmax(0, 1fr)', [breakpoints.tablet]: 'minmax(0, 1fr)' } },
+  workRight: { gridColumn: { default: 2, [breakpoints.tablet]: 1 }, gridRow: 1 },
   // A one-line header (logo, Agents / Draw); drawing gives the sketch pad the whole column.
   left: { minWidth: 0, minHeight: 0, display: 'grid', gridTemplateRows: 'auto minmax(0, 1fr)' },
   drawing: { gridTemplateRows: 'minmax(0, 1fr) 0', overflow: 'hidden' },

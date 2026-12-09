@@ -17,6 +17,7 @@ const choices: Choice<keyof Appearance>[] = [
   { key: 'scale', label: 'Text size', hint: 'Scales the whole interface.', options: sizes },
   { key: 'transcript', label: 'Transcript size', hint: 'On top of the text size, for agent transcripts only.', options: sizes },
   { key: 'layout', label: 'Columns', hint: 'How many columns of agent cards (also the buttons above them).', options: [['list', 'One'], ['grid', 'Two'], ['three', 'Three']] },
+  { key: 'side', label: 'Side panel', hint: 'Which side the chat, questions, files and the other tabs are on. The agents take the other side.', options: [['left', 'Left'], ['right', 'Right']] },
   { key: 'theme', label: 'Theme', options: [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']] },
   { key: 'accent', label: 'Accent', hint: 'For trying colours out; one will become the brand colour.', options: [['violet', 'Violet'], ['blue', 'Blue'], ['green', 'Green'], ['amber', 'Amber'], ['pink', 'Pink']] },
   { key: 'mono', label: 'Code font', hint: 'For transcripts, code and the message box. Bundled with Xhaos.', options: [['jetbrains', 'JetBrains Mono'], ['fira', 'Fira Code'], ['plex', 'IBM Plex Mono'], ['system', 'System monospace']] },
@@ -30,7 +31,7 @@ const choices: Choice<keyof Appearance>[] = [
 
 export function AppearanceSettings() {
   const [a, setA] = useState<Appearance>(loadAppearance);
-  const change = (next: Appearance) => { setA(next); saveAppearance(next); applyAppearance(next); void pushAppearance(next); update(s => { s.layout = next.layout; }); };
+  const change = (next: Appearance) => { setA(next); saveAppearance(next); applyAppearance(next); void pushAppearance(next); update(s => { s.layout = next.layout; s.side = next.side; }); };
   const layout = useApp(s => s.layout);
   if (layout !== a.layout) setA({ ...a, layout }); // changed with the buttons above the cards
   return <>
