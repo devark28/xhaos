@@ -570,10 +570,10 @@ func supervisorTurn(turn llm.Turn, e episode, id func(string) string) llm.Result
 	}
 	_ = json.Unmarshal([]byte(out), &la)
 	if len(la.Agents) == 0 {
-		return say("**Supervisor.** There are no agents yet. Tell me what to start.")
+		return say("There are no agents yet. Tell me what to start.")
 	}
 	var b strings.Builder
-	b.WriteString("**Supervisor.** The agents:\n\n")
+	b.WriteString("The agents:\n\n")
 	for _, a := range la.Agents {
 		fmt.Fprintf(&b, "- #%d %s: %s\n", int64(a.Number), a.Title, a.Status)
 	}
