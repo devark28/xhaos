@@ -72,20 +72,3 @@ export async function deleteChat() {
   if (get().chatId === id) { update(s => { s.chatId = null; }); keepChat(null); }
   toast('Chat deleted.');
 }
-
-// ---- the New agent form -------------------------------------------------------
-export function openNewAgent() { update(s => { s.selected.clear(); s.newAgentOpen = true; }); }
-export function closeNewAgent() { update(s => { s.newAgentOpen = false; }); }
-// startAgent makes a top-level agent in a project (0: the first) on a model.
-export async function startAgent(prompt: string, projectId: number, choiceId: string): Promise<boolean> {
-  const choice = modelOptions().find(c => c.id === choiceId) || currentChoice();
-  if (!connected()) { toast('Starting agents needs the Go backend.'); return false; }
-  if (!choice) { toast('Add a model provider first.'); showProviders(); return false; }
-  if (!prompt.trim()) { toast('Describe the task first.'); return false; }
-  try {
-    const agent = await call<Agent>('agent', 'Create', { idempotencyKey: idempotencyKey(), workspaceId: get().active, projectId, prompt: prompt.trim(), provider: choice.provider, model: choice.model });
-    update(s => { s.newAgentOpen = false; });
-    toast(`Agent #${agent.id} created.`);
-    return true;
-  } catch (error) { toast(`Could not create agent: ${errorText(error)}`); return false; }
-}

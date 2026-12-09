@@ -9,7 +9,7 @@ import { activeAgents, flatten, transition, restoreAgent, terminateAgent as mark
 import { update, get, workspace, workspaceOf, findAgent, findAgentIn, focusLater, toast, errorText, save } from './store.ts';
 import { call, connected, isSample, catchUp } from './backend.ts';
 import { clearComposer, currentChoice, focusComposer } from './composer.ts';
-import { showProviders } from './panels.ts';
+import { showProviders, selectPanel } from './panels.ts';
 import { projectName } from './projects.ts';
 import { projectConflict } from '../../composer-target.ts';
 import { terminateFlow } from '../../terminate-confirm.ts';
@@ -111,8 +111,10 @@ export async function restore(id: number) {
 }
 
 // Ctrl/Cmd+Alt+N and bare /new: detach recipients so Enter creates a new agent.
+// The chat's text box takes the words now, so with no recipient they go to the supervisor.
 export function focusNewAgent() {
-  update(s => { s.selected.clear(); s.mode = 'message'; s.newAgentOpen = true; });
+  update(s => { s.selected.clear(); s.mode = 'message'; });
+  selectPanel('supervisor');
 }
 
 // serverIds lists the IDs of attachments stored on the backend.

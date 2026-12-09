@@ -75,7 +75,6 @@ export interface State {
   chatFresh: boolean; // New chat: an empty chat, the next message starts it
   chatHistory: boolean; // the chat tab shows the list of earlier chats
   chatDelete: number | null; // the chat the delete dialog is open for
-  newAgentOpen: boolean; // the New agent form
   toast: { message: string; id: number } | null;
 
   questionAgentId: number | null;
@@ -141,7 +140,6 @@ function initial(): State {
     chatFresh: false,
     chatHistory: false,
     chatDelete: null,
-    newAgentOpen: false,
     toast: null,
     questionAgentId: null,
     knownQuestionBatches: new Set(),

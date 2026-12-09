@@ -8,8 +8,6 @@ import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentCard, TerminateDialog } from './AgentCard.tsx';
 import { WorkHeader } from './Composer.tsx';
-import { NewAgentForm } from './NewAgent.tsx';
-import { openNewAgent } from './state/supervisor.ts';
 import { workers } from '../supervisor.ts';
 import { useApp, workspaceOf, flushAfterCommit } from './state/store.ts';
 import { toggleCollapseAll, notifyAttention } from './state/agents.ts';
@@ -29,7 +27,6 @@ function AgentsToolbar() {
     <div data-agents-toolbar {...stylex.props(board.toolbar)}>
       {search && <span {...stylex.props(board.search)}>Search: {search}<Button variant="icon" id="clear-search" aria-label="Clear search" onClick={clearSearch}><Icon name="close" size={12} /></Button></span>}
       <div {...stylex.props(board.tools)}>
-        <Button id="new-agent" aria-label="New agent" title="Start an agent in a project" onClick={openNewAgent}><Icon name="plus" size={12} /> New agent</Button>
         <Button id="collapse-all" onClick={toggleCollapseAll}>{agents.every(a => collapsed.has(a.id)) ? 'Expand' : 'Collapse'} all</Button>
         {!narrow && <>{/* a phone shows one column */}
           <Button variant="icon" data-layout="list" aria-label="One column" chosen={layout === 'list'} onClick={() => setLayout('list')}><Icon name="list" size={14} /></Button>
@@ -58,11 +55,10 @@ function AgentsSection() {
   return (
     <section aria-label="Agents" {...stylex.props(board.section, drawing && board.hidden)}>
       <AgentsToolbar />
-      <NewAgentForm />
       <div id="agents" ref={scroller} {...stylex.props(board.scroll)}>
       <div data-layout={layout} {...stylex.props(board.grid, layout === 'list' ? board.list : layout === 'three' ? board.three : board.two)}>
         {!agents.length
-          ? <div data-empty-board {...stylex.props(board.empty)}>{search ? 'No matching agents.' : 'No agents yet. Ask the supervisor to start one, or press New agent.'}</div>
+          ? <div data-empty-board {...stylex.props(board.empty)}>{search ? 'No matching agents.' : 'No agents yet. Ask the supervisor to start one, or type /new and a task.'}</div>
           : Array.from({ length: columns }, (_, column) => (
             <div key={column} data-sticky-column={columns > 1 || undefined} {...stylex.props(board.column, columns > 1 && board.sticky)}>
               {agents.filter((_, index) => columns === 1 || index % columns === column).map(agent => <AgentCard key={agent.id} agent={agent} />)}
