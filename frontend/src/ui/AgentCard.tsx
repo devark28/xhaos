@@ -12,7 +12,8 @@ import { Transcript } from './Transcript.tsx';
 import { DecisionButtons, useNeedsDecision } from './Decisions.tsx';
 import { clearClick, onAttachKey, onToggleClick } from './clicks.ts';
 import { useApp, findAgentIn } from './state/store.ts';
-import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent } from './state/agents.ts';
+import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent, setAgentModel } from './state/agents.ts';
+import { modelOptions } from './state/composer.ts';
 import { showQuestions } from './state/panels.ts';
 import type { Agent } from '../types.ts';
 import { ConfirmDialog } from './Confirm.tsx';
@@ -78,6 +79,25 @@ function Disclosure({ agent, closed }: { agent: Agent; closed: boolean }) {
   );
 }
 
+// The agent's model, one radio per configured provider/model.
+function ModelItems({ agent, close }: { agent: Agent; close: (event: MouseEvent<HTMLElement>) => void }) {
+  useApp(s => s.providers); // the choices follow the providers
+  const options = modelOptions();
+  const now = `${agent.provider}/${agent.model}`;
+  if (!options.length) return null;
+  return (
+    <div data-agent-models={agent.id} role="group" aria-label={`Model for agent ${agent.id}`}>
+      <span {...stylex.props(menu.heading)}>Model</span>
+      {options.map(option => (
+        <Button key={option.id} variant="menu" role="menuitemradio" aria-checked={option.id === now} data-agent-model={option.id}
+          onClick={event => { close(event); void setAgentModel(agent.id, option.id); }}>
+          {option.id === now ? '● ' : '○ '}{option.label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
   const backend = useApp(s => s.backendVersion !== null);
   const close = (event: MouseEvent<HTMLElement>) => { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; };
@@ -89,6 +109,11 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
       <div {...stylex.props(menu.items)}>
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
+        {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
+        {backend && !agent.sample && agent.status !== 'terminated' && <>
+          <div role="separator" {...stylex.props(menu.divider)} />
+          <ModelItems agent={agent} close={close} />
+        </>}
         {/* Approvals: manual, auto, dangerously allow; access and commits (PolicyMenu.tsx). */}
         {backend && !agent.sample && agent.status !== 'terminated' && <>
           <div role="separator" {...stylex.props(menu.divider)} />
@@ -275,6 +300,7 @@ const header = stylex.create({
 });
 
 const menu = stylex.create({
+  heading: { display: 'block', paddingBlock: 4, paddingInline: 8, fontSize: 9, color: colors.textFaint },
   root: { position: 'relative', flexShrink: 0, marginRight: 3 },
   summary: {
     display: 'flex',

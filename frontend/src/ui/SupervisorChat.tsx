@@ -12,8 +12,7 @@ import { ConfirmDialog } from './Confirm.tsx';
 import { ComposerForm } from './Composer.tsx';
 import { ApprovalItems, PolicyLabel, closeMenu } from './PolicyMenu.tsx';
 import { useApp, workspaceOf } from './state/store.ts';
-import { modelOptions, currentChoice } from './state/composer.ts';
-import { chooseChat, newChat, toggleHistory, setChatModel, askDeleteChat, deleteChat } from './state/supervisor.ts';
+import { chooseChat, newChat, toggleHistory, askDeleteChat, deleteChat } from './state/supervisor.ts';
 import { openAgents } from './state/location.ts';
 import { chats, currentChat, lastWords, statusCounts } from '../supervisor.ts';
 import { useNow } from './Danger.tsx';
@@ -40,8 +39,6 @@ function StatusStrip() {
 }
 
 function ChatMenu({ chat }: { chat: Agent | null }) {
-  const options = modelOptions();
-  const shown = chat?.provider && chat.model ? `${chat.provider}/${chat.model}` : currentChoice()?.id;
   const backend = useApp(s => s.backendVersion !== null);
   const history = useApp(s => s.chatHistory);
   const done = (event: MouseEvent<HTMLElement>, then: () => void) => { closeMenu(event.currentTarget); then(); };
@@ -51,17 +48,6 @@ function ChatMenu({ chat }: { chat: Agent | null }) {
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
       </summary>
       <div {...stylex.props(st.items)}>
-        <span {...stylex.props(st.heading)}>Model</span>
-        <div data-chat-models role="group" aria-label="Model for this chat">
-          {options.map(option => (
-            <Button key={option.id} variant="menu" role="menuitemradio" aria-checked={option.id === shown} data-chat-model={option.id}
-              onClick={event => done(event, () => void setChatModel(option.id))} sx={st.item}>
-              <span aria-hidden="true" {...stylex.props(st.radio, option.id === shown && st.radioOn)} />{option.label}
-            </Button>
-          ))}
-          {!options.length && <span {...stylex.props(st.none)}>No model provider yet.</span>}
-          {backend && <Button variant="menu" data-chat-model="__providers" onClick={event => done(event, () => void setChatModel('__providers'))} sx={st.item}>Add or edit providers…</Button>}
-        </div>
         {chat && backend && <>
           <div role="separator" {...stylex.props(st.divider)} />
           <ApprovalItems agent={chat} close={closeMenu} />

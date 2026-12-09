@@ -8,7 +8,8 @@ import { update, get, workspaceOf, toast, errorText } from './store.ts';
 import { call, connected } from './backend.ts';
 import { clearComposer, currentChoice, modelOptions, setModel } from './composer.ts';
 import { showProviders } from './panels.ts';
-import type { Agent, Attachment } from '../../types.ts';
+import { setAgentModel } from './agents.ts';
+import type { Agent, Attachment, ModelChoice } from '../../types.ts';
 
 const serverIds = (files: Attachment[]) => files.filter(f => f.server).map(f => f.id);
 
@@ -49,17 +50,20 @@ export async function sendChat(body: string, attachments: Attachment[] = []): Pr
   } catch (error) { toast(`Could not start the chat: ${errorText(error)}`); return false; }
 }
 
-// setChatModel switches the chat's provider and model from its menu; its next
-// turn uses them and the transcript stays. New agents use the same choice.
-export async function setChatModel(id: string) {
+// chatChoice is the open chat's own model among the choices, if it has one.
+export function chatChoice(): ModelChoice | null {
+  const chat = theChat();
+  return (chat && modelOptions().find(c => c.provider === chat.provider && c.model === chat.model)) || null;
+}
+// pickModel is the composer's model dropdown: the choice for new chats and agents,
+// and, with a chat open, the chat's model from its next turn on (the transcript stays).
+export async function pickModel(id: string) {
   if (id === '__providers') { showProviders(); return; }
   const choice = modelOptions().find(c => c.id === id);
   if (!choice) return;
   setModel(id);
   const chat = theChat();
-  if (!chat || (chat.provider === choice.provider && chat.model === choice.model)) return;
-  try { await call('agent', 'SetModel', { idempotencyKey: idempotencyKey(), workspaceId: get().active, agentId: chat.id, provider: choice.provider, model: choice.model }); }
-  catch (error) { toast(errorText(error)); }
+  if (chat) await setAgentModel(chat.id, id);
 }
 
 export function askDeleteChat(id: number | null) { update(s => { s.chatDelete = id; }); }

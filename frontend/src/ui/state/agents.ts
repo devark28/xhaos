@@ -8,7 +8,7 @@ import { findModel } from '../../models.ts';
 import { activeAgents, flatten, transition, restoreAgent, terminateAgent as markTerminated } from '../../model.ts';
 import { update, get, workspace, workspaceOf, findAgent, findAgentIn, focusLater, toast, errorText, save } from './store.ts';
 import { call, connected, isSample, catchUp } from './backend.ts';
-import { clearComposer, currentChoice, focusComposer } from './composer.ts';
+import { clearComposer, currentChoice, focusComposer, modelOptions as modelOptionsNow } from './composer.ts';
 import { showProviders, selectPanel } from './panels.ts';
 import { projectName } from './projects.ts';
 import { projectConflict } from '../../composer-target.ts';
@@ -108,6 +108,16 @@ export async function restore(id: number) {
     return;
   }
   update(s => { restoreAgent(workspaceOf(s).agents, id); }); save();
+}
+
+// setAgentModel switches an existing agent to another provider and model (an agent's
+// 3-dots menu): its next turn uses them; the transcript stays.
+export async function setAgentModel(agentId: number, choiceId: string) {
+  const choice = modelOptionsNow().find(c => c.id === choiceId);
+  const agent = findAgent(agentId);
+  if (!choice || !agent || (agent.provider === choice.provider && agent.model === choice.model)) return;
+  try { await call('agent', 'SetModel', { idempotencyKey: idempotencyKey(), workspaceId: get().active, agentId, provider: choice.provider, model: choice.model }); }
+  catch (error) { toast(errorText(error)); }
 }
 
 // Ctrl/Cmd+Alt+N and bare /new: detach recipients so Enter creates a new agent.
