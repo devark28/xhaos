@@ -109,8 +109,8 @@ export function App() {
         <AgentsSection />
       </div>
       <SidePanel left={sideLeft} />
-      {/* The workspace's name, in the middle of the page at the logo's height. */}
-      {workspaceName && <span id="workspace-name" title="This workspace" {...stylex.props(page.workspace)}>{workspaceName}</span>}
+      {/* The workspace's name, in the middle of the page at the logo's height. On a phone the open panel has its own header there, so the name waits for the agents. */}
+      {workspaceName && !(narrow && view === 'panel') && <span id="workspace-name" title="This workspace" {...stylex.props(page.workspace)}>{workspaceName}</span>}
       <DangerDialog />
       <TerminateDialog />
       <Toast />
