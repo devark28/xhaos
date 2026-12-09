@@ -107,4 +107,27 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
 
 ## Built
 
-(filled in as the work lands)
+What landed, and what each piece reuses.
+
+| Piece | Where | Reuses |
+|---|---|---|
+| The supervisor is an ordinary agent, `Role = "Supervisor"`, no project | `app/agent` (`RoleSupervisor`, `Create` allows `ProjectID == 0` for it) | the agent table, events, `Message`, `Decide`, `Terminate`; the run loop |
+| Model switch from the 3-dots menu | `agent.Service.SetModel`, event `agent.model` | an event on the agent's log, so a reload and other tabs agree |
+| Its tools | `app/mcpserver/local.go` (`Local`, `Supervisor = "supervisor"`) | the MCP endpoint's own `toolDef` run functions: one list, one implementation, no copy |
+| Its prompt and tool set | `app/run` `Profiles`, `app/supervisor` | `run.ExternalTools` (`Specs`, `Owns`, `Prepare`, `Execute`), as MCP servers plug in |
+| Approvals | `app/supervisor` maps read tools to `read` and acting tools to file-write effects | the policy `Gate` and the chat's own Approvals menu: nothing new |
+| Who did it | `Via = "supervisor"`; MCP clients see no supervisor chats | the `Via` field and the "via MCP" badge in `Transcript.tsx` |
+| Offline model | `sim` `supervisorTurn` | the scripted sim, so the whole path is testable without a provider |
+| UI | `SupervisorChat.tsx`, `state/supervisor.ts`, `supervisor.ts` (logic, tested), `NewAgent.tsx` | `Transcript`, `PolicyMenu`, `Confirm`, `ComposerForm`, `Agents.Create`/`Message`/`Terminate` |
+
+Two things differ from the plan above:
+
+- Chat deletion is `Terminate`, which already hides an agent from every list; there is no inline rename.
+- The status strip's counts open the agents in the work column (`openAgents`) rather than scrolling the chat.
+
+Tests: `app/agent` (`TestSetModel`), `app/mcpserver` (local tools equal the endpoint's; supervisor and a client race
+for one answer and the second sees it already answered), `app/supervisor` (start, message, stop, answer, wait, approvals, end to end on the sim),
+`frontend/src/supervisor.test.ts`, and `cmd/xhaos` (`-tags server`: every bound method names a workspace).
+
+Not done: Firefox and Zen were not tried (see below); the supervisor does not run between the owner's messages;
+the chat has no rename.
