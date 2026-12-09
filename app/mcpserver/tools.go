@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/apperr"
 	"github.com/devark28/xhaos/app/auth"
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/eventlog"
@@ -28,8 +31,13 @@ var ErrLocked = errors.New("server locked: the owner must sign in on the Xhaos p
 // toolDef is one tool and the scopes that reach it (any one of them).
 type toolDef struct {
 	name   string
+	desc   string
 	scopes []string
 	add    func(*sdk.Server)
+	// schema and run serve in-process callers (local.go): the same handler
+	// the MCP endpoint runs, called with raw JSON input.
+	schema func() (*jsonschema.Schema, error)
+	run    func(ctx context.Context, id identity, input json.RawMessage) (any, error)
 }
 
 func (t toolDef) allowed(id identity) bool {
@@ -39,7 +47,17 @@ func (t toolDef) allowed(id identity) bool {
 // def declares a tool: fn runs with the caller's identity once its scope
 // and the workspace's lock are checked; its result goes back as JSON text.
 func def[In any](s *Server, name, desc string, scopes []string, fn func(ctx context.Context, id identity, in In) (any, error)) toolDef {
-	return toolDef{name: name, scopes: scopes, add: func(srv *sdk.Server) {
+	return toolDef{name: name, desc: desc, scopes: scopes, schema: func() (*jsonschema.Schema, error) { return jsonschema.For[In](nil) }, run: func(ctx context.Context, id identity, raw json.RawMessage) (any, error) {
+		var in In
+		if len(raw) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&in); err != nil {
+				return nil, fmt.Errorf("invalid input for %s: %v", name, err)
+			}
+		}
+		return fn(ctx, id, in)
+	}, add: func(srv *sdk.Server) {
 		sdk.AddTool(srv, &sdk.Tool{Name: name, Description: desc}, func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
 			var id identity
 			if req.Extra != nil && req.Extra.TokenInfo != nil {
@@ -161,7 +179,7 @@ func (s *Server) listAgents(_ context.Context, id identity, in listAgentsIn) (an
 	names := s.projectNames(id.Workspace)
 	out := []agentView{}
 	for _, a := range snap.Agents {
-		if a.Status == agent.StatusTerminated && !in.IncludeTerminated {
+		if a.Role == agent.RoleSupervisor || a.Status == agent.StatusTerminated && !in.IncludeTerminated {
 			continue
 		}
 		out = append(out, s.view(a, names, count[a.ID]))
@@ -186,7 +204,7 @@ type entryView struct {
 }
 
 func (s *Server) getAgent(_ context.Context, id identity, in agentIn) (any, error) {
-	a, err := s.d.Store.Get(id.Workspace, in.Agent)
+	a, err := s.agent(id.Workspace, in.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +322,9 @@ func parseQuestionID(s string) (int64, string, error) {
 func (s *Server) pending(id identity, agents []agent.Agent) ([]pendingItem, error) {
 	out := []pendingItem{}
 	for _, a := range agents {
+		if a.Role == agent.RoleSupervisor {
+			continue // the owner's chat: its questions are the owner's, not a client's
+		}
 		if a.TitleProposal != nil && a.Status != agent.StatusTerminated {
 			out = append(out, renameItem(id, a))
 		}
@@ -427,7 +448,7 @@ func (s *Server) answerQuestion(_ context.Context, id identity, in answerIn) (an
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.d.Store.Get(id.Workspace, agentID)
+	a, err := s.agent(id.Workspace, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -723,7 +744,7 @@ type messageIn struct {
 }
 
 func (s *Server) sendMessage(_ context.Context, id identity, in messageIn) (any, error) {
-	a, err := s.d.Store.Get(id.Workspace, in.Agent)
+	a, err := s.agent(id.Workspace, in.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +767,7 @@ type startIn struct {
 }
 
 func (s *Server) startAgent(_ context.Context, id identity, in startIn) (any, error) {
-	a, err := s.d.Store.Get(id.Workspace, in.Agent)
+	a, err := s.agent(id.Workspace, in.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -772,7 +793,7 @@ type stopIn struct {
 }
 
 func (s *Server) stopAgent(_ context.Context, id identity, in stopIn) (any, error) {
-	a, err := s.d.Store.Get(id.Workspace, in.Agent)
+	a, err := s.agent(id.Workspace, in.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -857,18 +878,28 @@ type titles struct {
 	s     *Server
 	ws    string
 	known map[int64]string
+	chat  map[int64]bool // supervisor chats: their events are not for clients
 }
 
 func (t *titles) of(n int64) string {
 	if t.known == nil {
-		t.known = map[int64]string{}
+		t.known, t.chat = map[int64]string{}, map[int64]bool{}
 	}
 	if v, ok := t.known[n]; ok {
 		return v
 	}
 	a, _ := t.s.d.Store.Get(t.ws, n)
-	t.known[n] = a.Title
+	t.known[n], t.chat[n] = a.Title, a.Role == agent.RoleSupervisor
 	return a.Title
+}
+
+// supervisor reports whether agent n is a supervisor chat.
+func (t *titles) supervisor(n int64) bool {
+	if n == 0 {
+		return false
+	}
+	t.of(n)
+	return t.chat[n]
 }
 
 func (s *Server) channelView(ws string, c channel.Channel, t *titles) channelView {
@@ -960,7 +991,7 @@ func (s *Server) sleep(ctx context.Context, id identity) error {
 		return ctx.Err()
 	case <-time.After(s.Poll):
 	}
-	if !s.tokens.live(id.TokenID) {
+	if id.TokenID != localToken && !s.tokens.live(id.TokenID) {
 		return errToken
 	}
 	return s.unlocked(id)
@@ -986,7 +1017,7 @@ type openIn struct {
 }
 
 func (s *Server) openChannel(_ context.Context, id identity, in openIn) (any, error) {
-	a, err := s.d.Store.Get(id.Workspace, in.Agent)
+	a, err := s.agent(id.Workspace, in.Agent)
 	if err != nil {
 		return nil, err
 	}
@@ -1060,6 +1091,9 @@ func (s *Server) waitForEvents(ctx context.Context, id identity, in waitIn) (any
 		out := []eventView{}
 		for _, e := range events {
 			since = max(since, e.Seq)
+			if t.supervisor(e.AgentID) {
+				continue
+			}
 			if v, ok := summarize(e, t); ok {
 				out = append(out, v)
 			}
@@ -1157,4 +1191,14 @@ func summarize(e eventlog.Event, t *titles) (eventView, bool) {
 		return v, false
 	}
 	return v, true
+}
+
+// agent is the agent a tool names. The supervisor chat is not one a tool can
+// reach: it is the owner's conversation, not an agent to drive.
+func (s *Server) agent(ws string, n int64) (agent.Agent, error) {
+	a, err := s.d.Store.Get(ws, n)
+	if err == nil && a.Role == agent.RoleSupervisor {
+		return agent.Agent{}, fmt.Errorf("%w: agent #%d in workspace %q", apperr.NotFound, n, ws)
+	}
+	return a, err
 }
