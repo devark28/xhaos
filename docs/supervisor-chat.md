@@ -86,6 +86,8 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
   terminated one; a sample agent's choice is kept on the page only. The composer keeps its old borderless model dropdown
   next to the attach button, as it was above the agents; with a chat open, choosing there also switches the chat's model.
   The chat's own 3-dots menu has Approvals, New chat, Earlier chats and Delete, no second model list.
+  A switch to a model with a much smaller window is safe: compaction runs on the new model and summarizes the old part in
+  stages, oldest first, each request within the new budget (`app/run` `compact`), and saves one record.
   Changing the model keeps the transcript; replies from another provider are replayed without their thinking
   blocks, which the runner already does when the prompt prefix changes. The backend call is small:
   `agent.Service.SetModel(workspaceId, agentId, provider, model)`.

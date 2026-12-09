@@ -623,7 +623,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 		if overflow || estimate(conv, last) > int64(float64(budget)*compactAt) {
 			forced := overflow
 			overflow = false
-			switch err := r.compact(ctx, ws, a, adapter, creds, kind, conv, last); {
+			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
 				continue
 			case ctx.Err() != nil:
@@ -1010,32 +1010,92 @@ func cutPoint(conv []agent.MessageData, after int) int {
 
 // compact summarizes the conversation up to a cut point with the agent's own
 // model and records the summary; nothing is removed from the log.
-func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, conv []agent.MessageData, last *agent.MessageData) error {
-	from, previous := 0, ""
+//
+// What is to be summarized can be larger than the model's window: an agent
+// switched from a model with a million tokens to one with a hundred thousand
+// carries a history the new model cannot read at once. So it is summarized in
+// stages, oldest first, each request sized to the budget of the model that
+// runs it: stage n gets the summary of stages before it and the next part of
+// the history. One record, covering the whole cut, is saved at the end. When it
+// all fits, that is a single request, as it always was. The model that runs it
+// is the agent's current one, not the one it came from: that provider may be
+// gone or without a key, and the owner chose this one.
+func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, budget int64, conv []agent.MessageData, last *agent.MessageData) error {
+	from, summary := 0, ""
 	if last != nil {
-		from, previous = last.Covers, last.Body
+		from, summary = last.Covers, last.Body
 	}
 	cut := cutPoint(conv, from)
 	if cut < 0 {
 		return errors.New("no point to compact at yet")
 	}
-	var b strings.Builder
-	if previous != "" {
-		b.WriteString("Summary so far:\n" + previous + "\n\nWhat happened next:\n")
+	limit := summaryRequestChars(budget)
+	pieces := compactPieces(conv[from:cut], limit/4)
+	for len(pieces) > 0 {
+		var b strings.Builder
+		if summary != "" {
+			b.WriteString("Summary so far:\n" + clipText(summary, limit/2) + "\n\nWhat happened next:\n")
+		}
+		took := 0
+		for took < len(pieces) && (took == 0 || b.Len()+len(pieces[took]) <= limit) {
+			b.WriteString(pieces[took])
+			took++
+		}
+		pieces = pieces[took:]
+		turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
+		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
+		r.count(ws, a, kind, usage.Compaction, res)
+		if err != nil {
+			return err
+		}
+		if summary = strings.TrimSpace(res.Text); summary == "" {
+			return errors.New("the model returned an empty summary")
+		}
 	}
-	for _, m := range conv[from:cut] {
+	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: summary, Covers: cut, Seen: len(conv)})
+}
+
+// summaryRequestChars is how much text one summarizing request may carry for a
+// model with this budget (tokens): the share that triggers a compaction, at
+// about four characters a token, less the instructions. What the model writes
+// back is short against that.
+func summaryRequestChars(budget int64) int {
+	n := int(float64(budget)*compactAt)*4 - len(summarizer)
+	if n < 400 {
+		n = 400
+	}
+	return n
+}
+
+// compactPieces renders messages for the summarizer, one string per part,
+// each clipped to at most max characters (and to its usual limit).
+func compactPieces(msgs []agent.MessageData, max int) []string {
+	clip := func(s string, n int) string {
+		if n > max {
+			n = max
+		}
+		return clipText(s, n)
+	}
+	var out []string
+	for _, m := range msgs {
 		switch m.From {
 		case agent.FromOwner, agent.FromChannel:
-			fmt.Fprintf(&b, "\n[user]\n%s\n", clipText(m.Body, 4000))
+			var b strings.Builder
+			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
 			for _, f := range m.Attachments {
 				fmt.Fprintf(&b, "(attached %s, %s)\n", f.Name, f.Type)
 			}
+			out = append(out, b.String())
 		case agent.FromAgent:
+			var b strings.Builder
 			if m.Body != "" {
-				fmt.Fprintf(&b, "\n[agent]\n%s\n", clipText(m.Body, 4000))
+				fmt.Fprintf(&b, "\n[agent]\n%s\n", clip(m.Body, 4000))
 			}
 			for _, c := range m.Calls {
-				fmt.Fprintf(&b, "[agent calls %s %s]\n", c.Name, clipText(string(c.Input), 600))
+				fmt.Fprintf(&b, "[agent calls %s %s]\n", c.Name, clip(string(c.Input), 600))
+			}
+			if b.Len() > 0 {
+				out = append(out, b.String())
 			}
 		case agent.FromTool:
 			for _, res := range m.Results {
@@ -1043,20 +1103,11 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 				if res.IsError {
 					state = "error"
 				}
-				fmt.Fprintf(&b, "[tool %s]\n%s\n", state, clipText(res.Content, 1500))
+				out = append(out, fmt.Sprintf("[tool %s]\n%s\n", state, clip(res.Content, 1500)))
 			}
 		}
 	}
-	turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
-	res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-	r.count(ws, a, kind, usage.Compaction, res)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(res.Text) == "" {
-		return errors.New("the model returned an empty summary")
-	}
-	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: strings.TrimSpace(res.Text), Covers: cut, Seen: len(conv)})
+	return out
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a
