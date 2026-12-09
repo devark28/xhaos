@@ -4,6 +4,7 @@
 import { memo, type KeyboardEvent, type MouseEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { startedBy } from '../supervisor.ts';
+import { modelGroups, showsModelMenu } from '../agent-model.ts';
 import { hasPendingQuestions } from '../questions.ts';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
@@ -79,20 +80,25 @@ function Disclosure({ agent, closed }: { agent: Agent; closed: boolean }) {
   );
 }
 
-// The agent's model, one radio per configured provider/model.
+// The agent's model: every configured provider with its models, one radio each.
+// Choosing one in another provider switches the provider too.
 function ModelItems({ agent, close }: { agent: Agent; close: (event: MouseEvent<HTMLElement>) => void }) {
-  useApp(s => s.providers); // the choices follow the providers
-  const options = modelOptions();
-  const now = `${agent.provider}/${agent.model}`;
-  if (!options.length) return null;
+  const providers = useApp(s => s.providers); // the choices follow the providers
+  const groups = modelGroups(modelOptions(), providers, agent);
+  if (!groups.length) return null;
   return (
-    <div data-agent-models={agent.id} role="group" aria-label={`Model for agent ${agent.id}`}>
+    <div data-agent-models={agent.id} role="group" aria-label={`Model for agent ${agent.id}`} {...stylex.props(menu.models)}>
       <span {...stylex.props(menu.heading)}>Model</span>
-      {options.map(option => (
-        <Button key={option.id} variant="menu" role="menuitemradio" aria-checked={option.id === now} data-agent-model={option.id}
-          onClick={event => { close(event); void setAgentModel(agent.id, option.id); }}>
-          {option.id === now ? '● ' : '○ '}{option.label}
-        </Button>
+      {groups.map(group => (
+        <div key={group.provider} data-model-provider={group.provider} role="group" aria-label={group.name}>
+          <span {...stylex.props(menu.provider)}>{group.name}{group.missing ? ' (not configured)' : ''}</span>
+          {group.items.map(item => (
+            <Button key={item.id} variant="menu" role="menuitemradio" aria-checked={item.current} data-agent-model={item.id}
+              onClick={event => { close(event); void setAgentModel(agent.id, item.id); }}>
+              {item.current ? '● ' : '○ '}{item.label}
+            </Button>
+          ))}
+        </div>
       ))}
     </div>
   );
@@ -110,7 +116,7 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
         {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
-        {backend && !agent.sample && agent.status !== 'terminated' && <>
+        {showsModelMenu(agent) && <>
           <div role="separator" {...stylex.props(menu.divider)} />
           <ModelItems agent={agent} close={close} />
         </>}
@@ -301,6 +307,8 @@ const header = stylex.create({
 
 const menu = stylex.create({
   heading: { display: 'block', paddingBlock: 4, paddingInline: 8, fontSize: 9, color: colors.textFaint },
+  provider: { display: 'block', paddingBlock: 3, paddingInline: 8, fontSize: 10, color: colors.textDim },
+  models: { maxHeight: 280, overflowY: 'auto' },
   root: { position: 'relative', flexShrink: 0, marginRight: 3 },
   summary: {
     display: 'flex',
