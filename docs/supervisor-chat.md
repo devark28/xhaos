@@ -1,0 +1,110 @@
+# Supervisor chat
+
+Design note. It says what the supervisor chat is, which options were weighed, and what was chosen.
+It is written before the code; the "Built" section at the end is filled in as the work lands.
+
+## What it is for
+
+The owner supervises agents today from Claude Code through the MCP endpoint (`app/mcpserver`): list agents,
+start them, message them, answer their questions, wait for events. The supervisor chat does the same from
+inside Xhaos, so no outside client is needed. It does not replace MCP: both work on the same agents at once.
+
+## The panel: "left panel" means the side panel
+
+The page has two columns: the work column (composer on top, agents below) and the **side panel** with the
+tabs Questions, Files, Channels, Boards, Memories, Nodes and Settings. The request calls the second one the
+"left panel". The code calls it the right-hand side panel (30% of the width), and it is the only panel
+that holds those tabs, so that is the one used here. If the owner meant moving it, it is one grid change
+in `App.tsx`; nothing else here depends on the side.
+
+## Decision 1: what the supervisor is
+
+| Option | For | Against |
+| --- | --- | --- |
+| A. A new kind of thing: its own loop, tables and API | Free shape | A second agent loop to keep in step: providers, retries, compaction, approvals, usage, resume after restart. Rejected. |
+| B. A prompt-only helper like `/btw` (`app/btw`) | Tiny | Read-only digest; cannot act. Rejected. |
+| **C. An ordinary agent with `Role = "Supervisor"`** | Same loop, providers, policy gate, transcript, usage and restart-resume for free | Needs hiding from the agent list, a tool filter, and a project folder |
+
+**Chosen: C.** Everything the runner does for an agent it does for the supervisor.
+
+- It is top-level, one per chat. Its first project is its working folder (`Agents.Create` requires one); its
+  file tools are not offered to it, only the supervisor tools and the title and attach tools.
+- It never shows in the agents list, in `list_agents`, or in `wait_for_events` (for MCP clients too): the
+  chat is the owner's private conversation. MCP `send_message` to it is refused.
+- Its own questions (`ask_user`) show in the Questions tab like any agent's.
+
+## Decision 2: its tools
+
+The tools are the MCP tools, run in-process. No second copy of the logic.
+
+- `mcpserver` already declares each tool once (`def(...)` in `tools.go`) as a handler taking an `identity`.
+  `def` is extended to also keep the tool's name, description, input schema (from the same Go input type) and
+  a `run(ctx, identity, rawJSON)` function. The SDK registration and the in-process runner are two users of
+  that one declaration.
+- `mcpserver.Server.Local(ws, via)` returns those tools for an identity that holds all four scopes
+  (`read`, `drive`, `answer`, `approve-feature-branch`), with `Via` set to `supervisor`. Scope rules inside the
+  handlers are unchanged, so the supervisor can answer `ask_user` questions and approve plain git commits and
+  pushes on feature branches, and nothing else: file writes, commands and protected branches stay the
+  owner's, exactly as for a token with those scopes.
+- A new package `app/supervisor` implements `run.ExternalTools` over those tools and registers in
+  `runner.Extras`. It runs only for agents whose role is Supervisor. Each tool has an effect for the policy
+  gate: the reads are `read`, the rest are `write`.
+
+**"Within the owner's policy"** is the supervisor agent's own policy, the same Approvals setting every agent
+has (manual, auto, dangerously allow). Reads always run. Under manual review each acting call (start, message,
+stop, answer) waits for the owner as an approval in the chat. Under auto review it runs. No new policy concept.
+
+## Decision 3: coexisting with MCP clients and the owner
+
+- **Who did it.** Every action already carries `Via`; the page shows "via MCP · token". The supervisor writes
+  `Via = "supervisor"` and the page shows "via supervisor". The name `supervisor` is reserved: token creation
+  refuses it, so a token can not look like the supervisor. The owner's own clicks have no `Via`.
+- **Two answers to one question.** `agent.Service.Decide` and `Answer` check the call's state inside one
+  transaction, so the first wins and the second gets a "already answered" error. The supervisor passes that
+  error to the model as the tool result ("answered by token X"), and it moves on. A test races the supervisor
+  and an MCP client on one question.
+- **Idempotency.** In-process calls use the same idempotency keys the MCP handlers make.
+
+## Decision 4: where the chat lives and what it looks like
+
+- **A "Supervisor" tab in the side panel**, first in the row, with the chat in it: the conversation scrolls above,
+  the composer sits at the bottom. It is a collection-less view, so it is a tab but not a list of cards.
+- The composer moves out of the work column into this tab: same editor, slash commands, attachments,
+  dictation and model picker, same `state/composer.ts`. What a plain message means changes:
+  it now goes to the supervisor, not "create a new agent".
+- **Conversation.** Owner messages and supervisor replies as bubbles. Tool calls are one compact line each
+  ("Started #14 in xhaos", "Answered #9: yes"), expandable to arguments and output. This reuses the
+  transcript entry renderer from `Transcript.tsx`.
+- **Status.** A strip at the top of the chat counts agents by state (running, waiting for you, idle) and each
+  count jumps to those agents. Cards keep their own badges. No second status model.
+- **History.** Each chat is a supervisor agent. The header has "New chat" and a History button that swaps
+  the conversation for a list of earlier chats as cards (title, date, last words), each opening, renaming
+  inline or deleting with a confirm. The newest open chat is the current one, and it is restored after a reload.
+- **Provider switching.** The chat header has a 3-dots menu: Model (the providers and models set up), Approvals (the
+  same menu as an agent's), New chat. Changing the model keeps the transcript; replies from another provider
+  are replayed without their thinking blocks, which the runner already does when the prompt prefix changes.
+  The backend call is small: `Supervisor.SetModel(workspaceId, agentId, provider, model)`.
+- **Starting an agent in a project.** The old composer was the only way to create agents. The path stays, three ways:
+  1. The agents toolbar gets a **New agent** button, which opens a small form: project, model, task. It uses the
+     same create call as the composer did.
+  2. In the chat, `/new <task>` still creates an agent, and `#12 ` still attaches an agent so that the message goes to it directly,
+     both unchanged.
+  3. Ask the supervisor to do it.
+- **The work column.** It keeps the agents and the toolbar, and a small header row (logo, workspace, an Agents / Draw switch).
+  Draw keeps its canvas there; it never belonged to the composer's text box.
+- **Mobile.** The chat is a tab in the bottom navigation bar like the others; the composer sits above the bar. The
+  keyboard handling and the zoom (`dvh / zoom`) follow the existing panels.
+- **Firefox and Chrome.** The editor is the existing `<xhaos-input>`. Scroll-follow uses the same `useFollow` as the transcripts
+  (explicit scrolling, not CSS scroll anchoring, which the two browsers treat differently). Checked in both.
+
+## Limits, stated up front
+
+- The supervisor acts only during turns. It is not a daemon: it works when the owner writes to it, and it
+  can loop on `wait_for_events` inside one turn, up to the runner's step limit. When it stops, it says what it was waiting for.
+- One supervisor chat is live at a time per workspace (the newest); older ones are history, still readable
+  and revivable by messaging them.
+- This was built on `origin/main` as the local clone has it (`184e834`); the remote could not be fetched from the sandbox.
+
+## Built
+
+(filled in as the work lands)
