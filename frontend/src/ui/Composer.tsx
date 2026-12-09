@@ -45,7 +45,8 @@ declare module 'react' {
 function ModelPicker() {
   // Re-render when the choices can change: providers, the saved choice, the backend, the chat's model.
   useApp(useShallow(s => [s.providers, s.composerModelId, s.backendVersion, s.chatId, s.chatFresh, workspaceOf(s).agents]));
-  const hidden = useApp(s => s.selected.size > 0);
+  // Also hidden while dictating: the waveform and the timer need the row, and the column is narrow.
+  const hidden = useApp(s => s.selected.size > 0 || s.recording || s.transcribing);
   const backend = useApp(s => s.backendVersion !== null);
   const options = modelOptions(), current = chatChoice() || currentChoice();
   return (
