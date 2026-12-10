@@ -322,5 +322,6 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Nodes),
 		application.NewService(s.Classifier.Owner()),
 		application.NewService(s.MCPTokens),
+		application.NewService(s.Schedules.Owner()),
 	}
 }

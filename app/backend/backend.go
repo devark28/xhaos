@@ -21,11 +21,13 @@ import (
 	"github.com/devark28/xhaos/app/memory"
 	"github.com/devark28/xhaos/app/node"
 	"github.com/devark28/xhaos/app/project"
+	"github.com/devark28/xhaos/app/schedule"
 	"github.com/devark28/xhaos/app/tool"
 	"github.com/devark28/xhaos/app/usage"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/danger"
@@ -80,28 +82,31 @@ type Options struct {
 
 // Services are the client-facing feature services plus server internals.
 type Services struct {
-	db         *sql.DB
-	runner     *run.Runner
-	Workspaces *workspace.Service
-	Agents     *agent.Service
-	Events     *eventlog.Service
-	Providers  *provider.Service
-	Btw        *btw.Service
-	Tools      *tool.Service
-	Projects   *project.Service
-	MCP        *mcp.Service
-	Channels   *channel.Service
-	Files      *attachment.Service
-	Memories   *memory.Service
-	Boards     *board.Service
-	Usage      *usage.Service
-	Prefs      *prefs.Service
-	Secrets    *secret.Service
-	Danger     *danger.Service
-	Skills     *skill.Service
-	Web        *web.Service
-	Dictation  *dictation.Service
-	Nodes      *node.Service
+	scheduleCancel context.CancelFunc
+	scheduleWG     sync.WaitGroup
+	Schedules      *schedule.Service
+	db             *sql.DB
+	runner         *run.Runner
+	Workspaces     *workspace.Service
+	Agents         *agent.Service
+	Events         *eventlog.Service
+	Providers      *provider.Service
+	Btw            *btw.Service
+	Tools          *tool.Service
+	Projects       *project.Service
+	MCP            *mcp.Service
+	Channels       *channel.Service
+	Files          *attachment.Service
+	Memories       *memory.Service
+	Boards         *board.Service
+	Usage          *usage.Service
+	Prefs          *prefs.Service
+	Secrets        *secret.Service
+	Danger         *danger.Service
+	Skills         *skill.Service
+	Web            *web.Service
+	Dictation      *dictation.Service
+	Nodes          *node.Service
 	// NodeHub serves the nodes' connections (wire.Path, before sign-in).
 	NodeHub *node.Hub
 	// Classifier decides ordinary commands for the runner; the page binds
@@ -185,6 +190,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	agents, err := agent.NewService(db, opts.Publish)
 	if err != nil {
 		return nil, err
+	}
+	if err := schedule.Migrate(db); err != nil {
+		return nil, fmt.Errorf("migrate schedule: %w", err)
 	}
 	if err := channel.Migrate(db); err != nil { // its tables refer to agents
 		return nil, fmt.Errorf("migrate channel: %w", err)
@@ -325,9 +333,13 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	// The MCP endpoint's tools also run in-process for the supervisor chat
 	// (package supervisor). Its profile is set before any agent resumes.
+	schedules := schedule.NewService(db, opts.Publish)
+	if vault != nil {
+		schedules.Unlocked = func(ws string) bool { return !box.Box(ws).IsLocked() }
+	}
 	mcpTokens := mcpserver.NewService(db)
 	mcpDeps := mcpserver.Deps{
-		Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
+		Schedules: schedules, Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
 		Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
 	}
 	if vault != nil {
@@ -348,6 +360,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		agents.Wake = runner.Kick
 		agents.Halt = runner.Stop
 		channels.Wake = runner.Kick
+		schedules.Wake = runner.Kick
 	}
 	if vault != nil {
 		vault.OnUnlock = ready
@@ -357,7 +370,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 			ready(w.ID)
 		}
 	}
-	return &Services{
+	services := &Services{
+		Schedules:   schedules,
 		MCPTokens:   mcpTokens,
 		MCPEndpoint: mcpEndpoint,
 		db:          db,
@@ -387,11 +401,22 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		mcp:         tools,
 		egress:      out,
 		Vault:       vault,
-	}, nil
+	}
+	if !opts.DisableRuns {
+		ctx, cancel := context.WithCancel(context.Background())
+		services.scheduleCancel = cancel
+		services.scheduleWG.Add(1)
+		go func() { defer services.scheduleWG.Done(); schedules.Run(ctx) }()
+	}
+	return services, nil
 }
 
 // Close stops running turns, then closes the database.
 func (s *Services) Close() error {
+	if s.scheduleCancel != nil {
+		s.scheduleCancel()
+		s.scheduleWG.Wait()
+	}
 	s.runner.Close()
 	s.NodeHub.Close()
 	s.mcp.Close()

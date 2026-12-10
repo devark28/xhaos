@@ -667,7 +667,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 			// history; their thinking does not replay on the shorter one.
 			stale := start+i < madeAt
 			switch m.From {
-			case agent.FromOwner, agent.FromChannel:
+			case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 				turn.Messages = append(turn.Messages, r.userMessage(ws, m))
 			case agent.FromTool:
 				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
@@ -919,7 +919,7 @@ func Conversation(history []agent.MessageData) []agent.MessageData {
 	}
 	for _, m := range history {
 		switch m.From {
-		case agent.FromOwner, agent.FromChannel:
+		case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 			conv = append(conv, m)
 		case agent.FromTool:
 			at := len(conv)
@@ -999,7 +999,7 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 func cutPoint(conv []agent.MessageData, after int) int {
 	for i := len(conv) - 1; i > after; i-- {
 		switch {
-		case conv[i].From == agent.FromOwner || conv[i].From == agent.FromChannel:
+		case conv[i].From == agent.FromOwner || conv[i].From == agent.FromChannel || conv[i].From == agent.FromSchedule:
 			return i
 		case conv[i].From == agent.FromAgent && conv[i-1].From == agent.FromTool:
 			return i
@@ -1079,7 +1079,7 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 	var out []string
 	for _, m := range msgs {
 		switch m.From {
-		case agent.FromOwner, agent.FromChannel:
+		case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 			var b strings.Builder
 			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
 			for _, f := range m.Attachments {

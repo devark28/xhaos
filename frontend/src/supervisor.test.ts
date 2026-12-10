@@ -86,3 +86,12 @@ test('what the supervisor did says so, apart from MCP clients', () => {
   assert.equal(viaNote('Claude Code'), ' via MCP (Claude Code)');
   assert.equal(viaNote(), '');
 });
+
+test('scheduled prompts are shown as system messages, distinct from the owner and supervisor replies', () => {
+  const view = viewFromSnapshot({ ...snapshot, transcript: [
+    { seq: 1, agentId: 3, kind: 'agent.message', data: { from: 'schedule', body: '[Schedule #1] check #160' } },
+  ] } as any);
+  const entry = view.agents.find(a => a.id === 3)!.activity![0];
+  assert.equal(entry.kind, 'system');
+  assert.equal(entry.text, '[Schedule #1] check #160');
+});

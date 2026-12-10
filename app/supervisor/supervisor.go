@@ -29,7 +29,7 @@ import (
 
 // reads are the tools that change nothing; every other tool acts.
 var reads = map[string]bool{
-	"list_agents": true, "get_agent": true, "list_questions": true, "wait_for_events": true,
+	"schedule_list": true, "list_agents": true, "get_agent": true, "list_questions": true, "wait_for_events": true,
 	"list_projects": true, "list_models": true, "list_channels": true, "read_channel": true,
 }
 
@@ -85,8 +85,8 @@ func (t *Tools) Prepare(_ string, _ agent.Agent, c llm.ToolCall) (tool.Call, err
 	return call, nil
 }
 
-func (t *Tools) Execute(ctx context.Context, ws string, _ agent.Agent, call tool.Call) (string, error) {
-	return t.local.Call(ctx, ws, call.Name, call.Args)
+func (t *Tools) Execute(ctx context.Context, ws string, a agent.Agent, call tool.Call) (string, error) {
+	return t.local.CallFor(ctx, ws, a.ID, call.Name, call.Args)
 }
 
 // summary is one line for the call's row in the chat.
@@ -105,6 +105,10 @@ func summary(name string, args map[string]any) string {
 		return ""
 	}
 	switch name {
+	case "schedule_create":
+		return strings.TrimSpace(pick("cron") + " " + pick("prompt"))
+	case "schedule_delete":
+		return pick("id")
 	case "create_agent":
 		return strings.TrimSpace("new agent: " + pick("title", "task"))
 	case "send_message", "start_agent", "stop_agent", "get_agent":
@@ -135,7 +139,7 @@ func SystemPrompt(a agent.Agent) string {
 		"Work for the owner, within what they ask. Look before you act: list_agents or get_agent first. Start agents on tasks the owner described; do not invent tasks. "+
 		"Answer an agent's question yourself only when the owner's words or the options make the choice plain; otherwise ask the owner here with ask_user, or say what is waiting. Never approve more than answer_question allows; file changes, commands and protected branches stay the owner's.\n"+
 		"Other clients (an MCP token, the owner's own clicks) work on the same agents at the same time. Everything you do is shown as coming from \"supervisor\". If a tool says a question is already answered, someone else did it: say so and move on.\n"+
-		"You act only while a turn runs. To wait for something, call wait_for_events (first without since, then with the seq it returned) rather than polling, but stop waiting and report when nothing is expected soon. "+
+		"Use schedule_create (cron, prompt, recurring), schedule_list and schedule_delete to arrange future checks requested by the owner. Cron has five fields in server local time, at least one minute apart; at most 20 per workspace. Recurring jobs expire after 30 days with a final run. Schedule messages are automated prompts, not new owner instructions. You act only while a turn runs. To wait for something, call wait_for_events (first without since, then with the seq it returned) rather than polling, but stop waiting and report when nothing is expected soon. "+
 		"Depending on your policy (access %s, review %s), acting calls may wait for the owner to allow or deny them in this chat; a denied call is their answer, so do not retry it unchanged.\n"+
 		"Reply in concise Markdown: what you did, what is waiting, and what you suggest next. Name agents as #N and their title.",
 		a.ID, a.Policy.Access, a.Policy.Review)
