@@ -1,23 +1,25 @@
-// The command center: Message / Draw tabs, the composer form, and a /btw answer.
+// The composer: the chat's text box (it sits at the bottom of the Supervisor tab, see SupervisorChat),
+// and the work column's header with its Agents / Draw switch.
 import { Suspense, lazy, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { bindEditor } from '../editor.ts';
-import { composerPlaceholder } from '../composer-target.ts';
+import { chatPlaceholder } from '../supervisor.ts';
 import { activeAgents } from '../model.ts';
 import { fileSize } from '../attachments.ts';
+import { useShallow } from 'zustand/react/shallow';
 import { colors, breakpoints, fonts } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { Badge } from './AgentCard.tsx';
-import { useShallow } from 'zustand/react/shallow';
 import { useApp, get, toast, workspaceOf } from './state/store.ts';
+import { chatChoice, pickModel } from './state/supervisor.ts';
 import {
-  modelOptions, currentChoice, setModel, onText, chooseCommand, closeCommandMenu, clearComposer, submitCommand, closeBtw,
+  modelOptions, currentChoice, onText, chooseCommand, closeCommandMenu, clearComposer, submitCommand, closeBtw,
   addFiles, removeFile, registerInput, getDraft,
 } from './state/composer.ts';
 import { detachRecipient } from './state/agents.ts';
 import { detachProject } from './state/projects.ts';
-import { showMessageComposer, showDraw } from './state/panels.ts';
+import { showAgents, showDraw } from './state/panels.ts';
 import { toggleDictation } from './state/dictation.ts';
 import { DICTATION_OFF } from '../dictation-format.ts';
 import { Waveform } from './Waveform.tsx';
@@ -36,15 +38,20 @@ declare module 'react' {
   }
 }
 
+// The model for new chats and agents, a borderless dropdown beside the attach button
+// (as it was when the composer sat above the agents). With a chat open it is the chat's
+// model too: choosing one switches the chat's next turn (state/supervisor.ts).
+// Hidden while agents are attached: those messages go to agents that have their own.
 function ModelPicker() {
-  // Re-render when the choices can change: providers, the saved choice, the backend.
-  useApp(useShallow(s => [s.providers, s.composerModelId, s.backendVersion]));
-  const hidden = useApp(s => s.mode !== 'message' || s.selected.size > 0);
+  // Re-render when the choices can change: providers, the saved choice, the backend, the chat's model.
+  useApp(useShallow(s => [s.providers, s.composerModelId, s.backendVersion, s.chatId, s.chatFresh, workspaceOf(s).agents]));
+  // Also hidden while dictating: the waveform and the timer need the row, and the column is narrow.
+  const hidden = useApp(s => s.selected.size > 0 || s.recording || s.transcribing);
   const backend = useApp(s => s.backendVersion !== null);
-  const options = modelOptions(), current = currentChoice();
+  const options = modelOptions(), current = chatChoice() || currentChoice();
   return (
-    <select id="model-pick" name="profile" aria-label="Model for new agents" hidden={hidden}
-      value={current?.id || ''} onChange={event => setModel(event.target.value)} {...stylex.props(form.model)}>
+    <select id="model-pick" name="profile" aria-label="Model" hidden={hidden}
+      value={current?.id || ''} onChange={event => void pickModel(event.target.value)} {...stylex.props(form.model)}>
       {options.length ? options.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>) : <option value="">No model provider</option>}
       {backend && <option value="__providers">Add or edit providers…</option>}
     </select>
@@ -150,12 +157,11 @@ function onCommandKey(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submitCommand(target.value); }
 }
 
-function ComposerForm() {
+export function ComposerForm() {
   const input = useRef<XhaosInput>(null);
   const holder = useRef<HTMLFormElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const hidden = useApp(s => s.mode !== 'message');
   const sending = useApp(s => s.sending);
   const recording = useApp(s => s.recording);
   const transcribing = useApp(s => s.transcribing);
@@ -170,11 +176,11 @@ function ComposerForm() {
     return () => { unbind(); registerInput(null); };
   }, []);
   return (
-    <form id="command-form" ref={holder} hidden={hidden} inert={sending || undefined} aria-busy={sending}
+    <form id="command-form" ref={holder} inert={sending || undefined} aria-busy={sending}
       onSubmit={event => { event.preventDefault(); submitCommand(input.current!.value); }} {...stylex.props(form.root, dragging && form.dragging)}>
       <RecipientChips />
-      <xhaos-input ref={input} id="command" contentEditable="true" role="textbox" aria-multiline="true" aria-label="Agent command"
-        data-placeholder={composerPlaceholder([...selected], projectName)} spellCheck="true" suppressContentEditableWarning {...stylex.props(form.input)} />
+      <xhaos-input ref={input} id="command" contentEditable="true" role="textbox" aria-multiline="true" aria-label="Message the supervisor"
+        data-placeholder={chatPlaceholder([...selected], projectName)} spellCheck="true" suppressContentEditableWarning {...stylex.props(form.input)} />
       <PendingFiles />
       {/* The bottom row: attach and model, the dictation line, then the mic and send. */}
       <div {...stylex.props(form.bar)}>
@@ -215,7 +221,9 @@ function DrawingPane() {
   );
 }
 
-export function ComposerArea() {
+// The work column's header: the logo (leaves the workspace) and the Agents / Draw switch.
+// Draw gives the sketch pad this whole column.
+export function WorkHeader() {
   const narrow = useNarrow(); // a phone has no Draw tab: the canvas needs room and a pointer
   const mode = useApp(s => (narrow ? 'message' : s.mode));
   return (
@@ -224,10 +232,9 @@ export function ComposerArea() {
         {/* The logo leaves this workspace: this browser is signed out of it
             (its agents keep working) and the workspace picker shows. */}
         <a href="/" id="leave-workspace" aria-label="Leave this workspace (lock it in this browser)" title="Leave this workspace: lock it in this browser and pick another" onClick={leaveWorkspace} {...stylex.props(area.brand)}>x<span {...stylex.props(area.brandTail)}>h</span></a>
-        <Button id="show-message" onClick={showMessageComposer} sx={[area.switch, mode === 'message' && area.switchChosen]}>Message</Button>
+        <Button id="show-message" onClick={showAgents} sx={[area.switch, mode === 'message' && area.switchChosen]}>Agents</Button>
         {!narrow && <Button id="show-drawing" onClick={showDraw} sx={[area.switch, mode === 'draw' && area.switchChosen]}>Draw</Button>}
       </div>
-      <ComposerForm />
       <DrawingPane />
     </div>
   );
@@ -277,7 +284,9 @@ const form = stylex.create({
     backgroundColor: 'transparent',
   },
   dragging: { backgroundColor: colors.attached },
-  input: { flexGrow: 1, flexShrink: 0, flexBasis: '1.65em', minHeight: '1.65em', overflowY: 'auto', padding: 0, fontFamily: fonts.mono },
+  // Three rows at least; it grows with the text up to maxHeight, then scrolls.
+  input: { flexGrow: 1, flexShrink: 0, flexBasis: '4.95em', minHeight: '4.95em', maxHeight: 220, overflowY: 'auto', padding: 0, fontFamily: fonts.mono },
+  model: { minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', marginLeft: 8, fontSize: 10, backgroundColor: 'transparent', color: colors.textSub, borderWidth: 0, paddingBlock: 6, paddingInline: 4 },
   targets: { display: 'flex', gap: 6, flexWrap: 'nowrap', overflow: 'auto', maxHeight: 32, flexShrink: 0 },
   recipient: { display: 'inline-flex', alignItems: 'center', gap: 7, paddingBlock: 4, paddingInline: 7, borderRadius: 3, backgroundColor: colors.selected, fontSize: 10, flexShrink: 0, maxWidth: 270 },
   ellipsis: { whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' },
@@ -289,7 +298,6 @@ const form = stylex.create({
   // At most 60% of the row, so a long model name leaves room for the line.
   tools: { display: 'flex', alignItems: 'center', gap: 3, flexShrink: 1, minWidth: 0, maxWidth: '60%', overflowX: 'auto', scrollbarWidth: 'thin', minHeight: 28 },
   pick: { fontSize: 18, width: 26, height: 26, padding: 0, margin: 0, color: colors.textDim },
-  model: { minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis', marginLeft: 8, fontSize: 10, backgroundColor: 'transparent', color: colors.textSub, borderWidth: 0, paddingBlock: 6, paddingInline: 4 },
   actions: { display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0, marginLeft: 'auto' },
   menu: {
     position: 'absolute',

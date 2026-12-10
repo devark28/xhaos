@@ -14,6 +14,7 @@ import type { IconName } from './icons.ts';
 
 // Each tab keeps the element ID its old ribbon button had.
 const tabs: { kind: PanelKind; id: string; icon: IconName; label: string; also?: PanelKind[] }[] = [
+  { kind: 'supervisor', id: 'show-supervisor', icon: 'bot', label: 'Supervisor' },
   { kind: 'questions', id: 'show-questions', icon: 'question', label: 'Questions' },
   { kind: 'files', id: 'files', icon: 'folder', label: 'Files' },
   { kind: 'channels', id: 'channels', icon: 'chat', label: 'Channels' },
@@ -32,6 +33,7 @@ export function SidePanel() {
   const hasBtw = useApp(s => s.btw !== null);
   const pending = useApp(s => pendingQuestionsIn(s).length);
   const changedBoards = useApp(s => Object.keys(s.boardChanges).length); // boards agents changed while not showing
+  const dictating = useApp(s => s.recording || s.transcribing); // the mic is in the chat's text box
   const narrow = useNarrow();
   const view = useApp(s => s.mobileView);
   const agentsView = narrow && view === 'agents';
@@ -46,11 +48,13 @@ export function SidePanel() {
           const chosen = !agentsView && (kind === tab.kind || Boolean(tab.also?.includes(kind)));
           const waiting = tab.kind === 'questions' && pending > 0;
           const changed = tab.kind === 'boards' && changedBoards > 0;
-          const label = waiting ? `${tab.label} · ${pending} waiting` : changed ? `${tab.label} · ${changedBoards} changed` : tab.label;
+          const live = tab.kind === 'supervisor' && dictating && kind !== 'supervisor'; // recording while another tab shows
+          const label = live ? `${tab.label} · dictating` : waiting ? `${tab.label} · ${pending} waiting` : changed ? `${tab.label} · ${changedBoards} changed` : tab.label;
           return (
             <Button key={tab.kind} variant="icon" id={tab.id} aria-label={label} title={changed ? label : tab.label}
-              aria-pressed={chosen} chosen={chosen} onClick={() => selectPanel(tab.kind)} sx={[side.tab, narrow && side.phoneTab, (waiting || changed) && side.attention]}>
+              aria-pressed={chosen} chosen={chosen} onClick={() => selectPanel(tab.kind)} sx={[side.tab, narrow && side.phoneTab, (waiting || changed || live) && side.attention]}>
               <Icon name={tab.icon} size={narrow ? 18 : 15} />
+              {live && <span data-dictating {...stylex.props(side.badge)}><StatusDot status="running" size={6} /></span>}
               {waiting && <span {...stylex.props(side.badge)}><StatusDot status="waiting" size={6} />{pending}</span>}
               {changed && <span data-boards-changed {...stylex.props(side.badge)}>{changedBoards}</span>}
             </Button>

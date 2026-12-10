@@ -13,6 +13,7 @@ import { Icon } from './Icon.tsx';
 import { labels } from './AgentCard.tsx';
 import { AttachedFiles } from './Transcript.tsx';
 import { QuestionInbox } from './QuestionInbox.tsx';
+import { SupervisorChat } from './SupervisorChat.tsx';
 import { authPost } from './SignIn.tsx';
 import { UsagePanel, usageLine } from './Usage.tsx';
 import { AppearanceSettings, DeveloperSettings } from './AppearanceSettings.tsx';
@@ -606,6 +607,7 @@ const btwStyle = stylex.create({
 export function Panel() {
   const panel = useApp(s => s.panel);
   let body: ReactNode = null;
+  if (panel.kind === 'supervisor') return <SupervisorChat />;
   if (panel.kind === 'questions') body = <Shell title="Questions"><div id="question-inbox" {...stylex.props(shell.questions)}><QuestionInbox /></div></Shell>;
   else if (panel.kind === 'files') body = <Shell title="Files"><Files /></Shell>;
   else if (panel.kind === 'memories') body = <Memories editId={panel.editId} />;

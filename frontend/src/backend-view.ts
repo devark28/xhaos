@@ -21,18 +21,24 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
     policy: agent.policy,
     danger: agent.danger || undefined,
     titleProposal: agent.titleProposal || undefined,
+    createdAt: agent.createdAt,
     archivedAt: agent.status === 'terminated' ? agent.createdAt : undefined,
     activity: [],
     children: [],
   };
 }
 
-const toolVerbs: Record<string, string> = { list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',
+const toolVerbs: Record<string, string> = {
+  // the supervisor chat's tools (the MCP tools, app/supervisor)
+  list_agents: 'List agents', get_agent: 'Look at', list_questions: 'List questions', wait_for_events: 'Wait for events', list_projects: 'List projects', list_models: 'List models',
+  list_channels: 'List channels', read_channel: 'Read channel', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', send_message: 'Message', answer_question: 'Answer',
+  post_channel: 'Post to channel', open_channel: 'Open channel with', list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',
   board_list: 'List', board_read: 'Read', board_create: 'Create board', board_add_note: 'Add a note to', board_add_image: 'Add an image to', board_add_shapes: 'Add shapes to', board_edit: 'Edit' };
 const stateNotes: Record<string, string> = { pending: 'waiting for you', allowed: 'allowed', denied: 'denied', done: '', failed: 'failed' };
 
-// viaNote names the MCP client that decided a call for the owner, if one did.
-export const viaNote = (via?: string) => (via ? ` via MCP (${via})` : '');
+// viaNote names who decided a call for the owner, if someone did: an MCP client by its token, or the supervisor chat.
+// The supervisor chat (app/supervisor) is not an MCP client: it is named as itself.
+export const viaNote = (via?: string) => (via === 'supervisor' ? ' via supervisor' : via ? ` via MCP (${via})` : '');
 
 // toolEntry renders one tool call's latest state. Pending calls show as an
 // approval with the command or diff; the rest as a collapsible tool entry.
@@ -225,6 +231,14 @@ export function applyEvent(view: Workspace, event: BackendEvent): Change | null 
     const agent = byId.get(event.agentId);
     if (!agent || !isPolicy(event.data?.policy)) return null;
     agent.policy = event.data.policy;
+    return { tree: true, agentId: agent.id };
+  }
+  if (event.kind === 'agent.model') { // its provider and model switched (the 3-dots menu of the supervisor chat); the history note is an agent.message
+    const agent = byId.get(event.agentId);
+    if (!agent || !event.data?.model) return null;
+    agent.provider = event.data.provider;
+    agent.model = event.data.model;
+    agent.modelLabel = modelLabel(event.data.provider, event.data.model);
     return { tree: true, agentId: agent.id };
   }
   if (event.kind === 'agent.title') { // the model's title replaces the prompt's first line, or a rename the agent proposed

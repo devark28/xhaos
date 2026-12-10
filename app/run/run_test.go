@@ -831,6 +831,92 @@ func TestCompactionKeepsTheRequestWithinBudget(t *testing.T) {
 	}
 }
 
+// An agent switched to a provider with a far smaller window carries a history
+// that is itself too long for that model. Compaction must fit the model that
+// runs it: the old part is summarized in stages, oldest first, each request
+// within the small budget, and the turn then goes on.
+func TestCompactionOfAHistoryLargerThanTheNewModelsWindow(t *testing.T) {
+	const small = 1000 // tokens of the small model's window
+	var mu sync.Mutex
+	var summaries []string
+	overflowed := 0
+	h := setup(t, func(turn llm.Turn) (llm.Result, error) {
+		if turn.Model == "m-small" {
+			chars := len(turn.System)
+			for _, m := range turn.Messages {
+				chars += len(m.Text)
+			}
+			if chars/4 > small { // what the real endpoint answers
+				mu.Lock()
+				overflowed++
+				mu.Unlock()
+				return llm.Result{}, errors.New("400: maximum context length is 1000 tokens")
+			}
+		}
+		if strings.HasPrefix(turn.System, "You compact") {
+			mu.Lock()
+			summaries = append(summaries, turn.Messages[0].Text)
+			n := len(summaries)
+			mu.Unlock()
+			return llm.Result{Text: fmt.Sprintf("S%d", n), StopReason: "end_turn"}, nil
+		}
+		return llm.Result{Text: "ok", StopReason: "end_turn", InputTokens: 50_000}, nil
+	})
+	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "big", Kind: "fake", APIKey: "k", Models: []string{"m-big"}, ContextTokens: 1_000_000})
+	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "small", Kind: "fake", APIKey: "k", Models: []string{"m-small"}, ContextTokens: small})
+	body := func(n int) string { return fmt.Sprintf("msg-%02d ", n) + strings.Repeat("x", 3000) }
+	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Prompt: body(0), Provider: "big", Model: "m-big"})
+	h.waitStatus(t, a.ID, agent.StatusComplete)
+	send := func(key, text string) {
+		h.mu.Lock()
+		h.events = nil
+		h.mu.Unlock()
+		if _, err := h.s.Agents.Message(agent.MessageRequest{IdempotencyKey: key, WorkspaceID: ws, AgentIDs: []int64{a.ID}, Body: text}); err != nil {
+			t.Fatal(err)
+		}
+		h.waitStatus(t, a.ID, agent.StatusComplete)
+	}
+	for n := 1; n < 12; n++ {
+		send(fmt.Sprintf("m%d", n), body(n))
+	}
+	if _, err := h.s.Agents.SetModel(agent.ModelRequest{IdempotencyKey: "sw", WorkspaceID: ws, AgentID: a.ID, Provider: "small", Model: "m-small"}); err != nil {
+		t.Fatal(err)
+	}
+	send("after", "continue")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if h.lastReply(t) != "ok" {
+		t.Fatalf("the agent did not carry on: reply %q", h.lastReply(t))
+	}
+	if overflowed != 0 {
+		t.Fatalf("%d requests to the small model were over its window", overflowed)
+	}
+	if len(summaries) < 2 {
+		t.Fatalf("history was summarized in %d request(s), want stages", len(summaries))
+	}
+	if !strings.Contains(summaries[0], "msg-00") || strings.Contains(summaries[0], "Summary so far") {
+		t.Fatalf("first stage = %.200q, want the oldest messages and no earlier summary", summaries[0])
+	}
+	for i, in := range summaries[1:] {
+		if !strings.HasPrefix(in, fmt.Sprintf("Summary so far:\nS%d", i+1)) {
+			t.Fatalf("stage %d did not fold in the summary before it: %.120q", i+2, in)
+		}
+	}
+	if strings.Contains(summaries[0], "msg-10") {
+		t.Fatal("the first stage already holds the newest messages: not oldest first")
+	}
+	kinds := map[string]int{}
+	for _, raw := range transcript(t, h) {
+		var m agent.MessageData
+		json.Unmarshal([]byte(raw), &m)
+		kinds[m.From]++
+	}
+	if kinds[agent.FromCompaction] != 1 { // one record for the whole job, not one per stage
+		t.Fatalf("compaction records = %d, want 1", kinds[agent.FromCompaction])
+	}
+}
+
 func TestTooLongErrorCompactsAndRetries(t *testing.T) {
 	compacted := false
 	h := setup(t, func(turn llm.Turn) (llm.Result, error) {

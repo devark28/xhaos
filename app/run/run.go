@@ -13,12 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/devark28/xhaos/app/attachment"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/classifier"
 	"github.com/devark28/xhaos/app/danger"
 	"github.com/devark28/xhaos/app/egress"
@@ -74,6 +75,9 @@ type Runner struct {
 	// Extras add tools beyond the built-in ones (MCP servers, channels and
 	// spawn_agent). Their calls pass the same gate as the built-in tools.
 	Extras []ExternalTools
+	// Profiles give agents with a role their own system prompt and tools
+	// (the supervisor chat). Agents without one get the usual.
+	Profiles map[string]Profile
 	// OnFinal, when set, receives an agent's final answer when a turn ends
 	// with one (channels use it to report a subagent's result to its parent).
 	OnFinal func(a agent.Agent, answer string)
@@ -122,16 +126,50 @@ type ExternalTools interface {
 	Execute(ctx context.Context, workspaceID string, a agent.Agent, call tool.Call) (string, error)
 }
 
+// Profile is what an agent's role changes: its system prompt, the tools only
+// it has, and which of the usual tools it keeps. The role's tools pass the
+// same policy gate as every other tool, and its agent has no project folder.
+type Profile struct {
+	// System is the system prompt (fixed per agent, like SystemPrompt).
+	System func(a agent.Agent) string
+	// Tools are the role's own tools; no other agent lists or runs them.
+	Tools ExternalTools
+	// Keep says which of the usual tools (built-in, channels, memory...) the
+	// role keeps; the others are neither listed nor run.
+	Keep func(name string) bool
+}
+
+// profile is the profile of the agent's role, if it has one.
+func (r *Runner) profile(a agent.Agent) (Profile, bool) {
+	if a.Role == "" {
+		return Profile{}, false
+	}
+	p, ok := r.Profiles[a.Role]
+	return p, ok
+}
+
 // specs lists every tool an agent in the workspace can call.
-func (r *Runner) specs(ws string) []llm.Tool {
+func (r *Runner) specs(ws string, a agent.Agent) []llm.Tool {
 	specs := append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...)
 	for _, x := range r.Extras {
 		specs = append(specs, x.Specs(ws)...)
 	}
+	if p, ok := r.profile(a); ok {
+		specs = slices.DeleteFunc(specs, func(t llm.Tool) bool { return !p.Keep(t.Name) })
+		if p.Tools != nil {
+			specs = append(specs, p.Tools.Specs(ws)...)
+		}
+	}
 	return specs
 }
 
-func (r *Runner) extra(name string) ExternalTools {
+// extra is the source of a tool the agent may call, or nil for a built-in
+// tool. A name the agent's role does not keep has no source and no built-in
+// either: prepare refuses it.
+func (r *Runner) extra(a agent.Agent, name string) ExternalTools {
+	if p, ok := r.profile(a); ok && p.Tools != nil && p.Tools.Owns(name) {
+		return p.Tools
+	}
 	if (attachTools{r}).Owns(name) {
 		return attachTools{r}
 	}
@@ -147,7 +185,10 @@ func (r *Runner) extra(name string) ExternalTools {
 }
 
 func (r *Runner) prepare(root, ws string, a agent.Agent, c llm.ToolCall) (tool.Call, error) {
-	if x := r.extra(c.Name); x != nil {
+	if p, ok := r.profile(a); ok && !(p.Tools != nil && p.Tools.Owns(c.Name)) && !p.Keep(c.Name) {
+		return tool.Call{ID: c.ID, Name: c.Name}, fmt.Errorf("%s is not a tool this chat has", c.Name)
+	}
+	if x := r.extra(a, c.Name); x != nil {
 		return x.Prepare(ws, a, c)
 	}
 	call, err := tool.Prepare(root, c)
@@ -359,7 +400,7 @@ func (r *Runner) execute(ctx context.Context, root, ws string, a agent.Agent, ca
 // run runs a call: an extra tool, a sealed command (with secrets), or a
 // built-in tool.
 func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call tool.Call, noNet bool) (string, error) {
-	if x := r.extra(call.Name); x != nil {
+	if x := r.extra(a, call.Name); x != nil {
 		return x.Execute(ctx, ws, a, call)
 	}
 	if len(call.Secrets) > 0 {
@@ -381,6 +422,9 @@ func (r *Runner) Catalog() []tool.Info {
 
 // rootFor is the folder an agent's tools work in.
 func (r *Runner) rootFor(a agent.Agent) (string, error) {
+	if _, ok := r.profile(a); ok {
+		return "", nil // a role with its own tools works in no folder
+	}
 	if a.ProjectID == 0 || r.ProjectRoot == nil {
 		return "", errors.New("this agent has no project; its tools have no folder to work in")
 	}
@@ -579,7 +623,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 		if overflow || estimate(conv, last) > int64(float64(budget)*compactAt) {
 			forced := overflow
 			overflow = false
-			switch err := r.compact(ctx, ws, a, adapter, creds, kind, conv, last); {
+			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
 				continue
 			case ctx.Err() != nil:
@@ -599,6 +643,9 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 			return
 		}
 		system := SystemPrompt(a, root)
+		if p, ok := r.profile(a); ok {
+			system = p.System(a)
+		}
 		if r.Memories != nil {
 			system += "\n\n" + r.Memories(ws)
 		}
@@ -607,7 +654,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 				system += "\n\n" + index
 			}
 		}
-		turn := llm.Turn{Model: a.Model, System: system, Tools: r.specs(ws)}
+		turn := llm.Turn{Model: a.Model, System: system, Tools: r.specs(ws, a)}
 		prefix := Prefix(turn)
 		start, madeAt := 0, 0
 		if last != nil {
@@ -963,32 +1010,92 @@ func cutPoint(conv []agent.MessageData, after int) int {
 
 // compact summarizes the conversation up to a cut point with the agent's own
 // model and records the summary; nothing is removed from the log.
-func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, conv []agent.MessageData, last *agent.MessageData) error {
-	from, previous := 0, ""
+//
+// What is to be summarized can be larger than the model's window: an agent
+// switched from a model with a million tokens to one with a hundred thousand
+// carries a history the new model cannot read at once. So it is summarized in
+// stages, oldest first, each request sized to the budget of the model that
+// runs it: stage n gets the summary of stages before it and the next part of
+// the history. One record, covering the whole cut, is saved at the end. When it
+// all fits, that is a single request, as it always was. The model that runs it
+// is the agent's current one, not the one it came from: that provider may be
+// gone or without a key, and the owner chose this one.
+func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, budget int64, conv []agent.MessageData, last *agent.MessageData) error {
+	from, summary := 0, ""
 	if last != nil {
-		from, previous = last.Covers, last.Body
+		from, summary = last.Covers, last.Body
 	}
 	cut := cutPoint(conv, from)
 	if cut < 0 {
 		return errors.New("no point to compact at yet")
 	}
-	var b strings.Builder
-	if previous != "" {
-		b.WriteString("Summary so far:\n" + previous + "\n\nWhat happened next:\n")
+	limit := summaryRequestChars(budget)
+	pieces := compactPieces(conv[from:cut], limit/4)
+	for len(pieces) > 0 {
+		var b strings.Builder
+		if summary != "" {
+			b.WriteString("Summary so far:\n" + clipText(summary, limit/2) + "\n\nWhat happened next:\n")
+		}
+		took := 0
+		for took < len(pieces) && (took == 0 || b.Len()+len(pieces[took]) <= limit) {
+			b.WriteString(pieces[took])
+			took++
+		}
+		pieces = pieces[took:]
+		turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
+		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
+		r.count(ws, a, kind, usage.Compaction, res)
+		if err != nil {
+			return err
+		}
+		if summary = strings.TrimSpace(res.Text); summary == "" {
+			return errors.New("the model returned an empty summary")
+		}
 	}
-	for _, m := range conv[from:cut] {
+	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: summary, Covers: cut, Seen: len(conv)})
+}
+
+// summaryRequestChars is how much text one summarizing request may carry for a
+// model with this budget (tokens): the share that triggers a compaction, at
+// about four characters a token, less the instructions. What the model writes
+// back is short against that.
+func summaryRequestChars(budget int64) int {
+	n := int(float64(budget)*compactAt)*4 - len(summarizer)
+	if n < 400 {
+		n = 400
+	}
+	return n
+}
+
+// compactPieces renders messages for the summarizer, one string per part,
+// each clipped to at most max characters (and to its usual limit).
+func compactPieces(msgs []agent.MessageData, max int) []string {
+	clip := func(s string, n int) string {
+		if n > max {
+			n = max
+		}
+		return clipText(s, n)
+	}
+	var out []string
+	for _, m := range msgs {
 		switch m.From {
 		case agent.FromOwner, agent.FromChannel:
-			fmt.Fprintf(&b, "\n[user]\n%s\n", clipText(m.Body, 4000))
+			var b strings.Builder
+			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
 			for _, f := range m.Attachments {
 				fmt.Fprintf(&b, "(attached %s, %s)\n", f.Name, f.Type)
 			}
+			out = append(out, b.String())
 		case agent.FromAgent:
+			var b strings.Builder
 			if m.Body != "" {
-				fmt.Fprintf(&b, "\n[agent]\n%s\n", clipText(m.Body, 4000))
+				fmt.Fprintf(&b, "\n[agent]\n%s\n", clip(m.Body, 4000))
 			}
 			for _, c := range m.Calls {
-				fmt.Fprintf(&b, "[agent calls %s %s]\n", c.Name, clipText(string(c.Input), 600))
+				fmt.Fprintf(&b, "[agent calls %s %s]\n", c.Name, clip(string(c.Input), 600))
+			}
+			if b.Len() > 0 {
+				out = append(out, b.String())
 			}
 		case agent.FromTool:
 			for _, res := range m.Results {
@@ -996,20 +1103,11 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 				if res.IsError {
 					state = "error"
 				}
-				fmt.Fprintf(&b, "[tool %s]\n%s\n", state, clipText(res.Content, 1500))
+				out = append(out, fmt.Sprintf("[tool %s]\n%s\n", state, clip(res.Content, 1500)))
 			}
 		}
 	}
-	turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
-	res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-	r.count(ws, a, kind, usage.Compaction, res)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(res.Text) == "" {
-		return errors.New("the model returned an empty summary")
-	}
-	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: strings.TrimSpace(res.Text), Covers: cut, Seen: len(conv)})
+	return out
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a

@@ -1,7 +1,8 @@
 // The composer: its text, model choice, attachments, slash commands, and what
 // submitting does. The text lives in the <xhaos-input> element itself (it
 // owns its content); `draft` mirrors it so it survives remounts.
-import { resolveSubmit, takeMention } from '../../composer-target.ts';
+import { takeMention } from '../../composer-target.ts';
+import { resolveChatSubmit } from '../../supervisor.ts';
 import { loadAppearance } from '../appearance.ts';
 import { pickerChoices } from '../../backend-view.ts';
 import { modelChoices, saveModelChoice } from '../../models.ts';
@@ -11,6 +12,7 @@ import { applyAgentCommand } from '../../agent-actions.ts';
 import { update, get, workspaceOf, findAgent, focusLater, toast, errorText, save, type Btw, type Panel, type SlashCommand } from './store.ts';
 import { call, connected, isSample, applySamples } from './backend.ts';
 import { newAgent, sendMessage, focusNewAgent, terminateAgent, restore, stopAgent, decide } from './agents.ts';
+import { sendChat } from './supervisor.ts';
 import { openPanel, showProviders, showTools } from './panels.ts';
 import type { XhaosInput } from '../../rich-input.ts';
 import type { Attachment, ModelChoice } from '../../types.ts';
@@ -152,10 +154,11 @@ export async function submitCommand(value: string) {
 }
 
 async function dispatchCommand(value: string, attachments: Attachment[] = []): Promise<void> {
-  const intent = resolveSubmit(value, [...get().selected]);
+  const intent = resolveChatSubmit(value, [...get().selected]);
   if (intent.kind === 'none') return;
   if (intent.kind === 'error') { toast(intent.message); return; }
   if (intent.kind === 'focus') { focusNewAgent(); return; }
+  if (intent.kind === 'chat') { await sendChat(intent.body, attachments); return; }
   if (intent.kind === 'command') { runSlashCommand(intent.text, attachments); return; }
   if (intent.kind === 'message') { await sendMessage(intent.agentIds, intent.body, attachments); return; }
   // Open the parent first so the new subagent is visible when its event renders.

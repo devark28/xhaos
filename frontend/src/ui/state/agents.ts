@@ -4,12 +4,12 @@ import { pendingCalls } from '../../backend-view.ts';
 import { hasPendingQuestions } from '../../questions.ts';
 import { createAttentionTracker, agentPath } from '../../attention.ts';
 import { idempotencyKey } from '../../server-client.ts';
-import { findModel } from '../../models.ts';
+import { findModel, modelLabel } from '../../models.ts';
 import { activeAgents, flatten, transition, restoreAgent, terminateAgent as markTerminated } from '../../model.ts';
 import { update, get, workspace, workspaceOf, findAgent, findAgentIn, focusLater, toast, errorText, save } from './store.ts';
 import { call, connected, isSample, catchUp } from './backend.ts';
-import { clearComposer, currentChoice, focusComposer } from './composer.ts';
-import { showProviders } from './panels.ts';
+import { clearComposer, currentChoice, focusComposer, modelOptions as modelOptionsNow } from './composer.ts';
+import { showProviders, selectPanel } from './panels.ts';
 import { projectName } from './projects.ts';
 import { projectConflict } from '../../composer-target.ts';
 import { terminateFlow } from '../../terminate-confirm.ts';
@@ -110,10 +110,32 @@ export async function restore(id: number) {
   update(s => { restoreAgent(workspaceOf(s).agents, id); }); save();
 }
 
+// setAgentModel switches an existing agent to another provider and model (an agent's
+// 3-dots menu): its next turn uses them; the transcript stays. A sample agent, or any
+// agent with no backend, has no server record: the choice is kept on the page only.
+export async function setAgentModel(agentId: number, choiceId: string) {
+  const choice = modelOptionsNow().find(c => c.id === choiceId) || ownChoice(agentId, choiceId);
+  const agent = findAgent(agentId);
+  if (!choice || !agent || (agent.provider === choice.provider && agent.model === choice.model)) return;
+  if (!connected() || isSample(agentId)) {
+    update(s => { const a = findAgentIn(s, agentId); if (a) { a.provider = choice.provider; a.model = choice.model; a.modelLabel = modelLabel(choice.provider, choice.model); } });
+    save();
+    return;
+  }
+  try { await call('agent', 'SetModel', { idempotencyKey: idempotencyKey(), workspaceId: get().active, agentId, provider: choice.provider, model: choice.model }); }
+  catch (error) { toast(errorText(error)); }
+}
+// the agent's own model, shown ticked in its menu even when no provider lists it
+function ownChoice(agentId: number, id: string) {
+  const a = findAgent(agentId);
+  return a?.provider && a.model && id === `${a.provider}/${a.model}` ? { id, provider: a.provider, model: a.model, label: a.model } : undefined;
+}
+
 // Ctrl/Cmd+Alt+N and bare /new: detach recipients so Enter creates a new agent.
+// The chat's text box takes the words now, so with no recipient they go to the supervisor.
 export function focusNewAgent() {
   update(s => { s.selected.clear(); s.mode = 'message'; });
-  focusComposer();
+  selectPanel('supervisor');
 }
 
 // serverIds lists the IDs of attachments stored on the backend.

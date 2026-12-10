@@ -44,6 +44,7 @@ import (
 	"github.com/devark28/xhaos/app/secretbox"
 	"github.com/devark28/xhaos/app/skill"
 	"github.com/devark28/xhaos/app/sqlitedb"
+	"github.com/devark28/xhaos/app/supervisor"
 	"github.com/devark28/xhaos/app/web"
 	"github.com/devark28/xhaos/app/workspace"
 )
@@ -322,6 +323,19 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		p, err := project.Get(db, workspaceID, projectID)
 		return p.Path, err
 	}
+	// The MCP endpoint's tools also run in-process for the supervisor chat
+	// (package supervisor). Its profile is set before any agent resumes.
+	mcpTokens := mcpserver.NewService(db)
+	mcpDeps := mcpserver.Deps{
+		Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
+		Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
+	}
+	if vault != nil {
+		mcpTokens.Verify = vault.Verify
+		mcpDeps.State = vault.State
+	}
+	mcpEndpoint := mcpserver.NewServer(mcpTokens, mcpDeps)
+	runner.Profiles = map[string]run.Profile{agent.RoleSupervisor: supervisor.Profile(supervisor.NewTools(mcpEndpoint.Local()))}
 	// Both need a workspace's secrets: with passphrases, each workspace
 	// starts when someone first signs in to it.
 	ready := func(ws string) {
@@ -343,18 +357,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 			ready(w.ID)
 		}
 	}
-	mcpTokens := mcpserver.NewService(db)
-	endpoint := mcpserver.Deps{
-		Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
-		Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
-	}
-	if vault != nil {
-		mcpTokens.Verify = vault.Verify
-		endpoint.State = vault.State
-	}
 	return &Services{
 		MCPTokens:   mcpTokens,
-		MCPEndpoint: mcpserver.NewServer(mcpTokens, endpoint),
+		MCPEndpoint: mcpEndpoint,
 		db:          db,
 		runner:      runner,
 		Workspaces:  workspace.NewService(db),

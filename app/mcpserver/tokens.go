@@ -151,6 +151,9 @@ func (s *Service) Create(req CreateRequest) (Issued, error) {
 	if name == "" || len([]rune(name)) > 40 {
 		return Issued{}, fmt.Errorf("%w: a token needs a name (up to 40 characters), shown beside what it does", apperr.Invalid)
 	}
+	if strings.EqualFold(name, Supervisor) {
+		return Issued{}, fmt.Errorf("%w: %v", apperr.Invalid, errReserved)
+	}
 	scopes, err := cleanScopes(req.Scopes)
 	if err != nil {
 		return Issued{}, err

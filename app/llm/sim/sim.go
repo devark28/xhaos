@@ -21,6 +21,14 @@
 //     and a small diagram to the first, plus the image at "image <path>"
 //     when the task names one, then read the board back.
 //
+// The supervisor chat (a model with the MCP tools) follows the owner's words:
+//   - "start an agent ... : <task>" or "start ... to <task>": create_agent;
+//   - "answer" or "questions": list_questions, then answer the first one
+//     with its first option;
+//   - "tell #N <words>": send_message; "stop #N": stop_agent;
+//   - "wait": wait_for_events (no since, then the seq it returned);
+//   - anything else: list_agents, then a summary.
+//
 // A message from another agent, or from an MCP client, gets one reply on
 // its channel; replies are
 // marked so two simulated agents never answer each other forever. A
@@ -205,6 +213,11 @@ func next(turn llm.Turn) llm.Result {
 				call(id("reply"), "channel_send", map[string]any{"channel": atoi(m[1]), "message": replyMark + "Got it: " + firstLine(body)}))
 		}
 		return say(fmt.Sprintf("Replied to %s on channel #%s.", m[2], m[1]))
+	}
+
+	// The supervisor chat: it has the MCP tools and drives other agents.
+	if has(turn, "list_agents") && has(turn, "answer_question") {
+		return supervisorTurn(turn, e, id)
 	}
 
 	task := e.trigger
@@ -443,4 +456,126 @@ func simTitle(turn llm.Turn) string {
 		words = words[:10]
 	}
 	return "Simulated: " + strings.Join(words, " ")
+}
+
+var (
+	superStartRE = regexp.MustCompile(`(?is)\b(?:start|create|launch)\b[^:]*?(?:\bagent\b)[^:]*?(?::|\bto\b|\bon\b)\s*(.+)$`)
+	superTellRE  = regexp.MustCompile(`(?is)\btell\s+#(\d+)\s*[:,]?\s*(.+)$`)
+	superStopRE  = regexp.MustCompile(`(?i)\bstop\s+#(\d+)`)
+)
+
+// supervisorTurn is one turn of the scripted supervisor chat.
+func supervisorTurn(turn llm.Turn, e episode, id func(string) string) llm.Result {
+	task := strings.TrimSpace(e.trigger)
+	low := strings.ToLower(task)
+	last := func(name string) (string, bool) {
+		r, ok := e.result(name)
+		return r.Content, ok
+	}
+	switch {
+	case superTellRE.MatchString(task):
+		m := superTellRE.FindStringSubmatch(task)
+		if len(e.called("send_message")) == 0 {
+			return use("Sending that to #"+m[1]+".", call(id("tell"), "send_message", map[string]any{"agent": atoi(m[1]), "body": strings.TrimSpace(m[2])}))
+		}
+		if out, _ := last("send_message"); strings.Contains(out, `"ok"`) {
+			return say("Told #" + m[1] + ": " + firstLine(strings.TrimSpace(m[2])))
+		}
+		out, _ := last("send_message")
+		return say("I could not send it: " + firstLine(out))
+	case superStopRE.MatchString(task):
+		m := superStopRE.FindStringSubmatch(task)
+		if len(e.called("stop_agent")) == 0 {
+			return use("Stopping #"+m[1]+".", call(id("stop"), "stop_agent", map[string]any{"agent": atoi(m[1])}))
+		}
+		return say("Stopped #" + m[1] + "; it is paused until you start it again.")
+	case wants(low, "answer", "questions"):
+		if len(e.called("list_questions")) == 0 {
+			return use("Looking at what is waiting.", call(id("lq"), "list_questions", map[string]any{}))
+		}
+		out, _ := last("list_questions")
+		var qs struct {
+			Questions []struct {
+				ID      string `json:"id"`
+				Kind    string `json:"kind"`
+				Options []struct {
+					Label string `json:"label"`
+				} `json:"options"`
+				Questions []struct {
+					Options []struct {
+						Label string `json:"label"`
+					} `json:"options"`
+				} `json:"questions"`
+			} `json:"questions"`
+		}
+		_ = json.Unmarshal([]byte(out), &qs)
+		if len(qs.Questions) == 0 {
+			return say("Nothing is waiting for an answer.")
+		}
+		q := qs.Questions[0]
+		if len(e.called("answer_question")) == 0 {
+			choice := ""
+			if len(q.Questions) > 0 && len(q.Questions[0].Options) > 0 {
+				choice = q.Questions[0].Options[0].Label
+			} else if len(q.Options) > 0 {
+				choice = q.Options[0].Label
+			}
+			args := map[string]any{"question_id": q.ID}
+			if q.Kind == "question" {
+				args["choice"] = choice
+			} else {
+				args["decision"] = "allow"
+			}
+			return use("Answering "+q.ID+".", call(id("aq"), "answer_question", args))
+		}
+		res, _ := e.result("answer_question")
+		if res.IsError {
+			return say("Someone else got there first: " + firstLine(res.Content))
+		}
+		return say("Answered " + q.ID + ".")
+	case wants(low, "wait for", "wait until"):
+		if len(e.called("wait_for_events")) == 0 {
+			return use("Taking the current position first.", call(id("w1"), "wait_for_events", map[string]any{}))
+		}
+		if len(e.called("wait_for_events")) == 1 {
+			var got struct {
+				Seq float64 `json:"seq"`
+			}
+			out, _ := last("wait_for_events")
+			_ = json.Unmarshal([]byte(out), &got)
+			return use("Waiting for something to happen.", call(id("w2"), "wait_for_events", map[string]any{"since": int64(got.Seq), "timeout_seconds": 1}))
+		}
+		return say("I waited; here is what happened is in the tool output above.")
+	}
+	if m := superStartRE.FindStringSubmatch(task); m != nil {
+		if len(e.called("create_agent")) == 0 {
+			return use("Starting an agent.", call(id("ca"), "create_agent", map[string]any{"task": strings.TrimSpace(m[1])}))
+		}
+		res, _ := e.result("create_agent")
+		if res.IsError {
+			return say("I could not start it: " + firstLine(res.Content))
+		}
+		return say("Started an agent on: " + firstLine(strings.TrimSpace(m[1])))
+	}
+	if len(e.called("list_agents")) == 0 {
+		return use("Looking at the agents.", call(id("la"), "list_agents", map[string]any{}))
+	}
+	out, _ := last("list_agents")
+	var la struct {
+		Agents []struct {
+			Number float64 `json:"number"`
+			Title  string  `json:"title"`
+			Status string  `json:"status"`
+		} `json:"agents"`
+	}
+	_ = json.Unmarshal([]byte(out), &la)
+	if len(la.Agents) == 0 {
+		return say("There are no agents yet. Tell me what to start.")
+	}
+	var b strings.Builder
+	b.WriteString("The agents:\n\n")
+	for _, a := range la.Agents {
+		fmt.Fprintf(&b, "- #%d %s: %s\n", int64(a.Number), a.Title, a.Status)
+	}
+	return say(strings.TrimSpace(b.String()))
 }

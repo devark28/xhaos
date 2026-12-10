@@ -10,6 +10,7 @@ import { update, get, workspaceOf, findAgentIn, toast, errorText, save } from '.
 import { refreshProjects } from './projects.ts';
 import { installHashNavigation } from './location.ts';
 import { restoreDraft } from './composer.ts';
+import { restoreChat } from './supervisor.ts';
 import { applyAppearance, defaults as appearanceDefaults, loadAppearance, saveAppearance, type Appearance } from '../appearance.ts';
 import type { Agent, BackendChannel, BackendEvent, Memory, Snapshot, TranscriptPage, Workspace, UsageReport } from '../../types.ts';
 
@@ -237,6 +238,7 @@ async function startBackend(connection: Backend, workspaceId: string) {
   // Ask once whether dictation can run here, so the mic shows its state at once.
   void connection.call('dictation', 'Enabled').then(on => update(s => { s.dictationEnabled = on === true; }), () => update(s => { s.dictationEnabled = false; }));
   restoreDraft(); // after agents and projects, so its attachments find them
+  restoreChat(); // the supervisor chat open before a reload
   // The stream reconnects by itself; catch up on what it missed meanwhile,
   // and if it dropped because the session ended, show the sign-in screen.
   connection.events?.onOpen?.(() => { void sync.catchUp(); resyncOpenBoard(); });
