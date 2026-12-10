@@ -328,6 +328,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
             <option value="">Choose a provider…</option>
             <option value="anthropic">Anthropic</option>
             <option value="claude">Claude subscription (Claude Code)</option>
+            <option value="codex">Codex subscription (Codex CLI)</option>
             <option value="openai">OpenAI</option>
             <option value="deepseek">DeepSeek</option>
             <option value="local">Local (Ollama)</option>
