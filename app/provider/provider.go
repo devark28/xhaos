@@ -172,7 +172,7 @@ func (st *Store) Credentials(ws, id string) (Provider, llm.Credentials, error) {
 
 // DefaultContext is each kind's context budget when a provider sets none:
 // conservative, since one value covers all of a provider's models.
-var DefaultContext = map[string]int64{"anthropic": 200_000, "claude-cli": 200_000, "openai": 128_000}
+var DefaultContext = map[string]int64{"anthropic": 200_000, "claude-cli": 200_000, "codex-cli": 200_000, "openai": 128_000}
 
 // Budget is how many input tokens an agent on this provider may use before
 // older messages are compacted.
