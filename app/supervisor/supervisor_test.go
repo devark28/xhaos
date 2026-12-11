@@ -211,3 +211,29 @@ func TestSupervisorHasOnlyItsTools(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestScheduledPromptWakesSupervisor(t *testing.T) {
+	s := open(t)
+	c := chat(t, s, "auto")
+	job, err := s.Schedules.Create(ws, c.ID, "* * * * *", "What are the agents doing?", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Schedules.Tick(job.NextFire); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "scheduled reply", func() bool { return lastReply(t, s, c) != "" })
+	msgs, _ := store(s).Messages(ws, c.ID)
+	scheduled := 0
+	for _, m := range msgs {
+		if m.From == agent.FromSchedule {
+			scheduled++
+		}
+		if m.From == agent.FromOwner {
+			t.Fatal("schedule impersonated owner")
+		}
+	}
+	if scheduled != 1 {
+		t.Fatalf("scheduled messages: %d", scheduled)
+	}
+}

@@ -34,7 +34,16 @@ func TestLocalToolsAreTheEndpointsTools(t *testing.T) {
 	e := setup(t, false, false)
 	cs := e.connect(t, e.token(t, "all", mcpserver.Scopes...))
 	l := e.s.MCPEndpoint.Local()
-	got, want := slices.Sorted(slices.Values(l.Names())), slices.Sorted(slices.Values(toolNames(t, cs))) // the endpoint lists them by name
+	// The supervisor has the endpoint's tools plus its own schedule tools,
+	// which MCP tokens never see.
+	endpoint := toolNames(t, cs)
+	for _, n := range endpoint {
+		if strings.HasPrefix(n, "schedule_") {
+			t.Fatalf("endpoint lists %s", n)
+		}
+	}
+	want := slices.Sorted(slices.Values(append(endpoint, "schedule_create", "schedule_delete", "schedule_list")))
+	got := slices.Sorted(slices.Values(l.Names())) // the endpoint lists them by name
 	if !slices.Equal(got, want) {
 		t.Fatalf("local tools = %v, endpoint = %v", got, want)
 	}

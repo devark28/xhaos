@@ -30,6 +30,7 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
 
 const toolVerbs: Record<string, string> = {
   // the supervisor chat's tools (the MCP tools, app/supervisor)
+  schedule_create: 'Create schedule', schedule_list: 'List schedules', schedule_delete: 'Delete schedule',
   list_agents: 'List agents', get_agent: 'Look at', list_questions: 'List questions', wait_for_events: 'Wait for events', list_projects: 'List projects', list_models: 'List models',
   list_channels: 'List channels', read_channel: 'Read channel', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', send_message: 'Message', answer_question: 'Answer',
   post_channel: 'Post to channel', open_channel: 'Open channel with', list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',
@@ -133,7 +134,7 @@ function entry(event: BackendEvent): Entry | null {
     if (from === 'tool') return null; // results are shown on each tool entry
     const text = event.data?.body ?? '';
     if (from === 'agent' && !text) return null; // a reply that only called tools
-    const kind = from === 'owner' ? 'user' : from === 'system' ? 'system' : 'assistant';
+    const kind = from === 'owner' ? 'user' : (from === 'system' || from === 'schedule') ? 'system' : 'assistant';
     const files = (event.data?.attachments || []).map((f: Attachment) => ({ ...f, server: true }));
     const item: Entry = files.length ? { kind, text, seq: event.seq, attachments: files } : { kind, text, seq: event.seq };
     if (event.data?.via) item.via = event.data.via;

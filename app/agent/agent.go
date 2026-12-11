@@ -63,6 +63,8 @@ const (
 	// FromChannel is a message another agent sent through a channel; the
 	// model sees it as input, like the user's.
 	FromChannel = "channel"
+	// FromSchedule is a scheduled supervisor prompt, never an owner message.
+	FromSchedule = "schedule"
 )
 
 // Tool call states, recorded as agent.tool events (the latest one per call wins).

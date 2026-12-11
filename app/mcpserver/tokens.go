@@ -225,10 +225,11 @@ func hashToken(t string) string { s := sha256.Sum256([]byte(t)); return hex.Enco
 
 // identity is who a request is: one token.
 type identity struct {
-	TokenID   int64
-	Workspace string
-	Name      string
-	Scopes    []string
+	SupervisorID int64
+	TokenID      int64
+	Workspace    string
+	Name         string
+	Scopes       []string
 }
 
 func (id identity) has(scope string) bool { return slices.Contains(id.Scopes, scope) }

@@ -201,7 +201,7 @@ export interface BackendEvent {
 }
 
 export interface MessageData {
-  from: 'owner' | 'agent' | 'system' | 'tool' | 'compaction';
+  from: 'owner' | 'agent' | 'system' | 'schedule' | 'tool' | 'compaction';
   body: string;
   covers?: number; // compaction: how many earlier messages it summarizes
 }

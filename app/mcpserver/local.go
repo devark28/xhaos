@@ -75,11 +75,17 @@ func (l *Local) Owns(name string) bool { return slices.Contains(l.Names(), name)
 // Call runs a tool for the workspace and returns its result as the MCP
 // endpoint would (indented JSON).
 func (l *Local) Call(ctx context.Context, ws, name string, input json.RawMessage) (string, error) {
+	return l.CallFor(ctx, ws, 0, name, input)
+}
+
+// CallFor carries the supervisor chat identity into its schedule tools.
+func (l *Local) CallFor(ctx context.Context, ws string, supervisor int64, name string, input json.RawMessage) (string, error) {
 	for _, t := range l.s.tools() {
 		if t.name != name {
 			continue
 		}
 		id := l.identity(ws)
+		id.SupervisorID = supervisor
 		if !slices.ContainsFunc(t.scopes, id.has) {
 			return "", fmt.Errorf("the supervisor lacks the %s scope", t.scopes)
 		}

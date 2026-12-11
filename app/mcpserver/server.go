@@ -20,15 +20,17 @@ import (
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/provider"
+	"github.com/devark28/xhaos/app/schedule"
 )
 
 // Deps is what the endpoint works with.
 type Deps struct {
-	Agents   *agent.Service
-	Store    *agent.Store
-	Channels *channel.Service
-	Projects *project.Service
-	Events   *eventlog.Service
+	Schedules *schedule.Service
+	Agents    *agent.Service
+	Store     *agent.Store
+	Channels  *channel.Service
+	Projects  *project.Service
+	Events    *eventlog.Service
 	// Providers lists a workspace's model providers (no secrets).
 	Providers func(ws string) ([]provider.Provider, error)
 	// ProjectRoot is a project's folder (for reading git branches).

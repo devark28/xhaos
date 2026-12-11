@@ -2,7 +2,7 @@
 // the conversation (replies as text, tool calls as compact expandable rows,
 // approvals with Allow/Deny), and the composer's text box at the bottom.
 // The header's 3-dots menu has the model, Approvals and the chats (state/supervisor.ts).
-import { useRef, type MouseEvent } from 'react';
+import { useEffect, useState, useRef, type MouseEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
@@ -16,6 +16,8 @@ import { chooseChat, newChat, toggleHistory, askDeleteChat, deleteChat } from '.
 import { openAgents } from './state/location.ts';
 import { chats, currentChat, lastWords, statusCounts } from '../supervisor.ts';
 import { useNow } from './Danger.tsx';
+import { call, connected } from './state/backend.ts';
+import { toast, errorText } from './state/store.ts';
 import type { Agent } from '../types.ts';
 
 const dayOf = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
@@ -104,6 +106,43 @@ function Empty() {
   );
 }
 
+type Schedule = { id: number; cron: string; prompt: string; recurring: boolean; next_fire: string; last_fired: string };
+
+function Schedules({ chat }: { chat: Agent }) {
+  const ws = useApp(s => s.active);
+  const [rows, setRows] = useState<Schedule[]>([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      if (!connected()) return;
+      try {
+        const list = await call<Schedule[]>('schedule', 'List', ws, chat.id);
+        if (active) { setRows(list); setError(''); }
+      } catch (err) { if (active) setError(errorText(err)); }
+    };
+    setRows([]);
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => { active = false; clearInterval(timer); };
+  }, [ws, chat.id]);
+  const remove = async (id: number) => {
+    try { await call('schedule', 'Delete', ws, chat.id, id); setRows(current => current.filter(row => row.id !== id)); }
+    catch (err) { toast(errorText(err)); }
+  };
+  return <details {...stylex.props(st.schedules)}>
+    <summary>Schedules ({rows.length})</summary>
+    {error && <p role="status">{error}</p>}
+    {!rows.length && !error && <p>Ask the supervisor to schedule a check.</p>}
+    {rows.map(row => <div key={row.id} {...stylex.props(st.schedule)}>
+      <span title={`Cron: ${row.cron} · ${row.recurring ? 'Recurring' : 'Once'} · Last fired: ${row.last_fired.startsWith('0001') ? 'Never' : new Date(row.last_fired).toLocaleString()}`}>
+        #{row.id} · {row.prompt}<br />Next: {new Date(row.next_fire).toLocaleString()}
+      </span>
+      <Button variant="icon" aria-label={`Delete schedule ${row.id}`} onClick={() => void remove(row.id)}><Icon name="close" size={12} /></Button>
+    </div>)}
+  </details>;
+}
+
 export function SupervisorChat() {
   const agents = useApp(s => workspaceOf(s).agents);
   const chosen = useApp(s => s.chatId), fresh = useApp(s => s.chatFresh), history = useApp(s => s.chatHistory);
@@ -115,6 +154,7 @@ export function SupervisorChat() {
     <section id="supervisor-chat" aria-label="Supervisor chat" {...stylex.props(st.root)}>
       <Header chat={chat} />
       <StatusStrip />
+      {chat && <Schedules key={`${chat.id}`} chat={chat} />}
       <div ref={scroller} {...stylex.props(st.body)}>
         {history ? <HistoryList current={chat?.id} /> : chat ? <Transcript agent={chat} fill /> : <Empty />}
       </div>
@@ -126,6 +166,8 @@ export function SupervisorChat() {
 }
 
 const st = stylex.create({
+  schedules: { paddingInline: 12, paddingBlock: 6, fontSize: 11, color: colors.textMuted, maxHeight: 180, overflowY: 'auto', flexShrink: 0 },
+  schedule: { display: 'flex', justifyContent: 'space-between', gap: 8, paddingBlock: 6 },
   root: { flexGrow: 1, minHeight: 0, display: 'flex', flexDirection: 'column' },
   header: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 38, flexShrink: 0, paddingInline: 12, backgroundColor: colors.panelHead },
   title: { minWidth: 0, flexGrow: 1, flexShrink: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, fontWeight: 500 },

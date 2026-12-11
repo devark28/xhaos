@@ -41,6 +41,9 @@ type toolDef struct {
 }
 
 func (t toolDef) allowed(id identity) bool {
+	if strings.HasPrefix(t.name, "schedule_") && id.SupervisorID == 0 {
+		return false // a schedule belongs to a supervisor chat: MCP tokens never see these
+	}
 	return slices.ContainsFunc(t.scopes, id.has)
 }
 
@@ -101,6 +104,9 @@ var (
 // tools lists every tool, in the order clients see them.
 func (s *Server) tools() []toolDef {
 	return []toolDef{
+		def(s, "schedule_create", "Schedule a prompt for this supervisor chat. Five-field local-time cron; recurring jobs expire after 30 days. Supervisor only.", drive, s.scheduleCreate),
+		def(s, "schedule_list", "List this supervisor chat’s schedules. Supervisor only.", read, s.scheduleList),
+		def(s, "schedule_delete", "Delete one of this supervisor chat’s schedules. Supervisor only.", drive, s.scheduleDelete),
 		def(s, "list_agents", "List the agents: number (#N), title, status (idle, running, attention = waiting for the owner, paused, complete, terminated), parent, project, model, and how many questions or approvals each is waiting on.", read, s.listAgents),
 		def(s, "get_agent", "One agent in detail: its status, its pending questions and approvals (with every option), its channels, and its recent messages and tool calls, oldest first.", read, s.getAgent),
 		def(s, "list_questions", "Every pending question (ask_user), approval, and rename an agent proposed for itself (kind rename: proposed_title and reason; the agent does not wait for it) across all agents, each with its agent's number and title, its id for answer_question, and whether this token may answer it.", read, s.listQuestions),
