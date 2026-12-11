@@ -21,9 +21,10 @@ import (
 
 const Kind = "codex-cli"
 
-// DefaultModels are offered when a provider config lists none. Taken from
-// `codex debug models` (the catalog the signed-in account can use).
-var DefaultModels = []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"}
+// DefaultModels are offered when a provider config lists none. Codex's catalog
+// also lists gpt-6.2-*, but a ChatGPT plan refuses them
+// (model_not_in_accessible_catalog); these were checked to run.
+var DefaultModels = []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"}
 
 // defaultIdle is how long Codex may say nothing before the turn is given up.
 // Any notification, even a reasoning delta, restarts it.
