@@ -105,7 +105,7 @@ func Digest(snap agent.Snapshot) string {
 		switch e.Kind {
 		case agent.EventMessage:
 			var m agent.MessageData
-			if json.Unmarshal(e.Data, &m) != nil || m.From == agent.FromTool || m.From == agent.FromCompaction || (m.Body == "" && len(m.Calls) == 0) {
+			if json.Unmarshal(e.Data, &m) != nil || m.From == agent.FromTool || m.From == agent.FromCompaction || (m.Body == "" && len(m.Calls) == 0 && len(m.Attachments) == 0) {
 				continue // compaction summaries are for the model; the real messages are here
 			}
 			from := m.From
@@ -116,11 +116,18 @@ func Digest(snap agent.Snapshot) string {
 				from = fmt.Sprintf("from agent #%d via channel #%d", m.Sender, m.Channel)
 			}
 			line = from + ": " + m.Body
-			if m.Body == "" {
+			if m.Body == "" && len(m.Calls) > 0 {
 				line = from + ": (tool calls only)"
 			}
-			for _, f := range m.Attachments {
-				line += fmt.Sprintf(" [attached %s]", f.Name)
+			// Clip prose before adding metadata, so a long body cannot hide ids.
+			line = cut(line)
+			files := m.Attachments
+			if len(files) > tailItems {
+				line += fmt.Sprintf(" [%d earlier attachments omitted]", len(files)-tailItems)
+				files = files[len(files)-tailItems:]
+			}
+			for _, f := range files {
+				line += fmt.Sprintf(" [attached %.120s, %.100s, id %s]", strings.Join(strings.Fields(f.Name), " "), strings.Join(strings.Fields(f.Type), " "), f.ID)
 			}
 		case agent.EventTool:
 			var d agent.ToolData
@@ -138,10 +145,11 @@ func Digest(snap agent.Snapshot) string {
 			if d.Reason != "" {
 				line += " (" + d.Reason + ")"
 			}
+			line = cut(line)
 		default:
 			continue
 		}
-		tails[e.AgentID] = append(tails[e.AgentID], cut(line))
+		tails[e.AgentID] = append(tails[e.AgentID], line)
 	}
 	var b strings.Builder
 	for _, a := range snap.Agents {

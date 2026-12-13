@@ -1435,8 +1435,8 @@ func TestAttachmentsReachTheModel(t *testing.T) {
 	h.fake.mu.Lock()
 	first := h.fake.turns[0].Messages[0]
 	h.fake.mu.Unlock()
-	if !strings.HasPrefix(first.Text, "review these") || !strings.Contains(first.Text, "Attached file notes.md:\n````\n# Plan\nship it\n````") ||
-		!strings.Contains(first.Text, "(Attached shot.png follows.)") || !strings.Contains(first.Text, "x.bin, application/octet-stream, 3 bytes") {
+	if !strings.HasPrefix(first.Text, "review these") || !strings.Contains(first.Text, "Attached file notes.md (id "+notes.ID+"):\n````\n# Plan\nship it\n````") ||
+		!strings.Contains(first.Text, "(Attached shot.png, image/png, id "+pic.ID+" follows.)") || !strings.Contains(first.Text, "x.bin, application/octet-stream, 3 bytes") {
 		t.Fatalf("text = %q", first.Text)
 	}
 	if len(first.Files) != 1 || first.Files[0].Type != "image/png" || string(first.Files[0].Data) != "\x89PNG fake" {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/apperr"
+	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/auth"
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/eventlog"
@@ -199,14 +200,15 @@ type agentIn struct {
 }
 
 type entryView struct {
-	Seq    int64     `json:"seq"`
-	At     time.Time `json:"at"`
-	From   string    `json:"from"` // owner, agent, system, channel, compaction, or tool
-	Via    string    `json:"via,omitempty"`
-	Text   string    `json:"text,omitempty"`
-	Tool   string    `json:"tool,omitempty"`
-	State  string    `json:"state,omitempty"`
-	Output string    `json:"output,omitempty"`
+	Attachments []attachment.Ref `json:"attachments,omitempty"`
+	Seq         int64            `json:"seq"`
+	At          time.Time        `json:"at"`
+	From        string           `json:"from"` // owner, agent, system, channel, compaction, or tool
+	Via         string           `json:"via,omitempty"`
+	Text        string           `json:"text,omitempty"`
+	Tool        string           `json:"tool,omitempty"`
+	State       string           `json:"state,omitempty"`
+	Output      string           `json:"output,omitempty"`
 }
 
 func (s *Server) getAgent(_ context.Context, id identity, in agentIn) (any, error) {
@@ -234,7 +236,7 @@ func (s *Server) getAgent(_ context.Context, id identity, in agentIn) (any, erro
 			if json.Unmarshal(e.Data, &m) != nil || (m.From == agent.FromAgent && m.Body == "") {
 				continue
 			}
-			entries = append(entries, entryView{Seq: e.Seq, At: e.At, From: m.From, Via: m.Via, Text: clip(m.Body, 4000)})
+			entries = append(entries, entryView{Seq: e.Seq, At: e.At, From: m.From, Via: m.Via, Text: clip(m.Body, 4000), Attachments: m.Attachments})
 		case agent.EventTool:
 			var d agent.ToolData
 			if json.Unmarshal(e.Data, &d) != nil {
