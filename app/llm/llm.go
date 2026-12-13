@@ -67,6 +67,10 @@ type ToolResult struct {
 }
 
 type Turn struct {
+	// Session owns optional provider scratch state across turns. The caller
+	// closes it when the conversation ends and resets it after compaction.
+	// History remains authoritative; adapters must check it before resuming.
+	Session  *Session
 	Model    string
 	System   string // must stay identical across a conversation's turns
 	Tools    []Tool // must stay identical too, so the prompt prefix is stable
