@@ -38,7 +38,7 @@ func (t attachTools) Specs(string) []llm.Tool {
 	}
 	integer := map[string]any{"type": "integer"}
 	return []llm.Tool{{Name: readAttachment,
-		Description: fmt.Sprintf("Read part of a text file attached to a message you received, by character range. id is the attachment id from the message's note; offset is the first character (0-based), limit how many (default %d, at most %d). The reply says the file's total length and where the next part starts.", readDefault, maxInlineText),
+		Description: fmt.Sprintf("Read part of a text file attached to a message you received, by character range. id is the attachment id from the message's note or the summary's attachment list; offset is the first character (0-based), limit how many (default %d, at most %d). The reply says the file's total length and where the next part starts.", readDefault, maxInlineText),
 		Schema:      llm.ToolSchema{Properties: map[string]any{"id": map[string]any{"type": "string"}, "offset": integer, "limit": integer}, Required: []string{"id"}}}}
 }
 
@@ -145,9 +145,69 @@ func inlineText(f attachment.File) string {
 	text := string(f.Data)
 	total := utf8.RuneCountInString(text)
 	if total <= maxInlineText {
-		return fmt.Sprintf("Attached file %s:\n````\n%s\n````", f.Name, text)
+		return fmt.Sprintf("Attached file %s (id %s):\n````\n%s\n````", f.Name, f.ID, text)
 	}
 	head, _ := runeSlice(text, 0, previewText)
 	return fmt.Sprintf("Attached file %s (id %s) has %d characters, too many to include whole. Its first %d follow; read the rest with %s (id %q, offset %d), in one or more parts as you need.\n````\n%s\n````",
 		f.Name, f.ID, total, previewText, readAttachment, f.ID, previewText, head)
+}
+
+const compactAttachmentLimit = 50
+
+// compactedAttachments uses the same store and classification as read_attachment.
+// The original messages remain in the log, so even ids omitted by an earlier
+// summary can be recovered without parsing model-written text.
+func (r *Runner) compactedAttachments(ws string, msgs []agent.MessageData) string {
+	type list struct {
+		entries []string
+		total   int
+	}
+	var readable, unavailable list
+	seen := make(map[string]bool)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		for j := len(msgs[i].Attachments) - 1; j >= 0; j-- {
+			ref := msgs[i].Attachments[j]
+			if ref.ID == "" || seen[ref.ID] {
+				continue
+			}
+			seen[ref.ID] = true
+			// Keep labels short and on one line, without truncating the id.
+			entry := fmt.Sprintf("%.120s (%.100s, id %s)", strings.Join(strings.Fields(ref.Name), " "), strings.Join(strings.Fields(ref.Type), " "), ref.ID)
+			dest := &unavailable
+			if r.Files != nil {
+				if f, err := r.Files.Load(ws, ref.ID); err == nil {
+					switch attachment.Kind(f) {
+					case "text":
+						dest = &readable
+					case "image", "pdf":
+						entry += " [shown earlier; no longer visible; read_attachment cannot read this format]"
+					default:
+						entry += " [read_attachment cannot read this format]"
+					}
+				} else {
+					entry += " [file could not be loaded]"
+				}
+			} else {
+				entry += " [attachment storage unavailable]"
+			}
+			dest.total++
+			if len(dest.entries) < compactAttachmentLimit {
+				dest.entries = append(dest.entries, entry)
+			}
+		}
+	}
+	var b strings.Builder
+	write := func(title string, l list) {
+		if l.total == 0 {
+			return
+		}
+		slices.Reverse(l.entries)
+		fmt.Fprintf(&b, "\n\n%s: %s", title, strings.Join(l.entries, "; "))
+		if omitted := l.total - len(l.entries); omitted > 0 {
+			fmt.Fprintf(&b, "; %d more older attachments omitted", omitted)
+		}
+	}
+	write("Attachments you can still read with read_attachment", readable)
+	write("Attachments no longer visible or readable with read_attachment", unavailable)
+	return b.String()
 }

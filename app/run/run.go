@@ -950,6 +950,7 @@ const summaryIntro = "Summary of the earlier conversation (older messages were c
 
 const summarizer = `You compact a conversation between a user and a coding agent so the agent can continue without the older messages.
 Write a summary that keeps: the user's goals and requirements, decisions and their reasons, what was done (files changed, commands run and their outcomes), what was found, open problems, and the next steps.
+Keep attachment ids verbatim, together with their file names and types, so the agent can use read_attachment after compaction.
 Be complete but concise, in Markdown bullet points. Quote exact names, paths, and values. Do not invent anything.`
 
 // latestCompaction returns the newest compaction in the log, or nil.
@@ -1052,6 +1053,9 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 			return errors.New("the model returned an empty summary")
 		}
 	}
+	// Rebuild from the retained log, including messages covered by earlier
+	// summaries. Never depend on the model copying attachment ids forward.
+	summary += r.compactedAttachments(ws, conv[:cut])
 	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: summary, Covers: cut, Seen: len(conv)})
 }
 
@@ -1082,10 +1086,10 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 		case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 			var b strings.Builder
 			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
-			for _, f := range m.Attachments {
-				fmt.Fprintf(&b, "(attached %s, %s)\n", f.Name, f.Type)
-			}
 			out = append(out, b.String())
+			for _, f := range m.Attachments {
+				out = append(out, fmt.Sprintf("(attached %.120s, %.100s, id %s)\n", f.Name, f.Type, f.ID))
+			}
 		case agent.FromAgent:
 			var b strings.Builder
 			if m.Body != "" {
@@ -1246,7 +1250,7 @@ func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
 		}
 		switch attachment.Kind(f) {
 		case "image", "pdf":
-			fmt.Fprintf(&b, "\n\n(Attached %s follows.)", f.Name)
+			fmt.Fprintf(&b, "\n\n(Attached %s, %s, id %s follows.)", f.Name, f.Type, f.ID)
 			msg.Files = append(msg.Files, llm.File{Name: f.Name, Type: f.Type, Data: f.Data})
 		case "text":
 			b.WriteString("\n\n" + inlineText(f))
