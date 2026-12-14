@@ -722,9 +722,18 @@ else
   if [ "$UNIT_CHANGED" != skip ] && ! cmp -s "$TMP/xhaos.service" "$UNIT" 2>/dev/null; then
     run install -m 644 "$TMP/xhaos.service" "$UNIT"; run systemctl daemon-reload; UNIT_CHANGED=yes
   fi
+  # The running service may be older than the binary even when this run did not
+  # change it (an earlier install that was not restarted): compare the program
+  # it runs (/proc keeps a replaced one readable) with the installed one.
+  STALE=no
+  pid=$(systemctl show -p MainPID --value xhaos 2>/dev/null || echo 0)
+  if [ -n "$pid" ] && [ "$pid" != 0 ] && ! run cmp -s "/proc/$pid/exe" "$BIN"; then
+    STALE=yes
+    say "The running Xhaos is an older build than the installed $NEW_VERSION."
+  fi
   if [ "$FIRST" = yes ] || ! systemctl is-enabled xhaos >/dev/null 2>&1; then
     if ask "Start Xhaos now (and at every boot)?" y; then run systemctl enable --now xhaos; say "Started."; fi
-  elif [ "$CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ]; then
+  elif [ "$CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ] || [ "$STALE" = yes ]; then
     if [ "$RESTART" = no ]; then say "Restart Xhaos when convenient: sudo systemctl restart xhaos"
     elif ask "Restart Xhaos now? It pauses running agents and locks every workspace until someone signs in." y; then
       run systemctl restart xhaos; say "Restarted."
