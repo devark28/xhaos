@@ -125,7 +125,7 @@ func prepareSession(dir string, settings [32]byte, in []frame, login []byte) (*c
 
 // conversationHash compares the logical messages in the saved parent chain to
 // what Xhaos supplied and accepted. CLI attachments carry its stable reminders;
-// extra user messages (including synthesized tool results) cannot pass this check.
+// any other extra user message cannot pass this check.
 func conversationHash(in []frame) [32]byte {
 	var merged []frame
 	for _, f := range in {
@@ -146,6 +146,29 @@ func conversationHash(in []frame) [32]byte {
 	return frameHash(merged)
 }
 
+// nativeResult reports a user record Claude Code made itself rather than one
+// Xhaos gave it on stdin. Under --permission-mode dontAsk and --max-turns 1 it
+// answers every tool call at once with a denial ("Permission to use … has been
+// denied because Claude Code is running in don't ask mode"), stored with these
+// fields; 2.1.323 writes toolUseResult, toolDenialKind, sourceToolAssistantUUID
+// and permissionDecision. Xhaos' own records carry none of them.
+func nativeResult(r map[string]json.RawMessage) bool {
+	for _, k := range []string{"toolUseResult", "toolDenialKind", "sourceToolAssistantUUID", "permissionDecision"} {
+		if _, ok := r[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// save makes the transcript resumable and records it. Claude Code keeps its
+// own denial beside each tool call Xhaos ran, and when it rebuilds a resumed
+// conversation it can send the model that denial instead of Xhaos' result for
+// the same call: the first result in the file for a tool_use_id wins, wherever
+// it hangs. So the file is rewritten to hold only the accepted parent chain:
+// records off it (denials, their max-turns tails, abandoned branches) go, and
+// a native result on it (between parallel calls) is spliced out. What is left
+// must then be exactly the conversation Xhaos owns, or the session is not used.
 func (s *cliSession) save(dir string, expected []frame) error {
 	files, err := filepath.Glob(filepath.Join(dir, "config", "projects", "*", s.ID+".jsonl"))
 	if err != nil {
@@ -162,24 +185,40 @@ func (s *cliSession) save(dir string, expected []frame) error {
 		Type    string         `json:"type"`
 		UUID    string         `json:"uuid"`
 		Parent  string         `json:"parentUuid"`
+		Leaf    string         `json:"leafUuid"`
 		Message map[string]any `json:"message"`
+		fields  map[string]json.RawMessage
+		line    []byte
 	}
-	rows := map[string]row{}
+	var lines []*row
+	rows := map[string]*row{}
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 64<<10), 64<<20)
 	for scanner.Scan() {
-		var r row
-		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
+		r := &row{line: slices.Clone(scanner.Bytes())}
+		if err := json.Unmarshal(r.line, r); err != nil {
 			return err
 		}
+		if err := json.Unmarshal(r.line, &r.fields); err != nil {
+			return err
+		}
+		lines = append(lines, r)
 		if r.UUID != "" {
+			if rows[r.UUID] != nil {
+				return fmt.Errorf("Claude Code session repeats record %s", r.UUID)
+			}
 			rows[r.UUID] = r
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	var stored []frame
+	// Walk the chain from the accepted assistant back to the start. kept maps a
+	// record that stays to its new parent; spliced records are skipped over.
+	var chain []*row
 	visited := map[string]bool{}
 	for id := s.LastUUID; id != ""; {
 		r, ok := rows[id]
@@ -187,21 +226,58 @@ func (s *cliSession) save(dir string, expected []frame) error {
 			return fmt.Errorf("Claude Code session has an incomplete parent chain")
 		}
 		visited[id] = true
-		switch r.Type {
-		case "user", "assistant":
+		chain = append(chain, r)
+		id = r.Parent
+	}
+	slices.Reverse(chain)
+	var stored []frame
+	kept := map[string]string{}
+	parent := ""
+	for _, r := range chain {
+		switch {
+		case r.Type == "user" && nativeResult(r.fields):
+			continue // Xhaos supplies the real result on the next turn
+		case r.Type == "user", r.Type == "assistant":
 			stored = append(stored, frame{Type: r.Type, Message: r.Message})
-		case "attachment", "system": // native context and bookkeeping
+		case r.Type == "attachment", r.Type == "system": // native context and bookkeeping
 		default:
 			return fmt.Errorf("unexpected Claude Code history record %q", r.Type)
 		}
-		id = r.Parent
+		kept[r.UUID] = parent
+		parent = r.UUID
 	}
-	slices.Reverse(stored)
 	if conversationHash(stored) != conversationHash(expected) {
 		return fmt.Errorf("Claude Code stored different conversation messages")
 	}
+	var out bytes.Buffer
+	for _, r := range lines {
+		line := r.line
+		switch newParent, ok := kept[r.UUID]; {
+		case r.UUID != "" && !ok:
+			continue
+		case r.UUID != "" && newParent != r.Parent:
+			r.fields["parentUuid"], _ = json.Marshal(newParent)
+			if line, err = json.Marshal(r.fields); err != nil {
+				return err
+			}
+		case r.UUID == "" && r.Leaf != "":
+			if _, ok := kept[r.Leaf]; !ok {
+				continue // points at a record that is gone
+			}
+		}
+		out.Write(line)
+		out.WriteByte('\n')
+	}
+	tmp := files[0] + ".tmp"
+	if err := os.WriteFile(tmp, out.Bytes(), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, files[0]); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	s.Count, s.Prefix = len(expected), frameHash(expected)
-	s.Transcript, s.Digest = files[0], sha256.Sum256(raw)
+	s.Transcript, s.Digest = files[0], sha256.Sum256(out.Bytes())
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err

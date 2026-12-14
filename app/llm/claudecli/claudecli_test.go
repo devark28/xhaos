@@ -107,7 +107,11 @@ func fakeClaude(scenario string) {
 				system, _ = os.ReadFile(os.Args[i+1])
 			}
 		}
-		raw, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": env, "frames": frames, "cwd": cwd, "system": string(system)})
+		var sent []map[string]any
+		if fakeTranscript != nil {
+			sent = fakeTranscript.sent()
+		}
+		raw, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": env, "frames": frames, "cwd": cwd, "system": string(system), "sent": sent})
 		_ = os.WriteFile(path, raw, 0o600)
 	}
 	if scenario == "extra-user" {
@@ -136,13 +140,30 @@ func fakeClaude(scenario string) {
 		emit(result(nil))
 	case "parallel":
 		emit(assistant(map[string]any{"type": "thinking", "thinking": "hm", "signature": "sig"}))
-		emit(assistant(map[string]any{"type": "tool_use", "id": "p1", "name": "mcp__xhaos__read_file", "input": map[string]any{"path": "a"}},
-			map[string]any{"type": "tool_use", "id": "p2", "name": "mcp__xhaos__read_file", "input": map[string]any{"path": "b"}}))
-		// Some CLI versions persist their own denied/cancelled result tail.
-		// Resume must stop at the accepted assistant, before this message.
-		if fakeTranscript != nil {
-			fakeTranscript.append("user", map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "p1", "content": "CLI denied"}}})
+		emitCalls(fakeCall("p1", "a"), fakeCall("p2", "b"))
+		emit(result(map[string]any{"subtype": "error_max_turns", "is_error": true, "stop_reason": "tool_use"}))
+	case "work": // a working agent: the last user words say "<id> <calls>", or "answer"
+		last := ""
+		if len(frames) > 0 {
+			for _, b := range messageBlocks(frames[len(frames)-1]["message"].(map[string]any)) {
+				if b["type"] == "text" {
+					last, _ = b["text"].(string)
+				}
+			}
 		}
+		var id string
+		var n int
+		if _, err := fmt.Sscanf(last, "%s %d", &id, &n); err != nil || n == 0 {
+			emit(assistant(map[string]any{"type": "text", "text": "All done."}))
+			emit(result(nil))
+			break
+		}
+		emit(assistant(map[string]any{"type": "thinking", "thinking": "plan", "signature": "sig"}))
+		var calls []map[string]any
+		for i := range n {
+			calls = append(calls, fakeCall(fmt.Sprintf("%s_%d", id, i), fmt.Sprint(i)))
+		}
+		emitCalls(calls...)
 		emit(result(map[string]any{"subtype": "error_max_turns", "is_error": true, "stop_reason": "tool_use"}))
 	case "tool":
 		emit(stopDelta("tool_use"))
@@ -181,12 +202,34 @@ func fakeClaude(scenario string) {
 	}
 }
 
+func fakeCall(id, path string) map[string]any {
+	return map[string]any{"type": "tool_use", "id": id, "name": "mcp__xhaos__read_file", "input": map[string]any{"path": path}}
+}
+
+// emitCalls streams each call as its own assistant message, as Claude Code
+// does, and records what Claude Code 2.1.323 records in don't-ask mode under
+// --max-turns 1: a denial right under each call, the next call under that
+// denial, then the max-turns tail.
+func emitCalls(calls ...map[string]any) {
+	for _, c := range calls {
+		msg := assistant(c)
+		emit(msg)
+		if fakeTranscript != nil {
+			fakeTranscript.deny(msg["uuid"].(string), c["id"].(string), c["name"].(string))
+		}
+	}
+	if fakeTranscript != nil {
+		fakeTranscript.maxTurns()
+	}
+}
+
 type seen struct {
 	Args   []string
 	Env    []string
 	Frames []map[string]any
 	Cwd    string
 	System string
+	Sent   []map[string]any // what Claude Code would send the model
 }
 
 func (s seen) flag(name string) string {
