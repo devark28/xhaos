@@ -34,6 +34,9 @@ func TestMain(m *testing.M) {
 }
 
 func emit(v any) {
+	if msg, ok := v.(map[string]any); ok && msg["type"] == "assistant" && fakeTranscript != nil {
+		msg["uuid"] = fakeTranscript.append("assistant", msg["message"])
+	}
 	raw, _ := json.Marshal(v)
 	fmt.Println(string(raw))
 }
@@ -69,6 +72,7 @@ func fakeClaude(scenario string) {
 		}
 		return
 	}
+	fakeTranscript = openFakeTranscript()
 	var frames []map[string]any
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	emit(map[string]any{"type": "system", "subtype": "init"})
@@ -78,6 +82,9 @@ func fakeClaude(scenario string) {
 			var f map[string]any
 			_ = json.Unmarshal(line, &f)
 			frames = append(frames, f)
+			if fakeTranscript != nil {
+				fakeTranscript.append(f["type"].(string), f["message"])
+			}
 			if q, ok := f["shouldQuery"].(bool); ok && !q {
 				emit(result(map[string]any{"num_turns": 0, "stop_reason": nil}))
 			}
@@ -103,6 +110,19 @@ func fakeClaude(scenario string) {
 		raw, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": env, "frames": frames, "cwd": cwd, "system": string(system)})
 		_ = os.WriteFile(path, raw, 0o600)
 	}
+	if scenario == "extra-user" {
+		if fakeTranscript != nil {
+			fakeTranscript.append("user", map[string]any{"role": "user", "content": "not supplied by Xhaos"})
+		}
+		scenario = "text"
+	}
+	if scenario == "resume-failure" {
+		if contains(os.Args, "--resume") {
+			scenario = "failed"
+		} else {
+			scenario = "text"
+		}
+	}
 	switch scenario {
 	case "text":
 		emit(textDelta("Hel"))
@@ -114,6 +134,16 @@ func fakeClaude(scenario string) {
 		emit(textDelta("He"))
 		emit(assistant(map[string]any{"type": "text", "text": "Hello"}))
 		emit(result(nil))
+	case "parallel":
+		emit(assistant(map[string]any{"type": "thinking", "thinking": "hm", "signature": "sig"}))
+		emit(assistant(map[string]any{"type": "tool_use", "id": "p1", "name": "mcp__xhaos__read_file", "input": map[string]any{"path": "a"}},
+			map[string]any{"type": "tool_use", "id": "p2", "name": "mcp__xhaos__read_file", "input": map[string]any{"path": "b"}}))
+		// Some CLI versions persist their own denied/cancelled result tail.
+		// Resume must stop at the accepted assistant, before this message.
+		if fakeTranscript != nil {
+			fakeTranscript.append("user", map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "p1", "content": "CLI denied"}}})
+		}
+		emit(result(map[string]any{"subtype": "error_max_turns", "is_error": true, "stop_reason": "tool_use"}))
 	case "tool":
 		emit(stopDelta("tool_use"))
 		emit(assistant(map[string]any{"type": "thinking", "thinking": "hm", "signature": "sig"}))

@@ -99,13 +99,14 @@ type Runner struct {
 	// ask about (package classifier); it never overrules a deny.
 	Classifier *classifier.Classifier
 
-	titling map[key]bool // titles asked for since start (at most once each)
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	active  map[key]bool // value: another turn requested while running
-	stops   map[key]context.CancelFunc
+	titling  map[key]bool // titles asked for since start (at most once each)
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	active   map[key]bool         // value: another turn requested while running
+	sessions map[key]*llm.Session // survives idle turns; removed on stop/termination
+	stops    map[key]context.CancelFunc
 }
 
 // New creates a runner whose tools work inside root.
@@ -468,6 +469,12 @@ func (r *Runner) Kick(workspaceID string, agentID int64) {
 func (r *Runner) Close() {
 	r.cancel()
 	r.wg.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, session := range r.sessions {
+		_ = session.Close()
+		delete(r.sessions, k)
+	}
 }
 
 // Stop cancels the agent's running turn and drops a queued one. It reports
@@ -475,13 +482,29 @@ func (r *Runner) Close() {
 func (r *Runner) Stop(workspaceID string, agentID int64) bool {
 	k := key{workspaceID, agentID}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	stop, running := r.stops[k]
 	if running {
 		stop()
 		r.active[k] = false
 	}
+	session := r.sessions[k]
+	delete(r.sessions, k)
+	r.mu.Unlock()
+	if session != nil {
+		_ = session.Close()
+	}
 	return running
+}
+
+// sessionLocked is called while installing the turn's cancellation function.
+func (r *Runner) sessionLocked(k key) *llm.Session {
+	if r.sessions == nil {
+		r.sessions = map[key]*llm.Session{}
+	}
+	if r.sessions[k] == nil {
+		r.sessions[k] = &llm.Session{}
+	}
+	return r.sessions[k]
 }
 
 func (r *Runner) loop(k key) {
@@ -490,8 +513,9 @@ func (r *Runner) loop(k key) {
 		r.mu.Lock()
 		ctx, stop := context.WithCancel(r.ctx)
 		r.stops[k] = stop
+		session := r.sessionLocked(k)
 		r.mu.Unlock()
-		r.turn(ctx, k.workspace, k.agent)
+		r.turn(ctx, k.workspace, k.agent, session)
 		stop()
 		r.mu.Lock()
 		delete(r.stops, k)
@@ -547,7 +571,7 @@ func (r *Runner) stopped(ws string, id int64) {
 	}
 }
 
-func (r *Runner) turn(ctx context.Context, ws string, id int64) {
+func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Session) {
 	a, err := r.agents.Get(ws, id)
 	if err != nil || a.Status == agent.StatusTerminated {
 		return
@@ -625,6 +649,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 			overflow = false
 			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
+				_ = session.Reset()
 				continue
 			case ctx.Err() != nil:
 				r.stopped(ws, id)
@@ -654,7 +679,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64) {
 				system += "\n\n" + index
 			}
 		}
-		turn := llm.Turn{Model: a.Model, System: system, Tools: r.specs(ws, a)}
+		turn := llm.Turn{Session: session, Model: a.Model, System: system, Tools: r.specs(ws, a)}
 		prefix := Prefix(turn)
 		start, madeAt := 0, 0
 		if last != nil {

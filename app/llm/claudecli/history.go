@@ -76,9 +76,8 @@ func (n names) ours(name string) (string, bool) {
 	return bare, false
 }
 
-// frames turns a conversation into the stream-json lines that restore it. The
-// last must be a user message: Claude Code answers it.
-func frames(messages []llm.Message, n names) ([]frame, error) {
+// historyFrames converts user and assistant messages without scheduling a query.
+func historyFrames(messages []llm.Message, n names) ([]frame, error) {
 	var out []frame
 	for _, m := range messages {
 		if m.Role == "user" {
@@ -156,6 +155,15 @@ func frames(messages []llm.Message, n names) ([]frame, error) {
 			continue
 		}
 		out = append(out, frame{Type: "assistant", Message: map[string]any{"role": "assistant", "content": blocks}})
+	}
+	return out, nil
+}
+
+// frames restores history and queries only the final user message.
+func frames(messages []llm.Message, n names) ([]frame, error) {
+	out, err := historyFrames(messages, n)
+	if err != nil {
+		return nil, err
 	}
 	if len(out) == 0 || out[len(out)-1].Type != "user" {
 		return nil, errors.New("the conversation must end with a user message")

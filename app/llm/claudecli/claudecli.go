@@ -1,6 +1,6 @@
 // Package claudecli runs a model turn through the Claude Code program
 // (`claude`), signed in with the owner's Claude subscription, and adapts it to
-// llm. Xhaos sends the whole conversation each turn as stream-json input,
+// llm. Xhaos resumes matching private sessions, or replays its history as stream-json,
 // with Claude Code's own tools switched off, and runs every tool itself: Claude
 // Code only decides what to answer or call. It is one process per turn, in its
 // own process group, that dies with the request.
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +110,7 @@ func (a Adapter) Models(ctx context.Context, _ llm.Credentials) ([]string, error
 
 // event is one stream-json output line, with only what is read from it.
 type event struct {
+	UUID    string          `json:"uuid"`
 	Type    string          `json:"type"`
 	Subtype string          `json:"subtype"`
 	Error   string          `json:"error"`
@@ -137,6 +139,19 @@ type usage struct {
 }
 
 func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, onDelta func(string)) (llm.Result, error) {
+	if turn.Session == nil || turn.Small {
+		return a.stream(ctx, turn, onDelta, "")
+	}
+	var res llm.Result
+	err := turn.Session.WithDir(func(dir string) error {
+		var err error
+		res, err = a.stream(ctx, turn, onDelta, dir)
+		return err
+	})
+	return res, err
+}
+
+func (a Adapter) stream(ctx context.Context, turn llm.Turn, onDelta func(string), sessionDir string) (llm.Result, error) {
 	if turn.Model == "" {
 		return llm.Result{}, errors.New("a model is required")
 	}
@@ -166,9 +181,12 @@ func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, o
 	if err != nil {
 		return llm.Result{}, err
 	}
-	cwd, err := workDir()
-	if err != nil {
-		return llm.Result{}, err
+	var cwd string
+	if sessionDir == "" {
+		cwd, err = workDir()
+		if err != nil {
+			return llm.Result{}, err
+		}
 	}
 	tmp, err := os.MkdirTemp("", "xhaos-claude-turn-")
 	if err != nil {
@@ -218,11 +236,53 @@ func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, o
 		"--system-prompt-file", systemFile,
 		"--setting-sources", "", "--strict-mcp-config", "--mcp-config", mcp, "--disable-slash-commands",
 		"--max-turns", "1", // a tool call ends the turn; Xhaos runs it and asks again
-		"--permission-mode", "dontAsk", "--no-session-persistence",
+		"--permission-mode", "dontAsk",
 		"--effort", effort,
-		"--session-id", sessionID(turn.System, in[0]),
 	}
-	return a.run(ctx, program, args, env, cwd, in, n, turn.Model, onDelta)
+	all := in
+	var session *cliSession
+	if sessionDir != "" {
+		_, secure, login, err := loginConfig(env)
+		if err != nil {
+			return llm.Result{}, err
+		}
+		settings := sessionSettings(turn, program, env, a.Self, login)
+		var resume bool
+		session, in, resume, err = prepareSession(sessionDir, settings, in, login)
+		if err != nil {
+			return llm.Result{}, err
+		}
+		cwd = filepath.Join(sessionDir, "cwd")
+		env = append(env, "CLAUDE_CONFIG_DIR="+filepath.Join(sessionDir, "config"), "CLAUDE_SECURESTORAGE_CONFIG_DIR="+secure,
+			// Never continue the CLI's unfinished tool execution on resume.
+			"CLAUDE_CODE_SESSION_BEGAN_AS_COPY=1")
+		if resume {
+			args = append(args, "--resume", session.ID, "--resume-session-at", session.LastUUID)
+		} else {
+			args = append(args, "--session-id", session.ID)
+		}
+	} else {
+		args = append(args, "--no-session-persistence", "--session-id", sessionID(turn.System, in[0]))
+	}
+	env = append(env, "PWD="+cwd)
+	res, err := a.run(ctx, program, args, env, cwd, in, n, turn.Model, onDelta, session)
+	if session != nil {
+		// An error or interrupted write is never a resumable prefix. A successful
+		// response is still usable when persistence is unavailable: replay next time.
+		_ = os.Remove(filepath.Join(sessionDir, "session.json"))
+		if err == nil {
+			answer, ferr := historyFrames([]llm.Message{{Role: "assistant", RawKind: Kind, Raw: res.Raw}}, n)
+			if ferr == nil {
+				if saveErr := session.save(sessionDir, append(all, answer...)); saveErr != nil {
+					slog.Debug("claude-cli: session not reusable; next call will replay", "err", saveErr)
+				}
+			}
+		}
+		if _, statErr := os.Stat(filepath.Join(sessionDir, "session.json")); statErr != nil {
+			_ = os.RemoveAll(filepath.Join(sessionDir, "config"))
+		}
+	}
+	return res, err
 }
 
 // proc is one running Claude Code and the lines it writes.
@@ -305,7 +365,7 @@ func start(program string, args, env []string, cwd string) (*proc, error) {
 	return p, nil
 }
 
-func (a Adapter) run(ctx context.Context, program string, args, env []string, cwd string, in []frame, n names, model string, onDelta func(string)) (llm.Result, error) {
+func (a Adapter) run(ctx context.Context, program string, args, env []string, cwd string, in []frame, n names, model string, onDelta func(string), session *cliSession) (llm.Result, error) {
 	p, err := start(program, args, env, cwd)
 	if err != nil {
 		return llm.Result{}, err
@@ -420,6 +480,9 @@ read:
 				nativeErr, errCode = textOf(msg), ev.Error
 			} else {
 				assistants = append(assistants, msg)
+				if session != nil {
+					session.LastUUID = ev.UUID
+				}
 			}
 		case "stream_event":
 			switch d := ev.Event.Delta; {

@@ -177,6 +177,9 @@ func TestTurnStreamsReplyAndReplaysHistory(t *testing.T) {
 	if second.Messages[1].StripThinking {
 		t.Fatal("a reply made under the same prompt and tools lost its thinking")
 	}
+	if second.Session == nil || second.Session != h.fake.turns[0].Session {
+		t.Fatal("conversation session changed between owner messages")
+	}
 	if second.System != h.fake.turns[0].System {
 		t.Fatal("system prompt changed between turns")
 	}
@@ -785,10 +788,17 @@ func TestDismissedQuestionsTellTheModel(t *testing.T) {
 // log keeps everything.
 func TestCompactionKeepsTheRequestWithinBudget(t *testing.T) {
 	var summaries []string
+	var sessionDirs []string
 	h := setup(t, func(turn llm.Turn) (llm.Result, error) {
 		if strings.HasPrefix(turn.System, "You compact") {
 			summaries = append(summaries, turn.Messages[0].Text)
 			return llm.Result{Text: fmt.Sprintf("SUMMARY %d", len(summaries)), StopReason: "end_turn"}, nil
+		}
+		if turn.Session == nil {
+			return llm.Result{}, errors.New("missing conversation session")
+		}
+		if err := turn.Session.WithDir(func(dir string) error { sessionDirs = append(sessionDirs, dir); return nil }); err != nil {
+			return llm.Result{}, err
 		}
 		last := turn.Messages[len(turn.Messages)-1].Text
 		return llm.Result{Text: "re: " + last, StopReason: "end_turn", InputTokens: 900}, nil
@@ -819,6 +829,15 @@ func TestCompactionKeepsTheRequestWithinBudget(t *testing.T) {
 	if len(summaries) != 2 || !strings.HasPrefix(summaries[1], "Summary so far:\nSUMMARY 1") || !strings.Contains(summaries[1], "[user]\nsecond") {
 		t.Fatalf("second summary input = %q", summaries[1:])
 	}
+	if len(sessionDirs) != 3 || sessionDirs[0] == sessionDirs[1] || sessionDirs[1] == sessionDirs[2] {
+		t.Fatalf("compaction reused session directories: %v", sessionDirs)
+	}
+	for _, dir := range sessionDirs[:2] {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("compaction retained %s", dir)
+		}
+	}
+
 	// The log keeps every message, plus the two compaction records.
 	kinds := map[string]int{}
 	for _, raw := range transcript(t, h) {
