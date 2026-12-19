@@ -65,7 +65,12 @@ func stopDelta(reason string) map[string]any {
 
 func fakeClaude(scenario string) {
 	if len(os.Args) > 2 && os.Args[1] == "auth" {
-		if scenario == "loggedout" {
+		if path := os.Getenv("FAKE_LOG"); path != "" {
+			raw, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": fakeEnv()})
+			_ = os.WriteFile(path, raw, 0o600)
+		}
+		// "token" accepts only a provider token that starts as a good one.
+		if scenario == "loggedout" || (scenario == "token" && !strings.HasPrefix(os.Getenv(tokenEnv), "sk-ant-oat01-good")) {
 			fmt.Println(`{"loggedIn": false, "authMethod": "none"}`)
 		} else {
 			fmt.Println(`{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}`)
@@ -94,12 +99,7 @@ func fakeClaude(scenario string) {
 		}
 	}
 	if path := os.Getenv("FAKE_LOG"); path != "" {
-		var env []string
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(kv, "FAKE_") {
-				env = append(env, kv)
-			}
-		}
+		env := fakeEnv()
 		cwd, _ := os.Getwd()
 		var system []byte
 		for i, a := range os.Args {
@@ -190,6 +190,9 @@ func fakeClaude(scenario string) {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "boom: out of luck")
 		os.Exit(3)
+	case "leak": // says its token, near the end of what an error keeps
+		fmt.Fprintln(os.Stderr, strings.Repeat("noise ", 60)+"token="+os.Getenv(tokenEnv))
+		fmt.Println("not json, token=" + os.Getenv(tokenEnv))
 	case "garbage":
 		fmt.Println("Welcome banner, not JSON")
 	case "hang", "slow":
@@ -200,6 +203,17 @@ func fakeClaude(scenario string) {
 		_ = os.WriteFile(os.Getenv("FAKE_PIDS"), []byte(strconv.Itoa(os.Getpid())+" "+strconv.Itoa(child.Process.Pid)), 0o600)
 		time.Sleep(time.Minute)
 	}
+}
+
+// fakeEnv is the fake's environment without its own settings.
+func fakeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "FAKE_") {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
 
 func fakeCall(id, path string) map[string]any {

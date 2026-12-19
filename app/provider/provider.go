@@ -162,13 +162,17 @@ func (st *Store) Credentials(ws, id string) (Provider, llm.Credentials, error) {
 	}
 	if sealed == "" {
 		if st.keyOptional(p.Kind) {
-			return p, llm.Credentials{BaseURL: p.BaseURL}, nil
+			return p, llm.Credentials{BaseURL: p.BaseURL, Account: account(ws, id)}, nil
 		}
 		return p, llm.Credentials{}, fmt.Errorf("%w: provider %q has no API key", apperr.Invalid, id)
 	}
 	key, err := st.keys.Box(ws).Unseal(sealed)
-	return p, llm.Credentials{APIKey: key, BaseURL: p.BaseURL}, err
+	return p, llm.Credentials{APIKey: key, BaseURL: p.BaseURL, Account: account(ws, id)}, err
 }
+
+// account names a workspace's provider config for adapters that keep local
+// state per provider.
+func account(ws, id string) string { return ws + "/" + id }
 
 // DefaultContext is each kind's context budget when a provider sets none:
 // conservative, since one value covers all of a provider's models.
@@ -296,8 +300,10 @@ func (s *Service) Test(workspaceID, id string) (TestResult, error) {
 		return TestResult{Message: err.Error()}, nil
 	}
 	what := "Key works"
-	if v, ok := s.st.adapters[p.Kind].(interface{ Verified() string }); ok {
-		what = v.Verified()
+	if v, ok := s.st.adapters[p.Kind].(interface {
+		Verified(llm.Credentials) string
+	}); ok {
+		what = v.Verified(creds)
 	} else if !p.HasKey {
 		what = "Endpoint works"
 	}
@@ -306,7 +312,7 @@ func (s *Service) Test(workspaceID, id string) (TestResult, error) {
 
 // listModels asks the endpoint being saved for its models.
 func (s *Service) listModels(req SaveRequest) ([]string, error) {
-	creds := llm.Credentials{APIKey: strings.TrimSpace(req.APIKey), BaseURL: strings.TrimSpace(req.BaseURL)}
+	creds := llm.Credentials{APIKey: strings.TrimSpace(req.APIKey), BaseURL: strings.TrimSpace(req.BaseURL), Account: account(req.WorkspaceID, req.ID)}
 	if creds.APIKey == "" {
 		if _, stored, err := s.st.Credentials(req.WorkspaceID, req.ID); err == nil {
 			creds.APIKey = stored.APIKey
