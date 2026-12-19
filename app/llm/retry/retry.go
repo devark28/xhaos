@@ -285,7 +285,7 @@ type Adapter struct{ inner llm.Adapter }
 func New(inner llm.Adapter) llm.Adapter {
 	w := Adapter{inner: inner}
 	_, keyless := inner.(interface{ KeyOptional() bool })
-	_, verifiable := inner.(interface{ Verified() string })
+	_, verifiable := inner.(verifier)
 	switch {
 	case keyless && verifiable:
 		return withBoth{withKeyOptional{w}}
@@ -297,6 +297,11 @@ func New(inner llm.Adapter) llm.Adapter {
 	return w
 }
 
+// verifier says what a passing Test checked, for these credentials.
+type verifier interface {
+	Verified(llm.Credentials) string
+}
+
 type withKeyOptional struct{ Adapter }
 
 func (a withKeyOptional) KeyOptional() bool {
@@ -305,14 +310,14 @@ func (a withKeyOptional) KeyOptional() bool {
 
 type withVerified struct{ Adapter }
 
-func (a withVerified) Verified() string {
-	return a.inner.(interface{ Verified() string }).Verified()
+func (a withVerified) Verified(creds llm.Credentials) string {
+	return a.inner.(verifier).Verified(creds)
 }
 
 type withBoth struct{ withKeyOptional }
 
-func (a withBoth) Verified() string {
-	return a.inner.(interface{ Verified() string }).Verified()
+func (a withBoth) Verified(creds llm.Credentials) string {
+	return a.inner.(verifier).Verified(creds)
 }
 
 func (a Adapter) Kind() string { return a.inner.Kind() }

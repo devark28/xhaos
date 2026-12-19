@@ -12,6 +12,9 @@ import (
 type Credentials struct {
 	APIKey  string
 	BaseURL string // empty: the provider's default endpoint
+	// Account names the provider config these are for ("<workspace>/<id>"),
+	// for adapters that keep local state per provider; empty when unknown.
+	Account string
 }
 
 // Message is one conversation entry. Raw, when set, is the adapter's native
