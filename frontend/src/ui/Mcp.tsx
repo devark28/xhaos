@@ -4,6 +4,7 @@ import { useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
+import { Clamp, MoreList } from './lists.tsx';
 import { useApp } from './state/store.ts';
 import { deleteMcp, reconnectMcp, saveMcp, updateMcp, type McpForm } from './state/panels.ts';
 import type { McpServer, McpTrust } from '../types.ts';
@@ -42,12 +43,12 @@ function ServerRow({ server, onEdit }: { server: McpServer; onEdit(): void }) {
       {server.tools.length > 0 && (
         <details {...stylex.props(styles.tools)}>
           <summary {...stylex.props(styles.summary)}>{server.tools.length} tool{server.tools.length > 1 ? 's' : ''}</summary>
-          {server.tools.map(t => (
-            <div key={t.name} data-mcp-tool={t.agentName} {...stylex.props(styles.tool)}>
+          <MoreList items={server.tools} keyOf={t => t.name} noun="tools" text={t => `${t.name} ${t.description}`} first={8} render={t => (
+            <div data-mcp-tool={t.agentName} {...stylex.props(styles.tool)}>
               <code {...stylex.props(styles.toolName)}>{t.name}</code>{t.readOnly && <span {...stylex.props(styles.hint)}>says read-only</span>}
-              <p {...stylex.props(styles.toolText)}>{t.description}</p>
+              <Clamp lines={3} name="tool description"><p {...stylex.props(styles.toolText)}>{t.description}</p></Clamp>
             </div>
-          ))}
+          )} />
         </details>
       )}
     </div>

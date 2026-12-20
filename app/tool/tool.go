@@ -35,6 +35,8 @@ const (
 	Exec  = policy.EffectExec  // runs a shell command (can do anything the server user can)
 	// Contact opens a channel to agents outside the caller's family.
 	Contact = policy.EffectContact
+	// Model is an agent switching its own provider and model: always asks.
+	Model = policy.EffectModel
 	// Net reaches the web (package web).
 	Net = policy.EffectNet
 	// Delete removes an element of the owner's own drawing from a board.

@@ -1,10 +1,10 @@
 // An agent's card: a header row (ID, project, title, status, menu) and, when
 // open, its transcript, subagents, and a footer with the model. Subagents
 // render the same way, nested.
-import { memo, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { startedBy } from '../supervisor.ts';
-import { modelGroups, showsModelMenu } from '../agent-model.ts';
+import { currentModelLabel, filterGroups, flatItems, modelCount, modelGroups, moveActive, needsSearch, showsModelMenu, startIndex } from '../agent-model.ts';
 import { hasPendingQuestions } from '../questions.ts';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
@@ -80,45 +80,98 @@ function Disclosure({ agent, closed }: { agent: Agent; closed: boolean }) {
   );
 }
 
-// The agent's model: every configured provider with its models, one radio each.
-// Choosing one in another provider switches the provider too.
-function ModelItems({ agent, close }: { agent: Agent; close: (event: MouseEvent<HTMLElement>) => void }) {
-  const providers = useApp(s => s.providers); // the choices follow the providers
-  const groups = modelGroups(modelOptions(), providers, agent);
-  if (!groups.length) return null;
+// The menu's one Model line: the current model and a chevron. It opens the picker.
+function ModelItem({ agent, onOpen }: { agent: Agent; onOpen(): void }) {
+  const providers = useApp(s => s.providers);
+  const label = currentModelLabel(modelGroups(modelOptions(), providers, agent), agent.modelLabel || agent.model || 'none');
   return (
-    <div data-agent-models={agent.id} role="group" aria-label={`Model for agent ${agent.id}`} {...stylex.props(menu.models)}>
-      <span {...stylex.props(menu.heading)}>Model</span>
-      {groups.map(group => (
-        <div key={group.provider} data-model-provider={group.provider} role="group" aria-label={group.name}>
-          <span {...stylex.props(menu.provider)}>{group.name}{group.missing ? ' (not configured)' : ''}</span>
-          {group.items.map(item => (
-            <Button key={item.id} variant="menu" role="menuitemradio" aria-checked={item.current} data-agent-model={item.id}
-              onClick={event => { close(event); void setAgentModel(agent.id, item.id); }}>
-              {item.current ? '● ' : '○ '}{item.label}
-            </Button>
-          ))}
-        </div>
-      ))}
+    <Button variant="menu" data-agent-model-open={agent.id} aria-haspopup="listbox" title="Change the model; the next turn uses it, the transcript stays"
+      onClick={onOpen} sx={menu.modelLine}>
+      <span {...stylex.props(menu.modelName)}>Model: {label}</span><span aria-hidden="true">›</span>
+    </Button>
+  );
+}
+
+// The picker: every configured provider with its models, grouped, the current
+// one marked. Above 8 models it has a search box. Up/Down move, Home/End jump,
+// Enter picks, Escape clears the search, then goes back to the menu. Choosing
+// a model in another provider switches the provider too.
+function ModelPicker({ agent, back, close }: { agent: Agent; back(): void; close(event: { currentTarget: HTMLElement }): void }) {
+  const providers = useApp(s => s.providers); // the choices follow the providers
+  const all = modelGroups(modelOptions(), providers, agent);
+  const searchable = needsSearch(all);
+  const [query, setQuery] = useState('');
+  const groups = filterGroups(all, query);
+  const items = flatItems(groups);
+  const [active, setActive] = useState(() => startIndex(flatItems(all)));
+  const at = Math.min(active, Math.max(items.length - 1, 0));
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const uid = useId();
+  const optionId = (i: number) => `${uid}-m${i}`;
+  useEffect(() => { (searchable ? root.current?.querySelector('input') : list.current)?.focus({ preventScroll: true }); }, [searchable]);
+  useEffect(() => { document.getElementById(optionId(at))?.scrollIntoView({ block: 'nearest' }); }, [at, query]);
+  const choose = (event: { currentTarget: HTMLElement }, id: string) => { close(event); void setAgentModel(agent.id, id); };
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Home and End belong to the search box's cursor while it is there.
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (!searchable && (event.key === 'Home' || event.key === 'End'))) {
+      event.preventDefault(); setActive(moveActive(items.length, at, event.key));
+    } else if (event.key === 'Enter' || (event.key === ' ' && !searchable)) {
+      event.preventDefault(); if (items[at]) choose(event, items[at].id);
+    } else if (event.key === 'Escape') {
+      event.preventDefault(); // the page's own Escape would shut the whole menu
+      if (query) { setQuery(''); setActive(startIndex(flatItems(all))); } else back();
+    }
+  };
+  let row = -1;
+  return (
+    <div ref={root} data-agent-models={agent.id} onKeyDown={onKey} {...stylex.props(menu.picker)}>
+      <Button variant="menu" data-agent-model-back onClick={() => back()} sx={menu.modelLine}><span>‹ Model</span></Button>
+      {searchable && (
+        <input type="search" data-agent-model-search placeholder={`Search ${modelCount(all)} models`} aria-label="Search models" value={query} autoComplete="off" spellCheck={false}
+          role="combobox" aria-expanded="true" aria-controls={`${uid}-list`} aria-activedescendant={items.length ? optionId(at) : undefined}
+          onChange={event => { setQuery(event.target.value); setActive(0); }} {...stylex.props(menu.search)} />
+      )}
+      <div ref={list} id={`${uid}-list`} role="listbox" aria-label={`Model for agent ${agent.id}`} tabIndex={searchable ? -1 : 0}
+        aria-activedescendant={!searchable && items.length ? optionId(at) : undefined} {...stylex.props(menu.models)}>
+        {groups.map(group => (
+          <div key={group.provider} data-model-provider={group.provider} role="group" aria-label={group.name}>
+            <span {...stylex.props(menu.provider)}>{group.name}{group.missing ? ' (not configured)' : ''}</span>
+            {group.items.map(item => {
+              const i = ++row;
+              return (
+                <div key={item.id} id={optionId(i)} role="option" aria-selected={item.current} data-agent-model={item.id} data-active={i === at ? '' : undefined}
+                  onMouseMove={() => { if (i !== at) setActive(i); }} onClick={event => choose(event, item.id)}
+                  {...stylex.props(menu.option, i === at && menu.optionActive)}>
+                  <span aria-hidden="true" {...stylex.props(menu.tick)}>{item.current ? '✓' : ''}</span>{item.label}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+        {!items.length && <span {...stylex.props(menu.none)}>No model matches “{query}”.</span>}
+      </div>
     </div>
   );
 }
 
 function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
   const backend = useApp(s => s.backendVersion !== null);
-  const close = (event: MouseEvent<HTMLElement>) => { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; };
+  const close = (event: { currentTarget: HTMLElement }) => { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; };
+  const [picking, setPicking] = useState(false); // the model picker in place of the menu
   return (
-    <details data-agent-menu={agent.id} {...stylex.props(menu.root)}>
+    <details data-agent-menu={agent.id} onToggle={event => { if (!event.currentTarget.open) setPicking(false); }} {...stylex.props(menu.root)}>
       <summary aria-label={`Actions for agent ${agent.id}`} title="Agent actions" {...stylex.props(menu.summary)}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
       </summary>
       <div {...stylex.props(menu.items)}>
+        {picking ? <ModelPicker agent={agent} back={() => setPicking(false)} close={close} /> : <>
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
         {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
         {showsModelMenu(agent) && <>
           <div role="separator" {...stylex.props(menu.divider)} />
-          <ModelItems agent={agent} close={close} />
+          <ModelItem agent={agent} onOpen={() => setPicking(true)} />
         </>}
         {/* Approvals: manual, auto, dangerously allow; access and commits (PolicyMenu.tsx). */}
         {backend && !agent.sample && agent.status !== 'terminated' && <>
@@ -128,6 +181,7 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
         {/* Set apart from the approvals above it, and it asks first. */}
         <div role="separator" {...stylex.props(menu.divider)} />
         <Button variant="menu" data-terminate={agent.id} onClick={event => { close(event); terminateAsk.ask(agent.id); }}>Terminate agent…</Button>
+        </>}
       </div>
     </details>
   );
@@ -209,7 +263,13 @@ function Footer({ agent }: { agent: Agent }) {
   const model = agent.modelLabel || agent.model;
   if (!model) return null;
   const right = agent.id === 9012;
-  return <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title="Model">{model}</div>;
+  // After a switch made during a turn, the turn goes on with the old model.
+  const waiting = agent.status === 'running' && agent.turnModelLabel && agent.turnModelLabel !== model;
+  return (
+    <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title={waiting ? 'The turn in progress finishes on the old model; the next turn uses the new one' : 'Model'}>
+      {waiting ? <span data-model-next>{agent.turnModelLabel} now · {model} from the next turn</span> : model}
+    </div>
+  );
 }
 
 // Memoized: an agent object only changes when its own subtree does, so a
@@ -308,7 +368,18 @@ const header = stylex.create({
 const menu = stylex.create({
   heading: { display: 'block', paddingBlock: 4, paddingInline: 8, fontSize: 9, color: colors.textFaint },
   provider: { display: 'block', paddingBlock: 3, paddingInline: 8, fontSize: 10, color: colors.textDim },
-  models: { maxHeight: 280, overflowY: 'auto' },
+  models: { maxHeight: 280, overflowY: 'auto', outline: 'none' },
+  picker: { display: 'flex', flexDirection: 'column', minWidth: 280 },
+  modelLine: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  modelName: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  search: {
+    boxSizing: 'border-box', width: '100%', marginBlock: 4, paddingBlock: 6, paddingInline: 8, borderRadius: 3, borderWidth: 1, borderStyle: 'solid',
+    borderColor: { default: colors.lineSoft, ':focus': colors.brandLine }, outline: 'none', backgroundColor: colors.input, color: colors.textStrong, fontFamily: 'inherit', fontSize: 11,
+  },
+  option: { display: 'flex', alignItems: 'center', gap: 4, paddingBlock: 7, paddingInline: 8, borderRadius: 3, fontSize: 11, color: colors.textSoft, cursor: 'pointer', whiteSpace: 'nowrap' },
+  optionActive: { backgroundColor: colors.brandSoft, color: colors.textStrong },
+  tick: { display: 'inline-block', width: 12, flexShrink: 0, color: colors.brand, fontSize: 10 },
+  none: { display: 'block', padding: 8, fontSize: 10, color: colors.textFaint },
   root: { position: 'relative', flexShrink: 0, marginRight: 3 },
   summary: {
     display: 'flex',
