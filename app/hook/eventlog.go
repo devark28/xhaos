@@ -58,24 +58,27 @@ func clip(v any) string {
 }
 
 // logEvent stores ev when its workspace keeps the event log, and trims the
-// log to the cap.
-func logEvent(db *sql.DB, ev Event) {
+// log to the cap. It returns the stored id (0: nothing stored).
+func logEvent(db *sql.DB, ev Event) int64 {
 	if !eventLogOn(db, ev.WorkspaceID) {
-		return
+		return 0
 	}
 	data := ""
 	if len(ev.Data) > 0 {
 		data = clip(ev.Data)
 	}
-	if _, err := db.Exec(`INSERT INTO hook_events (workspace_id, event_id, kind, at, agent_id, project_id, data, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.WorkspaceID, ev.ID, ev.Kind, sqlitedb.Stamp(ev.At), ev.AgentID, ev.ProjectID, data, clip(ev.Paths)); err != nil {
+	res, err := db.Exec(`INSERT INTO hook_events (workspace_id, event_id, kind, at, agent_id, project_id, data, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.WorkspaceID, ev.ID, ev.Kind, sqlitedb.Stamp(ev.At), ev.AgentID, ev.ProjectID, data, clip(ev.Paths))
+	if err != nil {
 		slog.Warn("hook: store event", "err", err)
-		return
+		return 0
 	}
+	id, _ := res.LastInsertId()
 	if _, err := db.Exec(`DELETE FROM hook_events WHERE workspace_id = ? AND id <= COALESCE((SELECT id FROM hook_events WHERE workspace_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?), 0)`,
 		ev.WorkspaceID, ev.WorkspaceID, EventLogCap); err != nil {
 		slog.Warn("hook: trim event log", "err", err)
 	}
+	return id
 }
 
 // EventLogRequest turns the event log on or off for a workspace.

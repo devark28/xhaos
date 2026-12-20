@@ -69,7 +69,7 @@ type Config struct {
 	Enforcer string
 	// ProjectEnv, when set, gives environment variables a project's commands
 	// get (the project at root), read when each command starts. Xhaos sets
-	// CARGO_TARGET_DIR through it for projects that share a Cargo target.
+	// CARGO_TARGET_DIR through it (Settings → Build caches).
 	ProjectEnv func(root string) []string
 }
 
@@ -463,8 +463,8 @@ func (c Config) ProjectCache(root string) string {
 }
 
 // CargoTarget is the shared Cargo target folder of commands in root, in the
-// project's cache: the one place every worktree of a project can build into
-// when the project shares its target.
+// project's cache: the one place every worktree of a project builds into
+// unless the workspace turned that off.
 func (c Config) CargoTarget(root string) string {
 	return filepath.Join(c.ProjectCache(root), "cargo-target")
 }

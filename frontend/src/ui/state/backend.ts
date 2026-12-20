@@ -1,8 +1,9 @@
 // The Go backend connection and startup. The connection object lives here,
 // not in the store: it holds the Wails runtime, which must not be frozen.
-import { BOARD_EVENT_NAME, connectBackend, createSync, DELTA_EVENT_NAME, NODE_EVENT_NAME, type Backend } from '../../server-client.ts';
+import { BOARD_EVENT_NAME, connectBackend, createSync, DELTA_EVENT_NAME, HOOK_EVENT_NAME, NODE_EVENT_NAME, type Backend } from '../../server-client.ts';
 import { onBoardEvent, onBoardNotice, refreshBoards, resyncOpenBoard } from './boards.ts';
 import { onNodeNotice, refreshNodes } from './nodes.ts';
+import { hookLive } from './hooklive.ts';
 import { viewFromSnapshot, applyEvent, applyDelta, applyChannelEvent, channelsFromBackend, prependOlder, setChannelMessages } from '../../backend-view.ts';
 import { ensureQuestionDemo, hasPendingQuestions } from '../../questions.ts';
 import { flatten } from '../../model.ts';
@@ -227,6 +228,8 @@ async function startBackend(connection: Backend, workspaceId: string) {
   connection.events?.On?.(BOARD_EVENT_NAME, event => onBoardNotice(event?.data ?? event));
   // Nodes going online and offline, and their jobs (not stored; see node.Notice).
   connection.events?.On?.(NODE_EVENT_NAME, event => onNodeNotice(event?.data ?? event));
+  // A hook run was logged or an event stored: only a section that shows that log hears it.
+  connection.events?.On?.(HOOK_EVENT_NAME, event => hookLive.notice(event?.data ?? event));
   // Live reply text: apply at most once per frame while replies stream.
   // Each streamed piece belongs to the reply being written when it arrived;
   // once that reply is saved, pieces still waiting for the next frame are

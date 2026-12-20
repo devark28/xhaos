@@ -97,7 +97,17 @@ type Settings struct {
 	// KeepEventLog: every emitted event is stored (Settings → Developer, see
 	// eventlog.go). Off: only the run log is kept.
 	KeepEventLog bool `json:"keepEventLog"`
+	// ShareRustTarget: every command in every project of the workspace builds
+	// Rust into one folder per project (CARGO_TARGET_DIR, in the project's
+	// cache) instead of one per worktree. On unless the owner turns it off.
+	ShareRustTarget bool `json:"shareRustTarget"`
+	// TargetCapGB is the most a project's shared target may hold, in GB: a
+	// cleanup that finds more removes it (oldest build folders first). 0: no cap.
+	TargetCapGB int `json:"targetCapGB"`
 }
+
+// DefaultTargetCapGB is the cap of a project's shared target until the owner changes it.
+const DefaultTargetCapGB = 20
 
 const schema = `
 CREATE TABLE IF NOT EXISTS hooks (
@@ -143,7 +153,9 @@ CREATE INDEX IF NOT EXISTS agent_paths_by_path ON agent_paths (workspace_id, kin
 CREATE TABLE IF NOT EXISTS hook_settings (
 	workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id),
 	caches       TEXT NOT NULL DEFAULT '',
-	event_log    INTEGER NOT NULL DEFAULT 0
+	event_log    INTEGER NOT NULL DEFAULT 0,
+	share_target INTEGER NOT NULL DEFAULT 1,
+	target_cap_gb INTEGER NOT NULL DEFAULT 20
 );
 CREATE TABLE IF NOT EXISTS hook_events (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,6 +178,11 @@ func Migrate(db *sql.DB) error {
 	// hook_settings from an earlier build of this branch has no event_log.
 	if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN event_log INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
+	}
+	for _, col := range []string{`share_target INTEGER NOT NULL DEFAULT 1`, `target_cap_gb INTEGER NOT NULL DEFAULT 20`} {
+		if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN ` + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
 	}
 	// hooks from an earlier build of this branch have no approved_files.
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN approved_files TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
@@ -254,22 +271,41 @@ func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, err
 }
 
 func settingsOf(q sqlitedb.Querier, ws string) (Settings, error) {
-	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...)}
+	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...), ShareRustTarget: true, TargetCapGB: DefaultTargetCapGB}
 	var raw string
-	var keep int
-	err := q.QueryRow(`SELECT caches, event_log FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep)
-	s.KeepEventLog = keep != 0
-	if errors.Is(err, sql.ErrNoRows) || raw == "" {
+	var keep, share int
+	err := q.QueryRow(`SELECT caches, event_log, share_target, target_cap_gb FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep, &share, &s.TargetCapGB)
+	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil
 	}
 	if err != nil {
 		return s, err
 	}
+	s.KeepEventLog, s.ShareRustTarget = keep != 0, share != 0
 	var caches []CachePath
-	if json.Unmarshal([]byte(raw), &caches) == nil {
+	if raw != "" && json.Unmarshal([]byte(raw), &caches) == nil {
 		s.Caches = caches
 	}
 	return s, nil
+}
+
+// SharesRustTarget reports whether commands in the project at path build
+// Rust into the project's shared target: the setting of the workspace the
+// project belongs to (on when it has none). A folder that is no project's
+// gets none.
+func SharesRustTarget(q sqlitedb.Querier, path string) bool {
+	rows, err := q.Query(`SELECT COALESCE(s.share_target, 1) FROM projects p LEFT JOIN hook_settings s ON s.workspace_id = p.workspace_id WHERE p.path = ?`, path)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var on int
+		if rows.Scan(&on) == nil && on != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // remember records a path an agent made or touched.
@@ -329,15 +365,16 @@ func othersUsing(q sqlitedb.Querier, ws string, agentID int64, worktree string) 
 	return out, rows.Err()
 }
 
-func logRun(db *sql.DB, r Run) error {
-	_, err := db.Exec(`INSERT INTO hook_runs (workspace_id, hook_id, hook_name, event, agent_id, project_id, action, status, message, bytes_freed, at, millis)
+func logRun(db *sql.DB, r Run) (int64, error) {
+	res, err := db.Exec(`INSERT INTO hook_runs (workspace_id, hook_id, hook_name, event, agent_id, project_id, action, status, message, bytes_freed, at, millis)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.WorkspaceID, r.HookID, r.HookName, r.Event, r.AgentID, r.ProjectID, r.Action, r.Status, clipMessage(r.Message), r.BytesFreed, sqlitedb.Stamp(r.At), r.Millis)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	id, _ := res.LastInsertId()
 	_, err = db.Exec(`DELETE FROM hook_runs WHERE workspace_id = ? AND id <= (SELECT MAX(id) FROM hook_runs WHERE workspace_id = ?) - ?`, r.WorkspaceID, r.WorkspaceID, logKeep)
-	return err
+	return id, err
 }
 
 // logKeep is how many runs the log keeps per workspace.

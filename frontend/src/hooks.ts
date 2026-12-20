@@ -13,8 +13,29 @@ export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
   action: string; status: 'ok' | 'failed' | 'skipped' | 'blocked'; message: string; bytesFreed: number; at: string; millis: number;
 }
-export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: { caches: HookCache[] }; defaultCaches: HookCache[] }
-export interface HookRunLog { runs: HookRun[]; bytesFreed: number }
+// A workspace's Build caches settings (Settings → Build caches).
+export interface BuildCaches { caches: HookCache[]; shareRustTarget: boolean; targetCapGB: number }
+export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[] }
+// A page of the run log, newest first (see mergeTop for how a reload joins pages).
+export interface HookRunLog {
+  runs: HookRun[]; bytesFreed: number; total: number; matching: number; more: boolean;
+  statuses: string[]; hooks: { id: number; name: string }[];
+}
+export const RUN_PAGE = 10, RUN_FILTER_FROM = 10;
+
+// A tiny note from the server that a log changed (hook.Notice): never rows.
+export interface HookNotice { workspaceId: string; kind: 'runs' | 'events'; id: number }
+
+// mergeTop joins a reloaded first page to the rows the page already holds
+// (newest first, by id): the new ones go on top and the older pages stay where
+// they are. When the fresh page does not reach the rows held (more arrived
+// than a page holds), the list starts over from the fresh page.
+export function mergeTop<T extends { id: number }>(held: T[], fresh: T[]): { rows: T[]; reset: boolean } {
+  if (fresh.length === 0) return { rows: held, reset: false };
+  const oldest = fresh[fresh.length - 1]!.id;
+  if (held.length === 0 || held[0]!.id < oldest) return { rows: fresh, reset: true };
+  return { rows: [...fresh, ...held.filter(r => r.id < oldest)], reset: false };
+}
 
 // cachesText shows the cache list one folder per line; "path | file" means
 // "only where file sits beside it" (target | Cargo.toml).
@@ -28,6 +49,9 @@ export function parseCaches(text: string): HookCache[] {
   }
   return out;
 }
+
+// capText says a size limit in gigabytes ("20 GB", or "no limit").
+export const capText = (gb: number) => (gb > 0 ? `${gb} GB` : 'no limit');
 
 const MINUTE = 60, YEAR = 365 * 24 * 3600;
 // parseAfter reads "24h", "90m", "2d" as seconds (a minute to a year, as the server checks).

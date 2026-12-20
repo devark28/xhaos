@@ -80,6 +80,8 @@ type Options struct {
 	// cannot be added); NodeLive gets nodes' live changes (package node).
 	NodeURL  string
 	NodeLive node.Notifier
+	// HookLive hears that a hook run was logged or an event stored (hook.Notice).
+	HookLive hook.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
 	Classifier classifier.Config
 }
@@ -341,9 +343,10 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
-	// A project that shares its Cargo target builds into one folder in its cache.
+	// Rust builds into one folder per project, in its cache, unless the
+	// workspace turned that off (Settings → Build caches).
 	runner.Sandbox.ProjectEnv = func(root string) []string {
-		if project.SharesCargoTarget(db, root) {
+		if hook.SharesRustTarget(db, root) {
 			return []string{"CARGO_TARGET_DIR=" + sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}.CargoTarget(root)}
 		}
 		return nil
@@ -359,6 +362,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
+	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
 	catalog.More = func() []tool.Info {
 		return append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)

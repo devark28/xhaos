@@ -8,7 +8,24 @@ in each one, and a few dozen of them fill a disk.
 Open **Settings → Hooks**. Each hook has an event, an optional project (else
 every project in the workspace), an action, and a switch. The **Runs** list
 at the bottom logs every run: when, which hook, for which agent, the result,
-and how many bytes it freed.
+and how many bytes it freed. The folders the cleaner may remove, the shared
+Rust output and its size limit are their own section, **Settings → Build
+caches** (below).
+
+### Run log
+
+The log keeps the newest 1000 runs of a workspace. The page does not draw
+them all: it shows the newest 10 in a box of its own height that scrolls inside
+itself, "Show N more" for the next page (the server pages it: `Runs` takes a
+`BeforeID` cursor, 10 a page, 100 at most), and each message clamped to one
+line until you click it. Once there are more than ten runs, a filter by
+status and by hook appears (the server filters and says what it can choose
+from). It is not polled: when a run is logged the engine sends a tiny note
+(`xhaos:hook`, `{workspaceId, kind: "runs", id}`) on the live stream, and the
+page, only if Settings → Hooks is open, fetches the first page again after a
+second of quiet and puts what is new on top. A closed section ignores the
+note and loads fresh when you open it. The developer event log below works the
+same way (`kind: "events"`).
 
 ## Actions
 
@@ -18,12 +35,13 @@ agent *created itself*. Xhaos notes every `git worktree add` the agent runs
 if it really is a linked worktree. It then removes, inside those worktrees
 only:
 
-- the folders in the list under *Folders* (default `target` where a
-  `Cargo.toml` sits beside it, `node_modules/.cache`, `.next/cache`,
-  `.turbo`, `.parcel-cache`; edit it per workspace), and only when git
-  **ignores** the folder and tracks nothing in it. So a `target/` that is
-  committed, or a folder git does not ignore (where uncommitted work could
-  sit), stays.
+- the folders in the list under *Settings → Build caches → Cache folders*
+  (default `target` where a `Cargo.toml` sits beside it,
+  `node_modules/.cache`, `.next/cache`, `.turbo`, `.parcel-cache`; edit it per
+  workspace; no language is detected, only these names), at most **4 folders
+  below** a worktree's root, and only when git **ignores** the folder and
+  tracks nothing in it. So a `target/` that is committed, or a folder git does
+  not ignore (where uncommitted work could sit), stays.
 
 It never removes source, anything git tracks, symlinks, a worktree another
 live agent also created, the project's own folder (the repository you work in
@@ -36,8 +54,8 @@ never "the project root".
 Nothing is installed for you: a fresh workspace has no hooks, so nothing is
 cleaned until you add one. *Clean build caches* is a built-in action next to
 *Run a command* because it carries the safety rules above (only the agent's
-own worktrees, only git-ignored cache folders); the *Cache folders* list under
-the hooks is the one setting it reads. To keep disks from filling, add two
+own worktrees, only git-ignored cache folders); the *Cache folders* list in
+*Build caches* is the one setting it reads. To keep disks from filling, add two
 hooks by hand with **Add a hook…** (Action: *Clean build caches*):
 
 1. **When: Agent terminated**, In: every project (or one). Cleans the agent's
@@ -133,8 +151,9 @@ hook matched it, and keeps the newest `EventLogCap` (2000) per workspace.
 Each field is cut to 8 KB. The same section lists them in a box of its own
 height that scrolls inside itself: the newest 20, then "Show N more" for the
 next page. The server pages it (`BeforeID` cursor, 20 a page, 100 at most),
-so the page never holds the whole log; new events are added on top while it is
-open. Once there are more than ten, a filter by event kind and by agent
+so the page never holds the whole log; while the section is open, a stored
+event sends a tiny live note and the page fetches the first page again and
+adds what is new on top. Once there are more than ten, a filter by event kind and by agent
 appears (the server filters, and says what it can choose from). A row's data
 is clamped to one line; click it to read every field and path. Refresh and
 Clear sit above the list. Turning it off stops storing and leaves what is
@@ -150,10 +169,33 @@ early when an earlier timer is added, and reads only rows that are due. They
 survive a restart (overdue ones fire at start). It knows nothing about hooks,
 so the cron scheduler can move onto it later.
 
-## Shared Rust target
+## Build caches
 
-*Settings → Hooks → Shared Rust target* turns on, per project, one
-`CARGO_TARGET_DIR` for every command in it (in the project's sandbox cache,
-outside any worktree). Worktrees of a repository then share one build and
-removing a worktree frees nothing, because it holds none. It applies to
-commands started afterwards; targets already in worktrees stay until cleaned.
+*Settings → Build caches* holds three things, per workspace:
+
+**Share Rust build output per project** (on by default). Every command in
+every project, hook commands included, gets `CARGO_TARGET_DIR=<project
+cache>/cargo-target` (the project's folder in the sandbox cache, outside any
+worktree). It is only an environment variable, so there is no language
+detection and nothing for other languages to trip over. Worktrees of a project
+then share one build and removing a worktree frees nothing, because it holds
+none. It applies to commands started afterwards; targets already in worktrees
+stay until cleaned. There is no per-project override. Trade-offs:
+
+- Cargo builds that run at the same time in one project wait on the lock of the
+  shared target folder, one after the other, where separate `target/` folders
+  would build in parallel.
+- Different branches rebuild some of what another branch left in the folder
+  (artifacts depend on the source), so the first build on a branch is not
+  always free.
+
+**Size limit** (GB, default 20, 0 for none). When a *Clean build caches*
+hook runs for a project, whether or not its agent made worktrees, and the
+project's shared Rust folder holds more than the limit, the oldest build
+folders in it (`debug`, `release`, a target triple…, by their latest change)
+are removed until it fits. A folder that cargo is building in (it holds the
+lock on its `.cargo-lock`) is left alone, and said so. The run log shows the
+folders removed and adds the bytes to what the run freed.
+
+**Cache folders.** The list the cleaner reads, see *Clean build caches*.
+

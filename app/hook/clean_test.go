@@ -196,3 +196,28 @@ func TestFormatBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanLooksAtMostFourFoldersDeepAndOnlyForIgnoredNames(t *testing.T) {
+	root := repo(t)
+	wt := worktree(t, root, "deep")
+	write(t, filepath.Join(wt, ".gitignore"), ".cache/\n")
+	git(t, wt, "add", ".gitignore")
+	git(t, wt, "commit", "-q", "-m", "ignore")
+	deep4 := filepath.Join(wt, "a/b/c/d/.cache")
+	deep5 := filepath.Join(wt, "a/b/c/d/e/.cache")
+	listed := filepath.Join(wt, "pkg/.cache")
+	unlisted := filepath.Join(wt, "pkg/.other")
+	for _, p := range []string{deep4, deep5, listed, unlisted} {
+		write(t, filepath.Join(p, "f.bin"), "x")
+	}
+	res := Clean(context.Background(), root, []string{wt}, []CachePath{{Path: ".cache"}}, nil)
+	if exists(deep4) || exists(listed) {
+		t.Errorf("caches within four folders stayed: %+v", res)
+	}
+	if !exists(deep5) {
+		t.Error("a folder five levels down was searched")
+	}
+	if !exists(unlisted) {
+		t.Error("a folder that is not on the list was removed")
+	}
+}

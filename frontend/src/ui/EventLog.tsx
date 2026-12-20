@@ -6,15 +6,17 @@
 // The list is a box of its own height that scrolls inside itself: the newest
 // 20, "Show N more" for the next page (the server pages it, the page never
 // holds the whole log), a filter by kind and agent once there are more than
-// ten, and each row's data clamped to one line until you open it.
+// ten, and each row's data clamped to one line until you open it. New events
+// arrive as a tiny note on the live stream, and only while this is open.
 import { useEffect, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Toggle } from './AppearanceSettings.tsx';
 import { call } from './state/backend.ts';
+import { useHookLive } from './state/hooklive.ts';
 import { errorText, useApp } from './state/store.ts';
-import { EVENT_FILTER_FROM, EVENT_PAGE, eventDetail, eventLines, showMore, type EventList, type LoggedEvent } from '../hooks.ts';
+import { EVENT_FILTER_FROM, EVENT_PAGE, eventDetail, eventLines, mergeTop, showMore, type EventList, type LoggedEvent } from '../hooks.ts';
 
 const HINT = 'Off by default. When on, each event Xhaos emits is stored in the database (kind, time, agent, project and its data: the same things a hook is given) until the newest events fill the cap. Turning it off stops storing and keeps what is there until you clear it. Event data can name paths and prompts: keep it on only while you need it.';
 
@@ -23,8 +25,8 @@ export function EventLog() {
   const [meta, setMeta] = useState<EventList | null>(null), [rows, setRows] = useState<LoggedEvent[]>([]);
   const [more, setMore] = useState(false), [note, setNote] = useState(''), [open, setOpen] = useState<Set<number>>(new Set());
   const [kind, setKind] = useState(''), [agent, setAgent] = useState(0), [busy, setBusy] = useState(false);
-  const latest = useRef({ ws, kind, agent, top: 0 });
-  latest.current = { ws, kind, agent, top: rows[0]?.id ?? 0 };
+  const latest = useRef({ ws, kind, agent });
+  latest.current = { ws, kind, agent };
   const ask = (extra: object) => call<EventList>('hook', 'Events', { workspaceId: ws, kind, agentId: agent, ...extra });
 
   // The newest page (a new filter or Refresh starts over).
@@ -44,20 +46,15 @@ export function EventLog() {
       setMeta(l); setRows(r => [...r, ...l.events]); setMore(l.more);
     } catch (e) { setNote(errorText(e)); } finally { setBusy(false); }
   };
-  // New events arrive in the background while it is on: add them on top, and leave the older pages and the scroll where they are.
-  useEffect(() => {
-    if (!meta?.keeping) return;
-    const t = setInterval(() => {
-      const { ws: w, kind: k, agent: a, top } = latest.current;
-      call<EventList>('hook', 'Events', { workspaceId: w, kind: k, agentId: a, afterId: top, limit: 100 }).then(l => {
-        if (latest.current.ws !== w || latest.current.kind !== k || latest.current.agent !== a) return;
-        if (l.more) { void load(); return; } // more than a poll holds arrived: start over
-        setMeta(m => (m ? { ...m, total: l.total, matching: l.matching, kinds: l.kinds, agents: l.agents } : l));
-        if (l.events.length) setRows(r => [...l.events, ...r.filter(x => x.id < l.events[l.events.length - 1]!.id)]);
-      }, () => {});
-    }, 5000);
-    return () => clearInterval(t);
-  }, [ws, meta?.keeping]);
+  // An event was stored (a tiny note on the shared stream, only while this section is open): fetch the first page again and put what is new on top.
+  useHookLive('events', () => {
+    const { ws: w, kind: k, agent: a } = latest.current;
+    call<EventList>('hook', 'Events', { workspaceId: w, kind: k, agentId: a, limit: EVENT_PAGE }).then(l => {
+      if (latest.current.ws !== w || latest.current.kind !== k || latest.current.agent !== a) return;
+      setMeta(l);
+      setRows(r => { const m = mergeTop(r, l.events); if (m.reset) setMore(l.more); return m.rows; });
+    }, () => {});
+  }, meta?.keeping === true);
 
   const set = (on: boolean) => {
     setNote('');
