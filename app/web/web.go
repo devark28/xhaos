@@ -168,7 +168,7 @@ func (t *Tools) Specs(string) []llm.Tool {
 func (t *Tools) Catalog() []tool.Info {
 	var out []tool.Info
 	for _, s := range t.Specs("") {
-		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: tool.Net, Source: "built-in"})
+		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: tool.Net, Source: "built-in", Audience: tool.Internal})
 	}
 	return out
 }
