@@ -716,7 +716,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			fail(fmt.Sprintf("Model call failed (%s %s): %v", kind, a.Model, err))
 			return
 		}
-		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.InputTokens}
+		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.Context()}
 		if res.Text != "" || len(res.Raw) > 0 || len(res.Calls) > 0 {
 			if err := r.agents.Append(ws, id, reply); err != nil {
 				slog.Error("run: save reply", "agent", id, "err", err)
