@@ -323,7 +323,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
           <div data-provider={p.id} {...stylex.props(provider.row)}>
             <div>
               <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
-              <Clamp lines={6} lineHeight={1.8} name="models">
+              <Clamp lines={14} lineHeight={1.4} name="models">
                 <div data-provider-models={p.id} {...stylex.props(provider.modelList)}>
                   {p.models.map(model => {
                     const images = imagesOf(p, model), note = learnedNote(images);
@@ -785,7 +785,7 @@ const provider = stylex.create({
   modelName: { minWidth: 0, overflowWrap: 'anywhere' },
   imagesLabel: { display: 'inline-flex', alignItems: 'center', gap: 5 },
   imagesSelect: { paddingBlock: 2, paddingInline: 4, fontSize: 10 },
-  learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.warn },
+  learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.textSoft },
   actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },
