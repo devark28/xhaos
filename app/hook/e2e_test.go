@@ -364,33 +364,49 @@ func TestSharedWorktreeIsKeptWhileAnotherAgentLives(t *testing.T) {
 	}
 }
 
+// approvedCommand saves a command hook on kind and turns it on the way the
+// owner does: the switch, with the command approved.
+func (e *env) approvedCommand(kind, command string) hook.Hook {
+	e.t.Helper()
+	h, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: kind, Action: hook.ActionCommand, Command: command, Enabled: true})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if h, err = e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true}); err != nil || !h.Enabled || !h.Approved {
+		e.t.Fatalf("turn on: %+v %v", h, err)
+	}
+	return h
+}
+
 func TestCommandHookRunsApprovedCommandWithEventInEnvironmentOnly(t *testing.T) {
 	e := setup(t)
 	// A title that would run if it reached the shell as text.
 	a := e.agentWith("$(touch pwned) `touch pwned2`", auto)
 	out := filepath.Join(e.root, "hook-out.txt")
 	cmd := `printf '%s|%s|%s|%s\n' "$XHAOS_EVENT" "$XHAOS_AGENT" "$XHAOS_PROJECT_ROOT" "$XHAOS_AGENT_TITLE" > hook-out.txt`
+	// Asked to be on, a new command is off and unapproved: the switch and the
+	// approval are one thing.
 	h, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Approved {
-		t.Fatal("a command is approved without the owner saying so")
+	if h.Approved || h.Enabled {
+		t.Fatalf("a new command is on or approved without the owner turning it on: %+v", h)
 	}
 	e.terminate(a)
 	if exists(out) {
 		t.Fatal("an unapproved command ran")
 	}
-	if r := e.runs(); len(r) != 1 || r[0].Status != hook.RunSkipped || !strings.Contains(r[0].Message, "not approved") {
-		t.Fatalf("log = %+v", r)
+	if r := e.runs(); len(r) != 0 {
+		t.Fatalf("an off hook logged runs: %+v", r)
 	}
 
-	// Approve it, and end another agent.
+	// The switch needs the approval of the command shown.
 	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true}); err == nil {
-		t.Fatal("enabling an unapproved command worked without approval")
+		t.Fatal("turning on an unapproved command worked without approval")
 	}
-	if h, err = e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true}); err != nil || !h.Approved {
-		t.Fatalf("approve: %+v %v", h, err)
+	if h, err = e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true}); err != nil || !h.Approved || !h.Enabled {
+		t.Fatalf("turn on: %+v %v", h, err)
 	}
 	b := e.agentWith("plain title", auto)
 	e.terminate(b)
@@ -409,16 +425,22 @@ func TestCommandHookRunsApprovedCommandWithEventInEnvironmentOnly(t *testing.T) 
 		t.Fatalf("log = %+v", runs)
 	}
 
-	// Changing the command takes the approval away.
+	// Editing the command turns the hook off and takes the approval away.
 	h2, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: true})
-	if err != nil || h2.Approved {
-		t.Fatalf("an edited command stayed approved: %+v %v", h2, err)
+	if err != nil || h2.Approved || h2.Enabled {
+		t.Fatalf("an edited command stayed on or approved: %+v %v", h2, err)
 	}
-	// Saving the same command again keeps it.
-	h3, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: true, Approve: true})
-	h4, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: false})
-	if !h3.Approved || !h4.Approved {
-		t.Fatalf("approval lost without a change: %+v %+v", h3, h4)
+	// Saving the same command again (a rename) keeps the approval, and the
+	// switch the form sent.
+	h3, _ := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true})
+	h4, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Name: "renamed", Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: true})
+	h5, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Name: "renamed", Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: false})
+	if !h3.Approved || !h4.Approved || !h4.Enabled || !h5.Approved || h5.Enabled {
+		t.Fatalf("approval or switch lost without a change: %+v %+v %+v", h3, h4, h5)
+	}
+	// Turning it off keeps the approval, so turning it on again needs none.
+	if h6, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true}); err != nil || !h6.Enabled {
+		t.Fatalf("turn on again: %+v %v", h6, err)
 	}
 }
 
@@ -426,9 +448,7 @@ func TestCommandHookGetsNoMoreThanTheAgent(t *testing.T) {
 	e := setup(t)
 	ro := &policy.Policy{Access: "ro", Review: "manual", Commit: "blocked"}
 	a := e.agentWith("read only agent", ro)
-	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: "touch written.txt", Enabled: true, Approve: true}); err != nil {
-		t.Fatal(err)
-	}
+	e.approvedCommand(hook.AgentTerminated, "touch written.txt")
 	e.terminate(a)
 	if exists(filepath.Join(e.root, "written.txt")) {
 		t.Fatal("a read-only agent's hook wrote to the project")
@@ -448,9 +468,7 @@ func TestCommandHookRunsInTheSandbox(t *testing.T) {
 	dataDir := filepath.Dir(dbFile)
 	a := e.agentWith("sandboxed", auto)
 	cmd := "ls " + dataDir + " > data.txt 2>&1; echo inside > project.txt"
-	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd, Enabled: true, Approve: true}); err != nil {
-		t.Fatal(err)
-	}
+	e.approvedCommand(hook.AgentTerminated, cmd)
 	e.terminate(a)
 	if b, _ := os.ReadFile(filepath.Join(e.root, "project.txt")); string(b) != "inside\n" {
 		t.Fatalf("the hook could not write to its project: %q", b)
@@ -463,7 +481,7 @@ func TestCommandHookRunsInTheSandbox(t *testing.T) {
 func TestSharedCargoTargetReachesCommands(t *testing.T) {
 	e := setup(t)
 	a := e.agentWith("cargo agent", auto)
-	e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: `echo "[$CARGO_TARGET_DIR]" > cargo.txt`, Enabled: true, Approve: true})
+	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR]" > cargo.txt`)
 	if _, err := e.s.Projects.SetSharedCargoTarget(project.SharedTargetRequest{WorkspaceID: ws, ID: e.proj.ID, On: true}); err != nil {
 		t.Fatal(err)
 	}

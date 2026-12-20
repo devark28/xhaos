@@ -59,11 +59,10 @@ type SaveRequest struct {
 	AfterSecs   int64  `json:"afterSecs,omitempty"`
 	Action      string `json:"action"`
 	Command     string `json:"command,omitempty"`
-	Enabled     bool   `json:"enabled"`
-	// Approve says the owner read the command and lets it run on its own. A
-	// command hook is saved either way, but it runs only once approved, and
-	// changing the command takes the approval away.
-	Approve bool `json:"approve,omitempty"`
+	// Enabled is the wanted switch. A command hook is always saved off when
+	// its command is new or changed: the owner turns it on with SetEnabled,
+	// which is where the command is approved.
+	Enabled bool `json:"enabled"`
 }
 
 const (
@@ -150,12 +149,11 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 	}
 	var id int64
 	if req.ID == 0 {
-		hash := ""
-		if req.Action == ActionCommand && req.Approve {
-			hash = hashCommand(req.Command)
+		if req.Action == ActionCommand {
+			req.Enabled = false // a new command is not approved yet
 		}
 		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, sqlitedb.Stamp(time.Now()))
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
 		if err != nil {
 			return Hook{}, err
 		}
@@ -166,17 +164,17 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 			return Hook{}, err
 		}
 		id = old.ID
-		// The approval belongs to the exact command: keep it only when the
-		// command is the same, or when the owner approves the new one now.
+		// The approval belongs to the exact command: keep it only while the
+		// command is the same. A changed command is off and unapproved until
+		// the owner turns it on (SetEnabled), as is one that stops being a
+		// command.
 		var hash string
 		_ = s.db.QueryRow(`SELECT approved_hash FROM hooks WHERE id = ?`, id).Scan(&hash)
-		switch {
-		case req.Action != ActionCommand:
+		if req.Action != ActionCommand || hash != hashCommand(req.Command) {
 			hash = ""
-		case req.Approve:
-			hash = hashCommand(req.Command)
-		case hash != hashCommand(req.Command):
-			hash = ""
+		}
+		if req.Action == ActionCommand && hash == "" {
+			req.Enabled = false
 		}
 		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, enabled = ?, approved_hash = ? WHERE id = ?`,
 			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, id); err != nil {

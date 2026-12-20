@@ -43,7 +43,8 @@ type Hook struct {
 	Command   string `json:"command,omitempty"`
 	Enabled   bool   `json:"enabled"`
 	// Approved: the owner approved this very command (a command hook never
-	// runs otherwise). Changing the command clears it.
+	// runs otherwise, and its Enabled is false until then). Changing the
+	// command clears it and turns the hook off.
 	Approved  bool      `json:"approved"`
 	CreatedAt time.Time `json:"createdAt"`
 }
@@ -185,6 +186,9 @@ func scanHook(r interface{ Scan(...any) error }) (Hook, error) {
 	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &enabled, &hash, &at)
 	h.Enabled = enabled != 0
 	h.Approved = h.Action == ActionCommand && hash != "" && hash == hashCommand(h.Command)
+	if h.Action == ActionCommand && !h.Approved {
+		h.Enabled = false // a command nobody approved is never on
+	}
 	h.CreatedAt = sqlitedb.ParseStamp(at)
 	return h, err
 }
@@ -217,7 +221,14 @@ func listHooks(q sqlitedb.Querier, where string, args ...any) ([]Hook, error) {
 // hooksFor lists the enabled hooks of the workspace that match an event of
 // this kind in this project.
 func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, error) {
-	return listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ?)`, ws, kind, projectID)
+	all, err := listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ?)`, ws, kind, projectID)
+	out := all[:0]
+	for _, h := range all {
+		if h.Enabled { // an unapproved command reads as off
+			out = append(out, h)
+		}
+	}
+	return out, err
 }
 
 func settingsOf(q sqlitedb.Querier, ws string) (Settings, error) {

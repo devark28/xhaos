@@ -33,7 +33,10 @@ A project holds many repositories, and worktrees live at
 `<repo>/.worktrees/…`, so the cleaner follows the worktrees the agent made,
 never "the project root".
 
-*Add the cache-cleaning hooks* creates the two suggested hooks:
+Nothing is installed for you: with no hooks, nothing is cleaned. *Add the
+cache-cleaning hooks* (an opt-in button in the *Clean build caches* section)
+creates the two suggested hooks, which you can then switch off, edit or
+delete like any other:
 
 1. **When an agent is terminated**, clean its worktrees.
 2. **When an agent has been idle for a day** (you choose the hours), clean
@@ -43,9 +46,12 @@ never "the project root".
 
 **Run a command.** A shell command, run in the agent's project inside the
 sandbox, with the agent's own access: a read-only agent's hook cannot write,
-and no secrets are passed. *You approve the exact command when you save it.*
-Until then it does not run (the log says so). Editing the command takes the
-approval away. What happened reaches the command **only as environment
+and no secrets are passed. The switch and the approval are one thing: a
+command hook whose current command is not approved is **off**. Turning it on
+opens a confirm that shows the exact command and the sandbox note; confirming
+approves that text and switches it on. Editing the command turns the hook off
+and takes the approval away, so you confirm again. Renaming it, or changing
+its event, keeps both. What happened reaches the command **only as environment
 variables**, never inside the command text, so an agent's title or a path
 cannot become code:
 
