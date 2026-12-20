@@ -2,6 +2,7 @@ package recall
 
 import (
 	"math/rand"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -45,7 +46,8 @@ func BenchmarkScan(b *testing.B) {
 // BenchmarkLoad is a workspace's first search after a start: reading
 // benchN vectors from recall.db into memory.
 func BenchmarkLoad(b *testing.B) {
-	s, err := OpenStore(filepath.Join(b.TempDir(), "recall.db"), "m")
+	path := filepath.Join(b.TempDir(), "recall.db")
+	s, err := OpenStore(path, "m")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func BenchmarkLoad(b *testing.B) {
 		b.Fatal(err)
 	}
 	for i := range benchN {
-		if _, err := tx.Exec(`INSERT INTO chunks (id, workspace_id, agent_id, seq, part, role, kind, tool, at, text) VALUES (?, 'w', 1, ?, 0, 'agent', 'message', '', '', '')`, i+1, i+1); err != nil {
+		if _, err := tx.Exec(`INSERT INTO chunks (id, workspace_id, agent_id, seq, part, role, kind, tool, at, text) VALUES (?, 'w', 1, ?, 0, 'agent', 'agent', '', '', '')`, i+1, i+1); err != nil {
 			b.Fatal(err)
 		}
 		if _, err := tx.Exec(`INSERT INTO vectors (chunk_id, model, vec) VALUES (?, 'm', ?)`, i+1, encode(randomVec(r))); err != nil {
@@ -64,6 +66,15 @@ func BenchmarkLoad(b *testing.B) {
 		}
 	}
 	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	// The file's size with the chunks' rows but no text: what the vectors
+	// cost on disk (the text and its keyword index come on top).
+	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		b.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
@@ -76,4 +87,5 @@ func BenchmarkLoad(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.ReportMetric(float64(fi.Size())/1e6, "MB-on-disk")
 }
