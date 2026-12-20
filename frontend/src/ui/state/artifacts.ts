@@ -6,11 +6,20 @@ import { openPanel } from './panels.ts';
 import { withArtifact, withoutArtifact } from '../../artifacts.ts';
 import type { Artifact, BackendEvent } from '../../types.ts';
 
+// The tray loads when its panel opens (loadArtifacts), not with the page; after
+// that the live events keep it current, and a resync reloads it.
+let loaded = false;
+export const artifactsAreLoaded = () => loaded;
+export async function loadArtifacts() {
+  if (!loaded) await refreshArtifacts();
+}
+
 // refreshArtifacts loads every agent's entries, newest first.
 export async function refreshArtifacts() {
   try {
     const list: { artifacts: Artifact[] } = await call('artifact', 'List', { workspaceId: get().active, agentId: 0 });
     update(s => { s.artifacts = list.artifacts; });
+    loaded = true;
   } catch (error) { toast(`Could not load artifacts: ${errorText(error)}`); }
 }
 

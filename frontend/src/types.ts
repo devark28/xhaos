@@ -23,6 +23,7 @@ export interface Entry {
   state?: ToolState;
   command?: string;
   output?: string;
+  elided?: boolean; // output is left out (a long one in a snapshot): it loads when the entry is opened
   language?: string;
   seq?: number;
   attachments?: Attachment[];
@@ -232,6 +233,7 @@ export interface ToolData {
   by?: string;
   reason?: string;
   output?: string;
+  elided?: boolean; // the output (or a write's diff) was left out for length: agent.ToolEvent has it whole
   via?: string; // answered or decided by an MCP client: its token's name
   run?: string; // the command Xhaos ran instead of the agent's (an MCP-approved commit or push)
 }
