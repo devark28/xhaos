@@ -10,7 +10,6 @@ import (
 
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/llm"
-	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/provider"
 	"github.com/devark28/xhaos/app/tool"
 )
@@ -27,10 +26,6 @@ type ModelSwitch struct {
 	// Apply makes the switch (agent.Service.SetModel); the runner calls it
 	// once the owner approved.
 	Apply func(agent.ModelRequest) (agent.Agent, error)
-	// Allowed lists the models agents of a project may switch themselves to;
-	// restricted is false when the owner set no list (every configured
-	// model is allowed).
-	Allowed func(ws string, projectID int64) (list []project.ModelRef, restricted bool, err error)
 	// Price is a model's USD price per million input and output tokens, for
 	// the approval card's relative cost.
 	Price func(model string) (in, out float64, ok bool)
@@ -55,7 +50,7 @@ func (t selfModel) Specs(string) []llm.Tool {
 		return nil
 	}
 	return []llm.Tool{{Name: setModel,
-		Description: fmt.Sprintf("Ask the owner to switch YOUR OWN provider and model, keeping your history, for example because your provider is out of credit or limited, or the task needs a stronger or a cheaper model. The owner always decides: the call waits for their approval, and they see where from and to, your reason, the cost and the provider's limits. You may only choose models the owner allowed for this project (the error lists them), and a provider known to be out of quota is refused. The switch applies from your next turn, not mid-call: after the tool answers, finish your turn with a plain reply (no tool call) for it to take effect. provider and model: from the list the error gives. reason: one short sentence for the owner, at most %d characters.", maxReason),
+		Description: fmt.Sprintf("Ask the owner to switch YOUR OWN provider and model, keeping your history, for example because your provider is out of credit or limited, or the task needs a stronger or a cheaper model. The owner always decides: the call waits for their approval, and they see where from and to, your reason, the cost and the provider's limits. You may only choose a model of a configured provider (the error lists them), and a provider known to be out of quota is refused. The switch applies from your next turn, not mid-call: after the tool answers, finish your turn with a plain reply (no tool call) for it to take effect. provider and model: from the list the error gives. reason: one short sentence for the owner, at most %d characters.", maxReason),
 		Schema:      llm.ToolSchema{Properties: map[string]any{"provider": str, "model": str, "reason": str}, Required: []string{"provider", "model", "reason"}}}}
 }
 
@@ -74,6 +69,9 @@ type selfModelInput struct {
 	Model    string `json:"model"`
 	Reason   string `json:"reason"`
 }
+
+// modelRef names one model of one provider.
+type modelRef struct{ Provider, Model string }
 
 // choice is a checked switch: where to and why.
 type choice struct {
@@ -105,7 +103,7 @@ func (t selfModel) check(ws string, a agent.Agent, raw json.RawMessage) (choice,
 	if n := len([]rune(c.in.Reason)); n > maxReason {
 		return c, fmt.Errorf("the reason is %d characters; keep it to %d", n, maxReason)
 	}
-	choices, err := t.choices(ws, a)
+	choices, err := t.choices(ws)
 	if err != nil {
 		return c, err
 	}
@@ -119,9 +117,9 @@ func (t selfModel) check(ws string, a agent.Agent, raw json.RawMessage) (choice,
 			to = &list[i]
 		}
 	}
-	allowed := slices.ContainsFunc(choices, func(m project.ModelRef) bool { return m.Provider == c.in.Provider && m.Model == c.in.Model })
+	allowed := slices.ContainsFunc(choices, func(m modelRef) bool { return m.Provider == c.in.Provider && m.Model == c.in.Model })
 	if !allowed {
-		return c, fmt.Errorf("%s %s is not a model you may switch to. %s", c.in.Provider, c.in.Model, offered(choices))
+		return c, fmt.Errorf("%s %s is not a configured model. %s", c.in.Provider, c.in.Model, offered(choices))
 	}
 	if c.in.Provider == a.Provider && c.in.Model == a.Model {
 		return c, fmt.Errorf("you already run on %s %s", a.Provider, a.Model)
@@ -159,41 +157,28 @@ func (t selfModel) limit(ws, providerID string) provider.Limit {
 	return l
 }
 
-// choices is every model the agent may switch to: the configured models,
-// narrowed by the project's list when the owner set one, and not the one it
-// already runs on.
-func (t selfModel) choices(ws string, a agent.Agent) ([]project.ModelRef, error) {
+// choices is every configured model the agent could switch to.
+func (t selfModel) choices(ws string) ([]modelRef, error) {
 	list, err := t.r.providers.List(ws)
 	if err != nil {
 		return nil, err
 	}
-	var allowed []project.ModelRef
-	restricted := false
-	if f := t.r.ModelSwitch.Allowed; f != nil && a.ProjectID != 0 {
-		if allowed, restricted, err = f(ws, a.ProjectID); err != nil {
-			return nil, err
-		}
-	}
-	var out []project.ModelRef
+	var out []modelRef
 	for _, p := range list {
 		for _, m := range p.Models {
-			ref := project.ModelRef{Provider: p.ID, Model: m}
-			if restricted && !slices.Contains(allowed, ref) {
-				continue
-			}
-			out = append(out, ref)
+			out = append(out, modelRef{Provider: p.ID, Model: m})
 		}
 	}
 	return out, nil
 }
 
-func without(list []project.ModelRef, providerID string) []project.ModelRef {
-	return slices.DeleteFunc(slices.Clone(list), func(m project.ModelRef) bool { return m.Provider == providerID })
+func without(list []modelRef, providerID string) []modelRef {
+	return slices.DeleteFunc(slices.Clone(list), func(m modelRef) bool { return m.Provider == providerID })
 }
 
-func offered(list []project.ModelRef) string {
+func offered(list []modelRef) string {
 	if len(list) == 0 {
-		return "The owner allows no model for this project, so you cannot switch."
+		return "No provider has any model set up, so you cannot switch."
 	}
 	var s []string
 	for _, m := range list {

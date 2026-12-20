@@ -330,14 +330,11 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		return nil, fmt.Errorf("provider %q not found", id)
 	}
 	// An agent switches its own model only with the owner's approval, among
-	// the models its project allows. Limits is the hook for provider usage
+	// the configured models. Limits is the hook for provider usage
 	// and limit events (provider.LimitSource): nothing sets it yet, so every
 	// provider's limit state reads as unknown.
 	runner.ModelSwitch = &run.ModelSwitch{
 		Apply: agents.SetModel,
-		Allowed: func(ws string, projectID int64) ([]project.ModelRef, bool, error) {
-			return project.SwitchModels(db, projectID)
-		},
 		Price: func(model string) (float64, float64, bool) {
 			if p := spend.PriceOf(model); p != nil {
 				return p.Input, p.Output, true

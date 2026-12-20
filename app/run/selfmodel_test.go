@@ -12,7 +12,6 @@ import (
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/policy"
-	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/provider"
 )
 
@@ -182,13 +181,7 @@ func TestSelfSwitchGuardrails(t *testing.T) {
 			func(h *harness, lim *limits, a agent.Agent) {
 				lim.set("g", provider.Limit{State: provider.LimitOut, Detail: "credit used up"})
 			}, []string{"Provider g is known to be out of quota (credit used up)", "Allowed (provider · model): f"}},
-		{"a model the project does not allow", switchCall("s", "g", "mystery", "x"),
-			func(h *harness, lim *limits, a agent.Agent) {
-				allow(t, h, a, project.ModelRef{Provider: "g", Model: "claude-opus-5-5"})
-			}, []string{"g mystery is not a model you may switch to", "Allowed (provider · model): g · claude-opus-5-5."}},
-		{"a project that allows none", switchCall("s", "g", "claude-opus-5-5", "x"),
-			func(h *harness, lim *limits, a agent.Agent) { allow(t, h, a) }, []string{"allows no model for this project"}},
-		{"a model that does not exist", switchCall("s", "g", "nope", "x"), nil, []string{"g nope is not a model you may switch to", "g · claude-opus-5-5"}},
+		{"a model that does not exist", switchCall("s", "g", "nope", "x"), nil, []string{"g nope is not a configured model", "g · claude-opus-5-5"}},
 		{"the model it already runs on", switchCall("s", "f", "claude-sonnet-5-5", "x"), nil, []string{"already run on f claude-sonnet-5-5"}},
 		{"no reason", tc("s", "set_model", map[string]any{"provider": "g", "model": "claude-opus-5-5"}), nil, []string{"give a reason"}},
 		{"a reason too long", switchCall("s", "g", "claude-opus-5-5", strings.Repeat("why ", 200)), nil, []string{"keep it to 400"}},
@@ -217,16 +210,6 @@ func TestSelfSwitchGuardrails(t *testing.T) {
 	}
 }
 
-func allow(t *testing.T, h *harness, a agent.Agent, models ...project.ModelRef) {
-	t.Helper()
-	if models == nil {
-		models = []project.ModelRef{}
-	}
-	if _, err := h.s.Projects.SetSwitchModels(project.SwitchModelsRequest{WorkspaceID: ws, ProjectID: a.ProjectID, Models: &models}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Unknown limits never block: only a known "out" does. And a limit hit while
 // the call waits for the owner refuses it when it would run.
 func TestSelfSwitchLimitStates(t *testing.T) {
@@ -245,41 +228,5 @@ func TestSelfSwitchLimitStates(t *testing.T) {
 	}
 	if now := h.agentNow(t, a.ID); now.Provider != "f" {
 		t.Fatalf("moved to %s", now.Provider)
-	}
-}
-
-// With no list set, every configured model is allowed; the owner's list narrows it.
-func TestSelfSwitchDefaultsToEveryConfiguredModel(t *testing.T) {
-	h, _, a := selfSetup(t, []llm.ToolCall{switchCall("s", "g", "mystery", "x")})
-	ps, _ := h.s.Projects.Projects(ws)
-	if len(ps) == 0 || ps[0].SwitchModels != nil {
-		t.Fatalf("a new project must list no limit: %+v", ps)
-	}
-	h.ask(t, a, "m1")
-	h.waitStatus(t, a.ID, agent.StatusAttention)
-	if st := h.tools(t, a.ID)["s"]; st.State != agent.ToolPending {
-		t.Fatalf("%+v", st)
-	}
-}
-
-func TestProjectSwitchModelsRoundTrip(t *testing.T) {
-	h, _, a := selfSetup(t)
-	want := []project.ModelRef{{Provider: "g", Model: "mystery"}}
-	if _, err := h.s.Projects.SetSwitchModels(project.SwitchModelsRequest{WorkspaceID: ws, ProjectID: a.ProjectID, Models: &want}); err != nil {
-		t.Fatal(err)
-	}
-	ps, _ := h.s.Projects.Projects(ws)
-	if ps[0].SwitchModels == nil || len(*ps[0].SwitchModels) != 1 || (*ps[0].SwitchModels)[0] != want[0] {
-		t.Fatalf("listed %+v", ps[0].SwitchModels)
-	}
-	bad := []project.ModelRef{{Provider: "g"}}
-	if _, err := h.s.Projects.SetSwitchModels(project.SwitchModelsRequest{WorkspaceID: ws, ProjectID: a.ProjectID, Models: &bad}); err == nil {
-		t.Fatal("accepted a model with no name")
-	}
-	if _, err := h.s.Projects.SetSwitchModels(project.SwitchModelsRequest{WorkspaceID: ws, ProjectID: a.ProjectID}); err != nil {
-		t.Fatal(err)
-	}
-	if ps, _ = h.s.Projects.Projects(ws); ps[0].SwitchModels != nil {
-		t.Fatalf("lifting the limit left %+v", ps[0].SwitchModels)
 	}
 }

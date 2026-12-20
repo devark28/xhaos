@@ -66,11 +66,9 @@ An agent calls `set_model` on **itself** with `provider`, `model` and a short `r
 
 The guardrails, checked when the agent calls and again right before an approved call runs (so a limit hit while it waited still stops it):
 
-- **Allowed models.** An agent may only choose a model the project allows. By default that is every model of every configured provider; in Files → a project → **Models agents may switch to** you can narrow it to a list, or to none. A refused call tells the agent what it may choose, and never asks you.
+- **Configured models only.** An agent may only choose a model of a provider set up in Settings → Models. A call naming anything else is refused with the list of what it may choose, and never asks you.
 - **Quota.** A provider *known* to be out of quota is refused. Unknown never blocks. Where that knowledge comes from is a hook, `provider.LimitSource` (`app/provider/limit.go`), set as `backend.Options.Limits`; nothing sets it yet, so every provider currently reads "nothing known". Whatever records provider usage and limit events implements `Limit(workspace, provider)` and the card and the refusal pick it up.
 - **Never mid-call.** The switch applies like yours: the turn in progress finishes on the model it started with, and the agent is told to end its turn with a plain reply for the new model to take over. The history says "by agent #N itself, with your approval", the reason, and when.
-
-The endpoint's `set_model` is not limited by the project's list: it is you choosing.
 
 ## What stays the owner's
 

@@ -7,8 +7,7 @@ import { colors } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { useApp } from './state/store.ts';
-import { addProject, dirKey, removeProject, setSwitchModels, toggleDir, toggleProjectAttachment } from './state/projects.ts';
-import { switchSummary } from '../self-switch.ts';
+import { addProject, dirKey, removeProject, toggleDir, toggleProjectAttachment } from './state/projects.ts';
 import { onAttachKey, onToggleClick } from './clicks.ts';
 import type { Project } from '../types.ts';
 
@@ -40,37 +39,6 @@ function Tree({ project, dir, depth }: { project: Project; dir: string; depth: n
   </>;
 }
 
-// The models an agent here may switch itself to (set_model asks you every
-// time; this list only bounds what it may ask for).
-function SwitchModels({ project }: { project: Project }) {
-  const providers = useApp(s => s.providers);
-  const all = providers.flatMap(p => p.models.map(model => ({ provider: p.id, name: p.name || p.id, model })));
-  const list = project.switchModels;
-  const allowed = (provider: string, model: string) => !list || list.some(m => m.provider === provider && m.model === model);
-  const toggle = (provider: string, model: string) => {
-    const base = list ?? all.map(({ provider, model }) => ({ provider, model }));
-    const has = base.some(m => m.provider === provider && m.model === model);
-    setSwitchModels(project.id, has ? base.filter(m => !(m.provider === provider && m.model === model)) : [...base, { provider, model }]);
-  };
-  return (
-    <details data-switch-models={project.id} {...stylex.props(styles.switchBox)}>
-      <summary {...stylex.props(styles.switchHead)}>
-        <span>Models agents may switch to</span>
-        <span data-switch-summary {...stylex.props(styles.switchSummary)}>{switchSummary(list, all.length)}</span>
-      </summary>
-      <p {...stylex.props(styles.intro, styles.switchNote)}>An agent can ask to move itself to one of these (set_model); you approve every request, and it sees the cost and the provider's limits. Unticked models are refused without asking you.</p>
-      {all.length === 0 && <div {...stylex.props(styles.note)}>No provider has models yet (Settings → Models).</div>}
-      {all.map(m => (
-        <label key={`${m.provider}/${m.model}`} {...stylex.props(styles.switchRow)}>
-          <input type="checkbox" data-switch-model={`${m.provider}/${m.model}`} checked={allowed(m.provider, m.model)} onChange={() => toggle(m.provider, m.model)} />
-          <span {...stylex.props(styles.name)}>{m.name} · {m.model}</span>
-        </label>
-      ))}
-      {list && <Button data-switch-reset={project.id} onClick={() => setSwitchModels(project.id, null)} sx={styles.action}>Allow every model</Button>}
-    </details>
-  );
-}
-
 function ProjectRow({ project }: { project: Project }) {
   const open = useApp(s => s.openDirs.has(dirKey(project.id, '')));
   const attached = useApp(s => s.attachedProject === project.id);
@@ -92,7 +60,6 @@ function ProjectRow({ project }: { project: Project }) {
         <span {...stylex.props(styles.count)}>{agents ? `${agents} agent${agents > 1 ? 's' : ''}` : ''}</span>
         {!agents && <Button data-remove-project={project.id} title="Remove from Xhaos (the folder is kept)" onClick={() => removeProject(project.id)} sx={styles.action}>Remove</Button>}
       </div>
-      <SwitchModels project={project} />
       {open && <div {...stylex.props(styles.tree)}><Tree project={project} dir="" depth={0} /></div>}
     </div>
   );
@@ -132,11 +99,6 @@ const styles = stylex.create({
   projectName: { color: colors.text, fontSize: 12, flexShrink: 0 },
   path: { color: colors.textGhost, fontSize: 10, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   count: { color: colors.textFaint, fontSize: 10, flexShrink: 0 },
-  switchBox: { borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.lineFaint, paddingBlock: 5, paddingInline: 8, fontSize: 11, color: colors.textSoft },
-  switchHead: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', color: colors.textMuted, fontSize: 11 },
-  switchSummary: { marginLeft: 'auto', color: colors.textFaint, fontSize: 10 },
-  switchNote: { marginTop: 6, marginBottom: 4 },
-  switchRow: { display: 'flex', alignItems: 'center', gap: 6, paddingBlock: 2, minWidth: 0, cursor: 'pointer' },
   tree: { borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.lineFaint, paddingBlock: 4, paddingInline: 6, maxHeight: 420, overflow: 'auto', scrollbarWidth: 'thin' },
   row: {
     display: 'flex',

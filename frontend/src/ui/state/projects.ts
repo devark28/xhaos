@@ -33,15 +33,6 @@ export async function addProject(path: string, name: string): Promise<boolean> {
   } catch (error) { toast(`Could not add project: ${errorText(error)}`); return false; }
 }
 
-// setSwitchModels limits the models agents in a project may switch themselves
-// to (null: every configured model). Each switch still asks you.
-export async function setSwitchModels(projectId: number, models: { provider: string; model: string }[] | null) {
-  try {
-    await call('project', 'SetSwitchModels', { workspaceId: get().active, projectId, models });
-    await refreshProjects();
-  } catch (error) { toast(`Could not save the allowed models: ${errorText(error)}`); }
-}
-
 export async function removeProject(id: number) {
   try {
     await call('project', 'Remove', { workspaceId: get().active, id });

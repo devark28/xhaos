@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { viewFromSnapshot, applyEvent, pendingCalls } from './backend-view.ts';
-import { switchSummary } from './self-switch.ts';
 
 const snapshot = {
   seq: 5, workspace: { id: 'default', name: 'Default' },
@@ -36,11 +35,4 @@ test('after the owner decides, the entry says which way, and a refusal shows wha
   const item = view.agents[0].activity!.at(-1)!;
   assert.equal(item.text, 'Switch own model · failed');
   assert.equal(item.output, 'b is known to be out of quota');
-});
-
-test('a project says what agents may switch to', () => {
-  assert.equal(switchSummary(null, 5), 'every configured model');
-  assert.equal(switchSummary(undefined, 5), 'every configured model');
-  assert.equal(switchSummary([], 5), 'none');
-  assert.equal(switchSummary([{ provider: 'a', model: 'm' }], 5), '1 of 5');
 });

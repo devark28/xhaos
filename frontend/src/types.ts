@@ -261,9 +261,6 @@ export interface Project {
   workspaceId: string;
   name: string;
   path: string; // a folder on the server
-  // The models an agent here may switch itself to (with your approval each
-  // time); null: every configured model.
-  switchModels?: { provider: string; model: string }[] | null;
 }
 export interface FileEntry {
   name: string;
