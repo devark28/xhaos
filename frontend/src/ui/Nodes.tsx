@@ -6,6 +6,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, StatusDot, Info } from './kit.tsx';
+import { GrantChips, MoreList } from './lists.tsx';
 import { Toggle } from './AppearanceSettings.tsx';
 import { ConfirmDialog } from './Confirm.tsx';
 import { formatTime } from './appearance.ts';
@@ -184,6 +185,8 @@ function Facts({ n }: { n: NodeView }) {
   const f = n.facts!;
   const what = [f.model || `${f.os}/${f.arch}`, f.distro, `${f.cpus} CPU${f.cpus === 1 ? '' : 's'}`, f.memoryMB ? `${(f.memoryMB / 1024).toFixed(f.memoryMB < 10240 ? 1 : 0)} GB` : '', `xhaos-node ${f.version}`].filter(Boolean);
   const sandbox = sandboxBadge(f);
+  // Every path the node's commands may open (brand colour), then those seen but not opened.
+  const paths = [...(f.devices ?? []).map(path => ({ path, open: true })), ...(f.hardware ?? []).filter(h => !f.devices?.includes(h)).map(path => ({ path, open: false }))];
   return (
     <div data-node-facts {...stylex.props(s.facts)}>
       <span>{what.join(' · ')}</span>
@@ -191,37 +194,32 @@ function Facts({ n }: { n: NodeView }) {
         <code {...stylex.props(s.code)}>{f.root}</code>
         <span data-node-sandbox={sandbox.kind} {...stylex.props(sandbox.danger && s.danger)}>{sandbox.text}</span><Info text={sandbox.tip} />
       </span>
-      {((f.devices?.length ?? 0) > 0 || (f.hardware?.length ?? 0) > 0) && (
-        <span {...stylex.props(s.factLine)}>
-          {f.devices?.map(d => <code key={d} title="Commands may open it" {...stylex.props(s.code, s.allowed)}>{d}</code>)}
-          {f.hardware?.filter(h => !f.devices?.includes(h)).map(h => <code key={h} title="Seen, not opened to commands (install-node.sh --device)" {...stylex.props(s.code)}>{h}</code>)}
-        </span>
+      {paths.length > 0 && (
+        <MoreList items={paths} keyOf={p => p.path} noun="device paths" text={p => p.path} first={8} step={16} listSx={s.factLine}
+          render={p => <code data-node-path={p.path} title={p.open ? 'Commands may open it' : 'Seen, not opened to commands (install-node.sh --device)'} {...stylex.props(s.code, p.open && s.allowed)}>{p.path}</code>} />
       )}
     </div>
   );
 }
 
-// Grants: every agent is a chip; pressed means it may use this node.
+// Grants: the agents allowed to use this node, as a count, a few chips and
+// "+N" (searchable, with Revoke for several at once). Allow agent… adds one.
 function Grants({ n }: { n: NodeView }) {
-  const agents = activeAgents(useApp(st => workspaceOf(st).agents)).filter(a => !a.sample && a.status !== 'terminated');
-  const known = new Set(agents.map(a => a.id));
-  const gone = n.grants.filter(id => !known.has(id));
+  const agents = activeAgents(useApp(st => workspaceOf(st).agents)).filter(a => !a.sample);
+  const byId = new Map(agents.map(a => [a.id, a]));
+  const entries = n.grants.map(id => { const a = byId.get(id); return { id, label: a?.title.slice(0, 24) ?? '', title: a?.title, kind: 'allowed', gone: !a || a.status === 'terminated' }; });
+  const free = agents.filter(a => a.status !== 'terminated' && !n.grants.includes(a.id));
+  const revoke = async (ids: number[]) => { for (const id of ids) await grantNode(n.id, id, false); };
   return (
-    <div data-node-grants {...stylex.props(s.chips)}>
+    <div data-node-grants {...stylex.props(s.grants)}>
       <span {...stylex.props(s.label)}>Agents<Info text="Agents allowed to use this node: run commands there and copy files to and from it. Each command is approved like the agent's other commands. None by default." /></span>
-      {agents.length === 0 && gone.length === 0 && <span {...stylex.props(s.muted)}>no agents yet</span>}
-      {agents.map(a => {
-        const on = n.grants.includes(a.id);
-        return (
-          <button key={a.id} type="button" aria-pressed={on} data-node-grant={a.id} title={on ? `Revoke from #${a.id}` : `Allow #${a.id} ${a.title}`}
-            onClick={() => void grantNode(n.id, a.id, !on)} {...stylex.props(s.chip, s.toggle, on && s.chipOn)}>
-            #{a.id} {a.title.slice(0, 24)}
-          </button>
-        );
-      })}
-      {gone.map(id => (
-        <button key={id} type="button" aria-pressed data-node-grant={id} title={`Revoke from #${id}`} onClick={() => void grantNode(n.id, id, false)} {...stylex.props(s.chip, s.toggle, s.chipOn)}>#{id} ×</button>
-      ))}
+      <GrantChips entries={entries} kinds={['allowed']} dataKey="node-grant" onRevoke={revoke} />
+      {free.length > 0 && (
+        <select value="" aria-label="Allow an agent to use this node" data-node-grant-add onChange={e => { if (e.target.value) void grantNode(n.id, Number(e.target.value), true); }} {...stylex.props(s.input, s.pick)}>
+          <option value="">{agents.length === 0 ? 'no agents yet' : 'Allow agent…'}</option>
+          {free.map(a => <option key={a.id} value={a.id}>#{a.id} {a.title.slice(0, 40)}</option>)}
+        </select>
+      )}
     </div>
   );
 }
@@ -305,6 +303,8 @@ const s = stylex.create({
   danger: { color: colors.danger, fontWeight: 500 },
   command: { display: 'block', fontFamily: fonts.mono, fontSize: 10, color: colors.textStrong, backgroundColor: colors.sunken, paddingBlock: 6, paddingInline: 7, borderRadius: 3, overflowWrap: 'anywhere', userSelect: 'all', lineHeight: 1.45 },
   chips: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' },
+  grants: { display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 4, minWidth: 0 },
+  pick: { flexGrow: 0, maxWidth: '100%', fontSize: 10 },
   chip: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, paddingInline: 6, paddingBlock: 1, borderRadius: 9, backgroundColor: colors.card, color: colors.textSoft, borderWidth: 0, fontFamily: 'inherit' },
   toggle: { cursor: 'pointer', opacity: { default: 0.75, ':hover': 1 } },
   chipOn: { backgroundColor: colors.brandSoft, color: colors.brand, opacity: 1 },
