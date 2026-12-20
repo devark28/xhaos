@@ -32,6 +32,9 @@ type Provider struct {
 	// messages are compacted; 0 means the kind's default (see Budget).
 	ContextTokens int64     `json:"contextTokens,omitempty"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+	// Images is each model's image setting (see ModelImages); a model with no
+	// entry is on auto and has learned nothing.
+	Images map[string]ModelImages `json:"images,omitempty"`
 }
 
 type SaveRequest struct {
@@ -96,6 +99,9 @@ func NewStore(db *sql.DB, keys *secretbox.Keyring, adapters []llm.Adapter, defau
 // key, so they stay readable).
 func migrate(db *sql.DB) error {
 	var cols int
+	if _, err := db.Exec(imagesSchema); err != nil {
+		return err
+	}
 	db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('providers')`).Scan(&cols)
 	if cols == 0 {
 		_, err := db.Exec(schema)
@@ -216,7 +222,15 @@ func (st *Store) List(workspaceID string) ([]Provider, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Images, err = st.imagesOf(workspaceID, out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // Save creates or updates a provider. Saving is naturally idempotent (keyed
@@ -267,6 +281,12 @@ func (s *Service) Save(req SaveRequest) (Provider, error) {
 	if req.WorkspaceID == "" {
 		return Provider{}, fmt.Errorf("%w: a provider belongs to a workspace", apperr.Invalid)
 	}
+	if old, _, err := scan(s.st.db.QueryRow(selectProvider+` WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.ID)); err == nil &&
+		(old.Kind != req.Kind || old.BaseURL != strings.TrimSpace(req.BaseURL)) {
+		// Another endpoint may serve other models under the same names.
+		s.st.db.Exec(`UPDATE model_images SET learned = '', learned_at = '' WHERE workspace_id = ? AND provider_id = ?`, req.WorkspaceID, req.ID)
+		s.st.db.Exec(`DELETE FROM model_images WHERE workspace_id = ? AND provider_id = ? AND setting = 'auto' AND learned = ''`, req.WorkspaceID, req.ID)
+	}
 	_, err := s.st.db.Exec(`INSERT INTO providers (workspace_id, id, kind, name, base_url, models, key_sealed, key_hint, updated_at, context_tokens)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(workspace_id, id) DO UPDATE SET kind = excluded.kind, name = excluded.name, base_url = excluded.base_url,
@@ -277,12 +297,15 @@ func (s *Service) Save(req SaveRequest) (Provider, error) {
 	if err != nil {
 		return Provider{}, err
 	}
-	p, _, err := scan(s.st.db.QueryRow(selectProvider+` WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.ID))
-	return p, err
+	return s.one(req.WorkspaceID, req.ID)
 }
 
-// Delete removes a provider and its key. Deleting a missing one is not an error.
+// Delete removes a provider, its key and what it learned about its models.
+// Deleting a missing one is not an error.
 func (s *Service) Delete(workspaceID, id string) error {
+	if _, err := s.st.db.Exec(`DELETE FROM model_images WHERE workspace_id = ? AND provider_id = ?`, workspaceID, id); err != nil {
+		return err
+	}
 	_, err := s.st.db.Exec(`DELETE FROM providers WHERE workspace_id = ? AND id = ?`, workspaceID, id)
 	return err
 }

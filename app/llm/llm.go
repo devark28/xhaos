@@ -6,8 +6,6 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 )
 
 // Credentials for one provider config, resolved on the server.
@@ -120,32 +118,4 @@ type Adapter interface {
 	Stream(ctx context.Context, creds Credentials, turn Turn, onDelta func(string)) (Result, error)
 	// Models lists model IDs the credentials can use; it doubles as a key check.
 	Models(ctx context.Context, creds Credentials) ([]string, error)
-}
-
-// textOnly are model names (or the start of one) of OpenAI-compatible
-// endpoints that are known not to take images.
-var textOnly = []string{"deepseek-", "gpt-3.5", "gpt-oss", "o1-mini", "o3-mini", "text-", "codellama", "starcoder"}
-
-// ImageSupport says whether a model takes images, and when it does not, why.
-// Claude (API and Claude Code) and Codex models take them. An OpenAI-compatible
-// endpoint hosts any model and reports nothing about it, so a model is judged
-// by its name: only those known to be text-only (the textOnly list, and any
-// "-coder" model) are refused, and every other name is assumed to take images.
-func ImageSupport(kind, model string) (bool, string) {
-	if kind != "openai" {
-		return true, ""
-	}
-	name := strings.ToLower(model)
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		name = name[i+1:] // "deepseek/deepseek-chat"
-	}
-	for _, p := range textOnly {
-		if strings.HasPrefix(name, p) {
-			return false, fmt.Sprintf("%s is a text-only model", model)
-		}
-	}
-	if strings.Contains(name, "-coder") {
-		return false, fmt.Sprintf("%s is a text-only model", model)
-	}
-	return true, ""
 }
