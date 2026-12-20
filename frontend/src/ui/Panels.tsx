@@ -15,7 +15,7 @@ import { AttachedFiles } from './Transcript.tsx';
 import { QuestionInbox } from './QuestionInbox.tsx';
 import { SupervisorChat } from './SupervisorChat.tsx';
 import { authPost } from './SignIn.tsx';
-import { UsagePanel, usageLine } from './Usage.tsx';
+import { ProviderLimits, UsagePanel, usageLine } from './Usage.tsx';
 import { AppearanceSettings, DeveloperSettings } from './AppearanceSettings.tsx';
 import { DictationSettings } from './DictationSettings.tsx';
 import { Secrets } from './Secrets.tsx';
@@ -282,6 +282,7 @@ const blank = (preset: PresetName): ProviderForm => ({ id: presets[preset].id, k
 function Providers({ message, testing }: { message?: string; testing?: string }) {
   const backend = useApp(s => s.backendVersion !== null);
   const providers = useApp(s => s.providers);
+  const limits = useApp(s => s.limits);
   // The form starts empty: a preset fills only its own defaults, and Edit
   // is the one way to load a saved provider into it.
   const [preset, setPreset] = useState<PresetName | ''>('');
@@ -311,6 +312,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
             <div>
               <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
               <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+              <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
               <Button data-edit-provider={p.id} onClick={() => edit(p.id)}>Edit</Button>

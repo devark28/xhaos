@@ -12,7 +12,7 @@ import { installHashNavigation } from './location.ts';
 import { restoreDraft } from './composer.ts';
 import { restoreChat } from './supervisor.ts';
 import { applyAppearance, defaults as appearanceDefaults, loadAppearance, saveAppearance, type Appearance } from '../appearance.ts';
-import type { Agent, BackendChannel, BackendEvent, Memory, Snapshot, TranscriptPage, Workspace, UsageReport } from '../../types.ts';
+import type { Agent, BackendChannel, BackendEvent, Memory, Snapshot, TranscriptPage, Workspace, UsageReport, ProviderLimit } from '../../types.ts';
 
 let backend: Backend | null = null;
 let syncing: { catchUp(): Promise<void> } | null = null;
@@ -109,6 +109,7 @@ async function pullAppearance() {
 // refreshUsage loads token use and cost; replies refresh it (at most every 2s).
 export async function refreshUsage() {
   try { const report = await call<UsageReport>('usage', 'Usage', get().active); update(s => { s.usage = report; }); } catch { /* keep the last one */ }
+  try { const limits = await call<ProviderLimit[]>('limit', 'States', get().active); update(s => { s.limits = limits ?? []; }); } catch { /* keep the last ones */ }
 }
 let usageTimer: ReturnType<typeof setTimeout> | null = null;
 function usageSoon() {

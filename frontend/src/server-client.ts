@@ -20,6 +20,7 @@ const services = {
   attachment: 'github.com/devark28/xhaos/app/attachment.Service',
   memory: 'github.com/devark28/xhaos/app/memory.Service',
   usage: 'github.com/devark28/xhaos/app/usage.Service',
+  limit: 'github.com/devark28/xhaos/app/limit.Owner',
   prefs: 'github.com/devark28/xhaos/app/prefs.Service',
   secret: 'github.com/devark28/xhaos/app/secret.Service',
   danger: 'github.com/devark28/xhaos/app/danger.Service',

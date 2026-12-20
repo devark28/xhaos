@@ -9,7 +9,7 @@ import { flatten } from '../model.ts';
 import { useApp, workspaceOf, toast, errorText } from './state/store.ts';
 import { call, refreshUsage } from './state/backend.ts';
 import { openPanel } from './state/panels.ts';
-import type { UsagePrice, UsageReport, UsageTokens } from '../types.ts';
+import type { LimitWindow, ProviderLimit, UsagePrice, UsageReport, UsageTokens } from '../types.ts';
 
 export const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n));
 export const dollars = (c?: number) => (c === undefined ? '—' : c < 0.01 && c > 0 ? '<$0.01' : `$${c.toFixed(2)}`);
@@ -30,6 +30,76 @@ export function UsageTotal() {
   const label = usageLine(usage);
   const title = `${tokens(t.input)} in (${tokens(t.cacheRead)} from cache) · ${tokens(t.output)} out · ${t.calls} calls${usage.unpriced ? ` · ${tokens(usage.unpriced)} tokens without a price` : ''}`;
   return <Button id="usage-total" aria-label={`Usage: ${label}`} title={title} chosen={chosen} aria-pressed={chosen} onClick={() => openPanel('settings', { section: 'usage' })} sx={s.total}>{label}</Button>;
+}
+
+const windowLabel = (name: string) => ({ five_hour: '5-hour', seven_day: 'Weekly', requests: 'Requests per minute', tokens: 'Tokens per minute', credits: 'Credit' } as Record<string, string>)[name]
+  ?? (name.startsWith('seven_day_') ? `Weekly ${name.slice(10).replace(/_/g, ' ')}` : name.replace(/_/g, ' '));
+
+// resetText: "resets Tue 05:00" (with the date when a week or more away).
+export function resetText(at?: string, now = new Date()): string {
+  if (!at) return '';
+  const t = new Date(at);
+  if (Number.isNaN(t.getTime())) return '';
+  const far = t.getTime() - now.getTime() > 6 * 864e5;
+  const day = t.toLocaleDateString(undefined, far ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'short' });
+  return `resets ${day} ${t.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+}
+
+function Bar({ w }: { w: LimitWindow }) {
+  const used = w.utilization === undefined ? undefined : Math.min(1, Math.max(0, w.utilization));
+  const hot = w.status === 'rejected' || (used ?? 0) >= 1 ? 'full' : w.status === 'allowed_warning' || (used ?? 0) >= 0.8 ? 'warn' : 'ok';
+  return (
+    <div data-limit-window={w.name} data-state={hot} {...stylex.props(s.window)}>
+      <span {...stylex.props(s.windowName)}>{windowLabel(w.name)}</span>
+      <span {...stylex.props(s.track)} role="meter" aria-label={`${windowLabel(w.name)} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used === undefined ? undefined : Math.round(used * 100)}>
+        {used !== undefined && <span {...stylex.props(s.fill, hot === 'full' ? s.fillFull : hot === 'warn' ? s.fillWarn : null)} style={{ width: `${Math.max(2, used * 100)}%` }} />}
+      </span>
+      <span {...stylex.props(s.windowText)}>{used === undefined ? (w.status === 'rejected' ? 'limit reached' : 'in use') : `${Math.round(used * 100)}%`}{w.resetsAt ? ` · ${resetText(w.resetsAt)}` : ''}</span>
+    </div>
+  );
+}
+
+// ProviderLimits shows what a provider last said about its limits: the windows
+// with how full each is and when it resets, the credit, and a stop notice.
+export function ProviderLimits({ limit, compact }: { limit?: ProviderLimit; compact?: boolean }) {
+  if (!limit || (!limit.windows.length && !limit.block && !limit.credits)) return compact ? null : <div {...stylex.props(s.sub)}>No limit reported yet. It appears after the provider's next answer.</div>;
+  return (
+    <div data-limit-provider={limit.provider} {...stylex.props(s.limits)}>
+      {limit.block && <div data-limit-block {...stylex.props(s.block)}>{limit.block.message}</div>}
+      {limit.windows.map(w => <Bar key={w.name} w={w} />)}
+      {limit.credits && !limit.credits.unlimited && <div {...stylex.props(s.sub)}>Credit: {limit.credits.balance ?? (limit.credits.hasCredits ? 'available' : 'none left')}</div>}
+      {limit.plan && !compact && <div {...stylex.props(s.sub)}>Plan: {limit.plan}</div>}
+    </div>
+  );
+}
+
+// ProviderTotals: per-provider running totals and limit state.
+function ByProvider({ usage }: { usage: UsageReport }) {
+  const limits = useApp(st => st.limits);
+  const names = useApp(st => st.providers);
+  const rows = new Map<string, UsageTokens>();
+  for (const m of usage.models) {
+    const t = rows.get(m.provider) ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    t.calls += m.tokens.calls; t.input += m.tokens.input; t.cacheRead += m.tokens.cacheRead; t.cacheWrite += m.tokens.cacheWrite; t.output += m.tokens.output;
+    if (m.tokens.cost !== undefined) t.cost = (t.cost ?? 0) + m.tokens.cost;
+    rows.set(m.provider, t);
+  }
+  const ids = [...new Set([...rows.keys(), ...limits.map(l => l.provider)])];
+  if (!ids.length) return null;
+  return <>
+    <h3 {...stylex.props(s.h)}>By provider</h3>
+    <p {...stylex.props(s.note)}>Limits are what each provider said with its answers to your agents' calls. Xhaos never asks a provider for them on its own, so a provider that has not answered recently shows nothing here.</p>
+    <table data-usage-providers {...stylex.props(s.table)}><thead><tr><th>Provider</th><th>Calls</th><th>Input</th><th>Cached</th><th>Output</th><th>Cost</th></tr></thead><tbody>
+      {ids.map(id => {
+        const lim = limits.find(l => l.provider === id);
+        const name = names.find(p => p.id === id)?.name || lim?.name || id;
+        return [
+          <Row key={id} name={name} t={rows.get(id) ?? { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }} />,
+          <tr key={id + '-limits'}><td colSpan={6}><ProviderLimits limit={lim} /></td></tr>,
+        ];
+      })}
+    </tbody></table>
+  </>;
 }
 
 function Row({ name, t, sub }: { name: string; t: UsageTokens; sub?: string }) {
@@ -80,6 +150,7 @@ export function UsagePanel() {
     <table {...stylex.props(s.table)}>{head}<tbody>
       <Row name="Total" t={usage.total} sub={usage.unpriced ? `${tokens(usage.unpriced)} tokens have no price yet` : undefined} />
     </tbody></table>
+    <ByProvider usage={usage} />
     <h3 {...stylex.props(s.h)}>By model</h3>
     <table data-usage-models {...stylex.props(s.table)}>{head}<tbody>
       {usage.models.map(m => {
@@ -116,5 +187,14 @@ const s = stylex.create({
   fields: { display: 'flex', gap: 8, flexWrap: 'wrap' },
   field: { display: 'grid', gap: 2, fontSize: 10, color: colors.textFaint },
   input: { width: 80, backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 11, fontFamily: 'inherit' },
+  limits: { display: 'grid', gap: 4, paddingBlock: 4 },
+  block: { fontSize: 11, color: colors.danger, lineHeight: 1.5 },
+  window: { display: 'grid', gridTemplateColumns: '110px 1fr auto', alignItems: 'center', gap: 8, fontSize: 10, color: colors.textMuted },
+  windowName: { whiteSpace: 'nowrap' },
+  windowText: { color: colors.textFaint, textAlign: 'right', whiteSpace: 'nowrap' },
+  track: { display: 'block', height: 6, borderRadius: 3, backgroundColor: colors.sunken, overflow: 'hidden', minWidth: 60 },
+  fill: { display: 'block', height: '100%', backgroundColor: colors.brand },
+  fillWarn: { backgroundColor: colors.waiting },
+  fillFull: { backgroundColor: colors.danger },
   actions: { display: 'flex', gap: 8, justifyContent: 'flex-end' },
 });
