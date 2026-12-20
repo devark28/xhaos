@@ -62,11 +62,11 @@ export function RunLog({ kinds }: { kinds: HookKind[] }) {
       </div>
       {(meta.total > RUN_FILTER_FROM || filtering) && (
         <div data-run-filter {...stylex.props(s.filters)}>
-          <select aria-label="Filter by status" data-run-status value={status} onChange={e => setStatus(e.target.value)} {...stylex.props(s.select)}>
+          <select aria-label="Filter by status" data-run-status value={status} onChange={e => setStatus(e.target.value)} {...stylex.props(s.select, s.selectStatus)}>
             <option value="">Every status</option>
             {meta.statuses.map(v => <option key={v} value={v}>{v}</option>)}
           </select>
-          <select aria-label="Filter by hook" data-run-hook value={hookId} onChange={e => setHookId(Number(e.target.value))} {...stylex.props(s.select)}>
+          <select aria-label="Filter by hook" data-run-hook value={hookId} onChange={e => setHookId(Number(e.target.value))} {...stylex.props(s.select, s.selectHook)}>
             <option value={0}>Every hook</option>
             {meta.hooks.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
           </select>
@@ -77,9 +77,10 @@ export function RunLog({ kinds }: { kinds: HookKind[] }) {
       {rows.length > 0 && (
         <div data-run-list tabIndex={0} aria-label="Hook runs" {...stylex.props(s.list)}>
           {rows.map(r => <RunLine key={r.id} run={r} kinds={kinds} open={open.has(r.id)} onToggle={() => toggleRow(r.id)} />)}
-          {more && <div {...stylex.props(s.moreRow)}><Button data-run-more disabled={busy} onClick={() => void older()}>{busy ? 'Loading…' : showMore(meta.matching - rows.length, RUN_PAGE)}</Button></div>}
         </div>
       )}
+      {/* Below the box, not inside it: nothing scrolls behind the button. */}
+      {rows.length > 0 && more && <div {...stylex.props(s.moreRow)}><Button data-run-more disabled={busy} onClick={() => void older()}>{busy ? 'Loading…' : showMore(meta.matching - rows.length, RUN_PAGE)}</Button></div>}
     </div>
   );
 }
@@ -108,8 +109,12 @@ const s = stylex.create({
   spacer: { flexGrow: 1 },
   note: { color: colors.textMuted, fontSize: 10 },
   freed: { marginLeft: 'auto', color: colors.effectRead, fontSize: 10 },
-  filters: { display: 'flex', alignItems: 'center', gap: 6 },
-  select: { minWidth: 0, flexShrink: 1, backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 10.5, fontFamily: 'inherit' },
+  filters: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  // The status select keeps the width of its longest option; the hook select
+  // takes what is left (at least 9rem) and wraps below on a narrow screen.
+  selectStatus: { flexShrink: 0 },
+  selectHook: { flexGrow: 1, flexShrink: 1, flexBasis: '9rem', minWidth: 0, maxWidth: '100%' },
+  select: { backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 10.5, fontFamily: 'inherit' },
   muted: { margin: 0, color: colors.textFaint, fontSize: 10.5, lineHeight: 1.5 },
   list: { maxHeight: 260, overflowY: 'auto', overscrollBehavior: 'contain', borderRadius: 4, backgroundColor: colors.sunken, paddingInline: 8, outlineOffset: 2 },
   run: { display: 'flex', flexDirection: 'column', gap: 2, paddingBlock: 5, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.lineFaint, ':first-child': { borderTopWidth: 0 } },
@@ -124,5 +129,5 @@ const s = stylex.create({
   message: { display: 'block', width: '100%', minWidth: 0, margin: 0, padding: 0, borderWidth: 0, backgroundColor: 'transparent', textAlign: 'left', cursor: 'pointer', color: colors.textMuted, fontFamily: 'inherit', fontSize: 10.5 },
   clamp: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   full: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 140, overflowY: 'auto' },
-  moreRow: { display: 'flex', justifyContent: 'center', paddingBlock: 6, position: 'sticky', bottom: 0, backgroundColor: colors.sunken },
+  moreRow: { display: 'flex', justifyContent: 'center' },
 });
