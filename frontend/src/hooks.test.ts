@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { afterText, bytesText, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
+
+test('cache lists round-trip through their text', () => {
+  const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
+  assert.equal(cachesText(list), 'target | Cargo.toml\n.turbo');
+  assert.deepEqual(parseCaches('target | Cargo.toml\n\n  .turbo  \n |x'), list);
+  assert.deepEqual(parseCaches(''), []);
+});
+
+test('idle delays parse and print', () => {
+  assert.deepEqual(parseAfter('24h'), { seconds: 86400 });
+  assert.ok('error' in parseAfter('10s'));
+  assert.ok('error' in parseAfter('400d'));
+  assert.equal(afterText(86400), '1 day');
+  assert.equal(afterText(2 * 3600), '2 hours');
+  assert.equal(afterText(90 * 60), '90 minutes');
+});
+
+test('byte counts print short', () => {
+  assert.equal(bytesText(0), '0 B');
+  assert.equal(bytesText(1536), '1.5 KB');
+  assert.equal(bytesText(56 * 1024 ** 3), '56.0 GB');
+  assert.equal(bytesText(300 * 1024 ** 2), '300 MB');
+});
+
+test('a hook says when it runs', () => {
+  const kinds = [{ kind: 'agent.idle', label: 'An agent has been idle for a while', delay: true }, { kind: 'agent.terminated', label: 'An agent is terminated' }];
+  assert.equal(when({ event: 'agent.terminated' }, kinds), 'An agent is terminated');
+  assert.equal(when({ event: 'agent.idle', afterSecs: 86400 }, kinds), 'An agent has been idle for a while (1 day)');
+  assert.equal(when({ event: 'x.unknown' }, kinds), 'x.unknown');
+});

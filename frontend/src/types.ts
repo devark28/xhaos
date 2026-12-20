@@ -259,6 +259,7 @@ export interface Project {
   workspaceId: string;
   name: string;
   path: string; // a folder on the server
+  sharedCargoTarget?: boolean; // commands build Rust into one shared CARGO_TARGET_DIR (Settings → Hooks)
 }
 export interface FileEntry {
   name: string;
