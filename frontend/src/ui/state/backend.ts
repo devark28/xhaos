@@ -123,12 +123,20 @@ const toMemory = (m: BackendMemory): Memory => ({ id: String(m.id), workspaceId:
 // refreshMemories loads the workspace's memories from the server. Notes an
 // older version kept in this browser are imported once, then dropped here,
 // so the server is their only copy.
+let memoriesLoaded = false;
+export const memoriesAreLoaded = () => memoriesLoaded;
+// loadMemories is what the Memories panel asks for as it opens: the list is
+// read once, then kept current by the live events (and by a resync).
+export async function loadMemories() {
+  if (!memoriesLoaded) await refreshMemories();
+}
 export async function refreshMemories() {
   const ws = get().active;
   try {
     const local = get().memories.filter(m => m.workspaceId === ws && !/^agent /.test(m.source || '')).map(m => m.content);
     const list = await call<BackendMemory[]>('memory', local.length ? 'Import' : 'Memories', ...(local.length ? [ws, local] : [ws]));
     update(s => { s.memories = list.map(toMemory); });
+    memoriesLoaded = true;
     if (local.length) { try { localStorage.removeItem('xhaos-memory-v1'); } catch { /* nothing to drop */ } toast(`Moved ${local.length} memor${local.length === 1 ? 'y' : 'ies'} from this browser to the server.`); }
   } catch (error) { toast(`Could not load memories: ${errorText(error)}`); }
 }
@@ -195,7 +203,7 @@ async function startBackend(connection: Backend, workspaceId: string) {
     for (const id of [...s.selected]) if (!flatten(view.agents).some(agent => agent.id === id)) s.selected.delete(id);
     s.backendVersion = connection.status.version;
     s.ready = true;
-  }); void refreshChannels(); if (synced) void refreshMemories(); if (get().nodes) void refreshNodes(); synced = true; };
+  }); void refreshChannels(); if (synced && memoriesLoaded) void refreshMemories(); if (get().nodes) void refreshNodes(); synced = true; };
   const onEvent = (event: BackendEvent) => {
     if (onBoardEvent(event)) return; // boards keep their own state (state/boards.ts)
     if (event.kind === 'node.changed') { if (get().nodes) void refreshNodes(); return; } // a loaded Nodes list reloads
@@ -211,7 +219,9 @@ async function startBackend(connection: Backend, workspaceId: string) {
   const sync = createSync({ call: connection.call, events: connection.events, workspaceId, onSnapshot, onEvent, onError: () => toast('Lost sync with the backend; will retry.') });
   (globalThis as any).xhaos = { ...connection, sync }; // for console use
   syncing = sync;
-  try { update(s => { s.backendVersion = connection.status.version; }); await refreshProviders(); } catch { /* providers stay empty */ }
+  update(s => { s.backendVersion = connection.status.version; });
+  // The provider list does not wait for the snapshot, nor the snapshot for it.
+  const providers = refreshProviders().catch(() => { /* providers stay empty */ });
   // Live board saves from other pages (not stored; see board.Notice).
   connection.events?.On?.(BOARD_EVENT_NAME, event => onBoardNotice(event?.data ?? event));
   // Nodes going online and offline, and their jobs (not stored; see node.Notice).
@@ -230,11 +240,17 @@ async function startBackend(connection: Backend, workspaceId: string) {
     pending.push({ delta, reply: saved.get(delta.agentId) || 0 });
   });
   await sync.start();
+  // What the snapshot does not carry loads side by side, not one after the other.
+  // The memories list loads when its panel opens (loadMemories), unless this
+  // browser holds notes an older version kept, which move to the server now.
+  if (get().memories.some(m => !/^agent /.test(m.source || ''))) void refreshMemories();
+  void refreshUsage();
+  // After the snapshot: until then the active workspace is the prototype's.
+  const projects = refreshProjects().catch(() => { /* projects stay empty */ });
+  const boards = refreshBoards(); // the Boards panel lists them whether or not Draw was opened
   await pullAppearance();
   installHashNavigation(); // the agents are loaded: #agents= links find their cards
-  // After the snapshot: until then the active workspace is the prototype's.
-  try { await refreshProjects(); } catch { /* projects stay empty */ }
-  await refreshBoards(); // the Boards panel lists them whether or not Draw was opened
+  await Promise.all([providers, projects, boards]);
   // Ask once whether dictation can run here, so the mic shows its state at once.
   void connection.call('dictation', 'Enabled').then(on => update(s => { s.dictationEnabled = on === true; }), () => update(s => { s.dictationEnabled = false; }));
   restoreDraft(); // after agents and projects, so its attachments find them
@@ -243,9 +259,6 @@ async function startBackend(connection: Backend, workspaceId: string) {
   // and if it dropped because the session ended, show the sign-in screen.
   connection.events?.onOpen?.(() => { void sync.catchUp(); resyncOpenBoard(); });
   connection.events?.onLost?.(() => { void fetch('/xhaos/auth').then(r => r.json()).then(a => { if (!a.signedIn) location.reload(); }).catch(() => {}); });
-  await refreshChannels();
-  await refreshMemories();
-  void refreshUsage();
   const resync = () => { if (document.visibilityState === 'visible') { sync.catchUp(); resyncOpenBoard(); } };
   document.addEventListener('visibilitychange', resync);
   addEventListener('online', resync);

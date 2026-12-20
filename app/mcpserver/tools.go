@@ -170,7 +170,7 @@ type listAgentsIn struct {
 }
 
 func (s *Server) listAgents(_ context.Context, id identity, in listAgentsIn) (any, error) {
-	snap, err := s.d.Agents.Snapshot(id.Workspace)
+	snap, err := s.d.Agents.Roster(id.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (s *Server) getAgent(_ context.Context, id identity, in agentIn) (any, erro
 	n = min(n, 100)
 	// Tool calls take several events each (their states): read more and
 	// keep each call's latest.
-	page, err := s.d.Agents.TranscriptBefore(id.Workspace, a.ID, 1<<62, min(n*3, 500))
+	page, err := s.d.Agents.TranscriptBeforeFull(id.Workspace, a.ID, 1<<62, min(n*3, 500))
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +423,7 @@ func (s *Server) featureBranches(a agent.Agent, d agent.ToolData) (intent, error
 }
 
 func (s *Server) listQuestions(_ context.Context, id identity, _ struct{}) (any, error) {
-	snap, err := s.d.Agents.Snapshot(id.Workspace)
+	snap, err := s.d.Agents.Roster(id.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,7 +1067,7 @@ type eventView struct {
 
 func (s *Server) waitForEvents(ctx context.Context, id identity, in waitIn) (any, error) {
 	if in.Since == nil {
-		snap, err := s.d.Agents.Snapshot(id.Workspace)
+		snap, err := s.d.Agents.Roster(id.Workspace)
 		if err != nil {
 			return nil, err
 		}
