@@ -50,7 +50,7 @@ function Bar({ w }: { w: LimitWindow }) {
   const hot = w.status === 'rejected' || (used ?? 0) >= 1 ? 'full' : w.status === 'allowed_warning' || (used ?? 0) >= 0.8 ? 'warn' : 'ok';
   return (
     <div data-limit-window={w.name} data-state={hot} {...stylex.props(s.window)}>
-      <span {...stylex.props(s.windowName)}>{windowLabel(w.name)}</span>
+      <span title={windowLabel(w.name)} {...stylex.props(s.windowName)}>{windowLabel(w.name)}</span>
       <span {...stylex.props(s.track)} role="meter" aria-label={`${windowLabel(w.name)} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used === undefined ? undefined : Math.round(used * 100)}>
         {used !== undefined && <span {...stylex.props(s.fill, hot === 'full' ? s.fillFull : hot === 'warn' ? s.fillWarn : null)} style={{ width: `${Math.max(2, used * 100)}%` }} />}
       </span>
@@ -189,9 +189,9 @@ const s = stylex.create({
   input: { width: 80, backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 11, fontFamily: 'inherit' },
   limits: { display: 'grid', gap: 4, paddingBlock: 4 },
   block: { fontSize: 11, color: colors.danger, lineHeight: 1.5 },
-  window: { display: 'grid', gridTemplateColumns: 'minmax(0, 110px) minmax(24px, 1fr) auto', alignItems: 'center', gap: 8, fontSize: 10, color: colors.textMuted },
+  window: { display: 'grid', gridTemplateColumns: 'minmax(0, 110px) minmax(24px, 1fr) minmax(0, auto)', alignItems: 'center', gap: 8, fontSize: 10, color: colors.textMuted },
   windowName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  windowText: { color: colors.textFaint, textAlign: 'right', whiteSpace: 'nowrap' },
+  windowText: { color: colors.textFaint, textAlign: 'right', overflowWrap: 'anywhere' },
   track: { display: 'block', height: 6, borderRadius: 3, backgroundColor: colors.sunken, overflow: 'hidden', minWidth: 60 },
   fill: { display: 'block', height: '100%', backgroundColor: colors.brand },
   fillWarn: { backgroundColor: colors.waiting },

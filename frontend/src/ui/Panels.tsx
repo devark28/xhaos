@@ -28,7 +28,7 @@ import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
-import type { Channel as ChannelView } from '../types.ts';
+import type { Channel as ChannelView, Provider } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
 import { McpAccess } from './McpAccess.tsx';
 import { useApp, workspaceOf, update, toast } from './state/store.ts';
@@ -279,6 +279,9 @@ const presets = {
 type PresetName = keyof typeof presets;
 const blank = (preset: PresetName): ProviderForm => ({ id: presets[preset].id, kind: presets[preset].kind, name: presets[preset].name, baseUrl: presets[preset].baseUrl, apiKey: '', models: '', context: '' });
 
+// What a provider is, its address and key: one line of text, also its tooltip.
+const providerMeta = (p: Provider) => `${p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}${p.baseUrl ? ` · ${p.baseUrl}` : ''}${p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}${p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}`;
+
 function Providers({ message, testing }: { message?: string; testing?: string }) {
   const backend = useApp(s => s.backendVersion !== null);
   const providers = useApp(s => s.providers);
@@ -310,8 +313,8 @@ function Providers({ message, testing }: { message?: string; testing?: string })
         {providers.length ? providers.map(p => (
           <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
             <div {...stylex.props(provider.info)}>
-              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
-              <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+              <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
+              <div title={p.models.join(', ')} {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
               <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
