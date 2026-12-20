@@ -9,6 +9,7 @@ import (
 	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/imagefile"
 	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/provider"
 	"github.com/devark28/xhaos/app/tool"
 )
 
@@ -19,8 +20,9 @@ import (
 // userMessage). The tool result itself is a line of text about the image.
 
 // readImage handles a read_file call that names an image. handled is false
-// when the file is not an image: the call is an ordinary text read. A model
-// that cannot take images is told so in the result, and gets no image.
+// when the file is not an image: the call is an ordinary text read. When the
+// model does not take images (see imagesOf), the image is still kept as an
+// attachment, and the result says so and names it; no image is sent.
 func (r *Runner) readImage(ws string, a agent.Agent, root string, call tool.Call) (out string, ref *attachment.Ref, handled bool, err error) {
 	if r.Files == nil {
 		return "", nil, false, nil // the text read refuses an image by name
@@ -29,19 +31,58 @@ func (r *Runner) readImage(ws string, a agent.Agent, root string, call tool.Call
 	if err != nil || !ok {
 		return "", nil, ok, err
 	}
-	p, _, err := r.providers.Credentials(ws, a.Provider)
-	if err != nil {
-		return "", nil, true, fmt.Errorf("cannot tell whether %s takes images: %v", a.Model, err)
-	}
-	if ok, why := llm.ImageSupport(p.Kind, a.Model); !ok {
-		return fmt.Sprintf("%s is an image (%s, %d×%d px), but %s, so it cannot be shown to you. Do not guess what it shows: use another way to check it (for example read the text it came from), or ask the owner to look.",
-			call.Summary, img.Type, img.FromWidth, img.FromHeight, why), nil, true, nil
-	}
 	saved, err := r.Files.Save(ws, img.Name, img.Type, img.Data)
 	if err != nil {
 		return "", nil, true, fmt.Errorf("cannot keep %s for the model: %v", img.Name, err)
 	}
+	if why := r.imagesOf(ws, a).Why(); why != "" {
+		return fmt.Sprintf("%s is an image (%s, %d×%d px), but this model can't see images (%s); the image is attachment %s. Do not guess what it shows: use another way to check it (for example read the text it came from), or ask the owner to look.",
+			call.Summary, img.Type, img.FromWidth, img.FromHeight, why, saved.ID), nil, true, nil
+	}
 	return describe(img), &saved, true, nil
+}
+
+// imagesOf is the image setting of an agent's model; a model that has none
+// (or a store that cannot be read) is on auto, which sends images.
+func (r *Runner) imagesOf(ws string, a agent.Agent) provider.ModelImages {
+	if r.providers == nil {
+		return provider.ModelImages{Setting: provider.ImagesAuto}
+	}
+	m, err := r.providers.Images(ws, a.Provider, a.Model)
+	if err != nil {
+		slog.Warn("run: image setting unreadable", "agent", a.ID, "err", err)
+	}
+	return m
+}
+
+// learnNoImages records that the provider refused an image for the agent's
+// model, and returns the reason the retry's notes give. On auto the refusal is
+// remembered, so later images are not sent. An owner who set the model to yes
+// is believed: nothing is recorded, and the images are left out of this turn
+// only.
+func (r *Runner) learnNoImages(ws string, a agent.Agent, m provider.ModelImages, refusal error) string {
+	why := "this model does not take images (the provider refused one)"
+	if m.Setting == provider.ImagesYes {
+		slog.Warn("run: provider refused an image for a model set to accept them", "agent", a.ID, "provider", a.Provider, "model", a.Model, "err", refusal)
+		return "the provider refused the image even though the model is set to accept images"
+	}
+	if err := r.providers.LearnNoImages(ws, a.Provider, a.Model); err != nil {
+		slog.Error("run: cannot record that a model takes no images", "agent", a.ID, "err", err)
+	}
+	slog.Info("run: model takes no images", "agent", a.ID, "provider", a.Provider, "model", a.Model, "err", refusal)
+	return why
+}
+
+// hasImages reports whether any message carries an image.
+func hasImages(msgs []llm.Message) bool {
+	for _, m := range msgs {
+		for _, f := range m.Files {
+			if strings.HasPrefix(f.Type, "image/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // describe is the result text of an image that was sent: what it is, and
@@ -63,18 +104,18 @@ func kb(n int) string {
 }
 
 // toolMessage is the user message that carries a round's tool results: the
-// results, then the images the round's calls read. kind and model say what
-// the next model takes; if it takes no images (the owner switched models), the
-// images are left out and a note says so.
-func (r *Runner) toolMessage(ws, kind, model string, m agent.MessageData) llm.Message {
+// results, then the images the round's calls read. why is empty when images
+// may be sent; otherwise (the model takes none) the images are left out and a
+// note names each one's attachment.
+func (r *Runner) toolMessage(ws, why string, m agent.MessageData) llm.Message {
 	msg := llm.Message{Role: "user", Results: m.Results}
 	if len(m.Attachments) == 0 {
 		return msg
 	}
 	var notes []string
 	for _, ref := range m.Attachments {
-		if ok, why := llm.ImageSupport(kind, model); !ok {
-			notes = append(notes, fmt.Sprintf("(Image %s from read_file is not shown: %s.)", ref.Name, why))
+		if why != "" {
+			notes = append(notes, skipped(ref.Name, ref.ID, why))
 			continue
 		}
 		var f attachment.File
@@ -91,4 +132,9 @@ func (r *Runner) toolMessage(ws, kind, model string, m agent.MessageData) llm.Me
 	}
 	msg.Text = strings.Join(notes, "\n")
 	return msg
+}
+
+// skipped is the note that stands where an image is left out.
+func skipped(name, id, why string) string {
+	return fmt.Sprintf("(Image %s is not shown: this model can't see images (%s); the image is attachment %s.)", name, why, id)
 }

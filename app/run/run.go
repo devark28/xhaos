@@ -691,23 +691,41 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			start, madeAt = last.Covers, last.Seen
 			turn.Messages = append(turn.Messages, llm.Message{Role: "user", Text: summaryIntro + last.Body})
 		}
-		for i, m := range conv[start:] {
-			// Replies made before the latest compaction were made on a longer
-			// history; their thinking does not replay on the shorter one.
-			stale := start+i < madeAt
-			switch m.From {
-			case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
-				turn.Messages = append(turn.Messages, r.userMessage(ws, m))
-			case agent.FromTool:
-				turn.Messages = append(turn.Messages, r.toolMessage(ws, kind, a.Model, m))
-			default:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
+		// What the model reads. why is empty when images may be sent; else it
+		// says why they are left out, and a note takes the place of each.
+		head := turn.Messages // the summary, if any
+		messages := func(why string) []llm.Message {
+			msgs := slices.Clone(head)
+			for i, m := range conv[start:] {
+				// Replies made before the latest compaction were made on a longer
+				// history; their thinking does not replay on the shorter one.
+				stale := start+i < madeAt
+				switch m.From {
+				case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
+					msgs = append(msgs, r.userMessage(ws, m, why))
+				case agent.FromTool:
+					msgs = append(msgs, r.toolMessage(ws, why, m))
+				default:
+					msgs = append(msgs, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
+				}
 			}
+			return msgs
 		}
+		images := r.imagesOf(ws, a)
+		turn.Messages = messages(images.Why())
 
 		_ = r.agents.SetStatus(ws, id, agent.StatusRunning)
 		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
 		r.count(ws, a, kind, usage.Turn, res)
+		if err != nil && ctx.Err() == nil && images.Sends() && hasImages(turn.Messages) && llm.ImageRefused(err) {
+			// The provider refused an image: this model cannot take them. Learn
+			// it, and ask again at once with a note where each image was.
+			why := r.learnNoImages(ws, a, images, err)
+			_ = session.Reset() // a CLI's own copy of the conversation holds the image
+			turn.Messages = messages(why)
+			res, err = r.stream(ctx, ws, a, adapter, creds, turn)
+			r.count(ws, a, kind, usage.Turn, res)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				r.stopped(ws, id)
@@ -1366,7 +1384,7 @@ func tooLong(err error) bool {
 
 // userMessage builds a user message: text attachments are inlined after the
 // body, images and PDFs go as files, anything else becomes a note.
-func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
+func (r *Runner) userMessage(ws string, m agent.MessageData, why string) llm.Message {
 	msg := llm.Message{Role: "user", Text: m.Body}
 	if len(m.Attachments) == 0 {
 		return msg
@@ -1385,6 +1403,10 @@ func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
 		}
 		switch attachment.Kind(f) {
 		case "image", "pdf":
+			if why != "" && strings.HasPrefix(f.Type, "image/") {
+				b.WriteString("\n\n" + skipped(f.Name, ref.ID, why))
+				continue
+			}
 			fmt.Fprintf(&b, "\n\n(Attached %s follows.)", f.Name)
 			msg.Files = append(msg.Files, llm.File{Name: f.Name, Type: f.Type, Data: f.Data})
 		case "text":

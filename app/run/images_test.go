@@ -294,18 +294,4 @@ func TestOpenAICompatibleGetsTheImage(t *testing.T) {
 	}
 }
 
-// A model that cannot take images is told so in plain text; no image part and
-// no bytes are sent.
-func TestTextOnlyModelGetsAClearNoteNotBytes(t *testing.T) {
-	req := openaiRun(t, "deepseek-chat", pngBytes(t, 100, 100))
-	raw, _ := json.Marshal(req["messages"])
-	s := string(raw)
-	if strings.Contains(s, "image_url") || strings.Contains(s, "base64") || strings.Contains(s, "PNG") {
-		t.Fatalf("an image or raw bytes were sent: %.300s", s)
-	}
-	if !strings.Contains(s, "deepseek-chat is a text-only model") || !strings.Contains(s, "cannot be shown to you") {
-		t.Fatalf("no clear note: %.600s", s)
-	}
-}
-
 func sleepMs(n int) { time.Sleep(time.Duration(n) * time.Millisecond) }
