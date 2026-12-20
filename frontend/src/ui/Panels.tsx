@@ -271,7 +271,7 @@ const presets = {
   openai: { id: 'openai', kind: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', key: 'sk-…' },
   deepseek: { id: 'deepseek', kind: 'openai', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', key: 'sk-…' },
   local: { id: 'local', kind: 'openai', name: 'Local (Ollama)', baseUrl: 'http://localhost:11434/v1', key: 'none needed' },
-  claude: { id: 'claude', kind: 'claude-cli', name: 'Claude subscription', baseUrl: '', key: 'none needed' },
+  claude: { id: 'claude', kind: 'claude-cli', name: 'Claude subscription', baseUrl: '', key: 'Optional: sk-ant-oat01-… from claude setup-token' },
   codex: { id: 'codex', kind: 'codex-cli', name: 'Codex (ChatGPT subscription)', baseUrl: '', key: 'none needed' },
   sim: { id: 'sim', kind: 'sim', name: 'Simulated', baseUrl: '', key: 'none needed' },
   other: { id: '', kind: 'openai', name: '', baseUrl: '', key: 'if the endpoint needs one' },
@@ -301,7 +301,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
   };
   const save = async () => { if (preset && await saveProvider(form)) choose(''); };
   const onEnter = (event: React.KeyboardEvent) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save(); } };
-  const openai = form.kind === 'openai', simulated = form.kind === 'sim', subscription = form.kind === 'claude-cli' || form.kind === 'codex-cli';
+  const openai = form.kind === 'openai', simulated = form.kind === 'sim', claude = form.kind === 'claude-cli', codex = form.kind === 'codex-cli';
   return (
     <>
       <P muted>Providers give agents their models. Each new agent uses the model picked next to the composer.</P>
@@ -309,7 +309,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
         {providers.length ? providers.map(p => (
           <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
             <div>
-              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? '' : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
+              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
               <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
             </div>
             <div {...stylex.props(provider.actions)}>
@@ -348,10 +348,10 @@ function Providers({ message, testing }: { message?: string; testing?: string })
             <label htmlFor="provider-url" {...stylex.props(provider.fieldLabel)}>Base URL</label>
             <input id="provider-url" value={form.baseUrl} onChange={set('baseUrl')} placeholder="https://…/v1 (the part before /chat/completions)" autoComplete="off" spellCheck="false" {...stylex.props(provider.input)} />
           </>}
-          {!simulated && !subscription && <>
-          <label htmlFor="provider-key" {...stylex.props(provider.fieldLabel)}>API key</label>
+          {!simulated && !codex && <>
+          <label htmlFor="provider-key" {...stylex.props(provider.fieldLabel)}>{claude ? 'OAuth token' : 'API key'}</label>
           <input id="provider-key" type="text" name="xhaos-provider-key" value={form.apiKey} onChange={set('apiKey')} autoComplete="off" autoCapitalize="off" spellCheck="false" data-1p-ignore="" data-lpignore="true" data-bwignore=""
-            placeholder={editing?.hasKey ? 'Leave empty to keep the saved key' : presets[preset].key} {...stylex.props(provider.input, provider.key)} />
+            placeholder={editing?.hasKey ? `Leave empty to keep the saved ${claude ? 'token' : 'key'}` : presets[preset].key} {...stylex.props(provider.input, provider.key)} />
           </>}
           <label htmlFor="provider-models" {...stylex.props(provider.fieldLabel)}>Models</label>
           <input id="provider-models" value={form.models} onChange={set('models')} autoComplete="off" spellCheck="false"
@@ -361,7 +361,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
             placeholder={`Tokens before older messages are compacted; empty: ${openai ? '128,000' : '200,000'}`} {...stylex.props(provider.input)} />
         </div>
         {form.kind === 'codex-cli' && <P muted>Runs the Codex program on the server's machine, signed in as the user the server runs as (`codex login`, ChatGPT plan). No API key is kept here; Test checks the login. Codex's own tools are switched off: Xhaos runs every tool.</P>}
-        {form.kind === 'claude-cli' && <P muted>Runs the Claude Code program on the server's machine, signed in as the user the server runs as (`claude auth login`). No API key is kept here; Test checks the login. Plain model names get a 200,000-token window. For 1M, name the model with a [1m] suffix and set Context to 1000000.</P>}
+        {claude && <P muted>Runs the Claude Code program on the server's machine. With no token it uses the login of the user the server runs as (`claude auth login`). For another Claude subscription, run `claude setup-token` signed in to that account and paste the token here: this provider then keeps its own login and files. Test checks the login this provider uses. Plain model names get a 200,000-token window. For 1M, name the model with a [1m] suffix and set Context to 1000000.</P>}
         {simulated && <P muted>A scripted stand-in for a model: agents list the project, read a file, and then act on words in the task. "split" or "spawn" starts two subagents, "contact #N" opens a channel with agent #N, "ask" asks you a question, "write" writes sim-notes.md, and "run" runs git status. Every approval and channel works as with a real model. No provider is called and nothing is billed. scripted-fast skips the typing delay.</P>}
         {clash && <p {...stylex.props(provider.message)}>A provider with ID “{form.id.trim()}” exists: saving updates it (an empty key or model list keeps its own).</p>}
         <div {...stylex.props(provider.formActions)}>

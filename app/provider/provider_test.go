@@ -102,3 +102,51 @@ func TestOpenAICompatibleProvidersMayBeKeyless(t *testing.T) {
 		t.Fatal("an Anthropic provider without a key passed the test")
 	}
 }
+
+// keyed is a kind like Claude Code's: a key is optional, and Test says which
+// login it checked. It remembers the credentials it was given.
+type keyed struct{ seen *[]llm.Credentials }
+
+func (keyed) Kind() string      { return "keyed" }
+func (keyed) KeyOptional() bool { return true }
+func (k keyed) Stream(context.Context, llm.Credentials, llm.Turn, func(string)) (llm.Result, error) {
+	return llm.Result{}, nil
+}
+func (k keyed) Models(_ context.Context, c llm.Credentials) ([]string, error) {
+	*k.seen = append(*k.seen, c)
+	return []string{"m"}, nil
+}
+func (keyed) Verified(c llm.Credentials) string {
+	if c.APIKey != "" {
+		return "own token"
+	}
+	return "server login"
+}
+
+func TestCredentialsNameTheirProvider(t *testing.T) {
+	var seen []llm.Credentials
+	s, err := backend.Open(filepath.Join(t.TempDir(), "x.db"), backend.Options{Adapters: []llm.Adapter{keyed{&seen}}, DisableRuns: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, req := range []provider.SaveRequest{
+		{WorkspaceID: ws, ID: "one", Kind: "keyed", Models: []string{"m"}, APIKey: "sk-ant-oat01-one"},
+		{WorkspaceID: ws, ID: "two", Kind: "keyed", Models: []string{"m"}},
+	} {
+		if _, err := s.Providers.Save(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, _ := s.Providers.Test(ws, "one")
+	two, _ := s.Providers.Test(ws, "two")
+	if !strings.HasPrefix(one.Message, "own token") || !strings.HasPrefix(two.Message, "server login") {
+		t.Fatalf("messages %q, %q", one.Message, two.Message)
+	}
+	if strings.Contains(one.Message, "oat01-one") {
+		t.Fatal("the key is in the Test message")
+	}
+	if len(seen) != 2 || seen[0].Account != ws+"/one" || seen[0].APIKey != "sk-ant-oat01-one" || seen[1].Account != ws+"/two" || seen[1].APIKey != "" {
+		t.Fatalf("credentials %+v", seen)
+	}
+}

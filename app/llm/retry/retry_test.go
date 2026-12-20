@@ -385,11 +385,11 @@ func TestWrapperKeepsOptionalBehaviour(t *testing.T) {
 	if !ok || !k.KeyOptional() {
 		t.Fatal("KeyOptional was lost by the wrapper")
 	}
-	if _, ok := wrapped.(interface{ Verified() string }); ok {
+	if _, ok := wrapped.(interface{ Verified(llm.Credentials) string }); ok {
 		t.Fatal("an adapter without Verified gained one")
 	}
-	v, ok := retry.New(verifiedOnly{}).(interface{ Verified() string })
-	if !ok || v.Verified() != "signed in" {
+	v, ok := retry.New(verifiedOnly{}).(interface{ Verified(llm.Credentials) string })
+	if !ok || v.Verified(llm.Credentials{}) != "signed in" {
 		t.Fatal("Verified was lost by the wrapper")
 	}
 }
@@ -405,7 +405,7 @@ func (keyless) Models(context.Context, llm.Credentials) ([]string, error) { retu
 
 type verifiedOnly struct{ keyless }
 
-func (verifiedOnly) Verified() string { return "signed in" }
+func (verifiedOnly) Verified(llm.Credentials) string { return "signed in" }
 
 // The retry after a broken connection must not land on the connection that
 // broke: every agent shares one pool, so reusing it would fail them together.
