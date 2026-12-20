@@ -7,11 +7,11 @@ export interface HookKind { kind: string; label: string; delay?: boolean }
 export interface HookCache { path: string; requires?: string }
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
-  action: 'command' | 'clean_caches'; command?: string; enabled: boolean; approved: boolean; createdAt: string;
+  action: 'command' | 'clean_caches'; command?: string; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
 }
 export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
-  action: string; status: 'ok' | 'failed' | 'skipped'; message: string; bytesFreed: number; at: string; millis: number;
+  action: string; status: 'ok' | 'failed' | 'skipped' | 'blocked'; message: string; bytesFreed: number; at: string; millis: number;
 }
 export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: { caches: HookCache[] }; defaultCaches: HookCache[] }
 export interface HookRunLog { runs: HookRun[]; bytesFreed: number }

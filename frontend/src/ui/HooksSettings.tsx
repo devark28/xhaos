@@ -17,8 +17,8 @@ import {
   type Hook, type HookKind, type HookOverview, type HookRun, type HookRunLog,
 } from '../hooks.ts';
 
-const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown; editing the command turns it off again. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
-const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command turns the hook off and asks again.';
+const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown, and the scripts it names (bash x.sh, ./x.sh, python3 x.py) are approved by their content: if one changes, the hook does not run and switches itself off until you approve it again. Editing the command turns it off too. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
+const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command, or a script it names, turns the hook off and asks again.';
 const CLEAN_HINT = 'Removes build caches (the folders listed below) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
 interface Draft { id: number; name: string; event: string; after: string; projectId: number; action: Hook['action']; command: string; enabled: boolean; saved: string }
@@ -28,7 +28,7 @@ export function HooksSettings() {
   const ws = useApp(s => s.active), projects = useApp(s => s.projects);
   const [over, setOver] = useState<HookOverview | null>(null), [log, setLog] = useState<HookRunLog | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null), [error, setError] = useState(''), [confirming, setConfirming] = useState(0);
-  const [caches, setCaches] = useState(''), [idle, setIdle] = useState('24'), [note, setNote] = useState('');
+  const [caches, setCaches] = useState(''), [note, setNote] = useState('');
 
   const load = async () => {
     try {
@@ -68,18 +68,13 @@ export function HooksSettings() {
     }));
     if (saved) setDraft(null);
   };
-  const preset = async () => {
-    const hours = Number(idle);
-    if (!Number.isInteger(hours) || hours < 1 || hours > 8760) { setNote('Give the idle time in whole hours, 1 or more.'); return; }
-    const added = await act('add the hooks', () => call<Hook[]>('hook', 'AddCachePreset', { workspaceId: ws, projectId: 0, idleHours: hours }));
-    if (added) setNote(added.length ? `Added ${added.length} hook${added.length > 1 ? 's' : ''}.` : 'Those hooks already exist.');
-  };
   // A command hook whose command is not approved is off. Turning it on asks first, showing the command, and approves exactly that text.
   const toggle = (h: Hook, on: boolean, approve = false) => act(on ? 'turn the hook on' : 'turn the hook off', () => call('hook', 'SetEnabled', { workspaceId: ws, id: h.id, enabled: on, approve }));
   const switchOf = (h: Hook, on: boolean) => {
-    if (on && h.action === 'command' && !h.approved) { setConfirming(h.id); return; }
+    if (on && h.action === 'command' && (!h.approved || changed(h))) { setConfirming(h.id); return; }
     void toggle(h, on);
   };
+  const changed = (h: Hook) => (h.changed?.length ?? 0) > 0;
   const saveCaches = async () => {
     const out = await act('save the folders', () => call('hook', 'SetCaches', { workspaceId: ws, caches: parseCaches(caches) }));
     if (out) setNote('Saved.');
@@ -94,7 +89,7 @@ export function HooksSettings() {
     <div data-hooks-settings {...stylex.props(s.root)}>
       <p {...stylex.props(s.muted)}>Do something when an agent’s life changes. <Info text={HINT} /></p>
 
-      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one. The “Clean build caches” section below can add the two that keep the disk from filling up with Rust builds.</p>}
+      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one with “Add a hook…”. To keep Rust builds from filling the disk, add one with the action “Clean build caches”, for example when an agent is terminated.</p>}
       {over.hooks.map(h => (
         <div key={h.id} data-hook={h.id} {...stylex.props(s.item)}>
           <Toggle name={`hook-${h.id}`} label={h.name} on={h.enabled} onChange={on => switchOf(h, on)} />
@@ -102,11 +97,17 @@ export function HooksSettings() {
             {ACTION_LABEL[h.action]} · when: {when(h, over.kinds).toLowerCase()} · in {scope(h.projectId)}
           </span>
           {h.action === 'command' && <code {...stylex.props(s.code)}>{h.command}</code>}
-          {h.action === 'command' && !h.approved && confirming !== h.id && <span data-hook-unapproved {...stylex.props(s.muted)}>Off: switch on to approve this command.</span>}
+          {h.action === 'command' && !!h.scripts?.length && <span data-hook-scripts {...stylex.props(s.muted)}>Scripts approved by content: {h.scripts.join(', ')}</span>}
+          {h.action === 'command' && !h.approved && confirming !== h.id && <span data-hook-unapproved {...stylex.props(s.muted)}>Off: switch on to approve this command{h.scripts?.length ? ' and its scripts' : ''}.</span>}
+          {h.action === 'command' && h.approved && changed(h) && confirming !== h.id && (
+            <span data-hook-changed {...stylex.props(s.warn)}>Changed since you approved it: {h.changed?.join(', ')}. It will not run until you approve it again.</span>
+          )}
           {confirming === h.id && (
             <div data-hook-confirm {...stylex.props(s.confirm)}>
-              <strong {...stylex.props(s.confirmHead)}>Approve this command and turn the hook on?</strong>
+              <strong {...stylex.props(s.confirmHead)}>{h.approved ? 'Approve the changed script and keep the hook on?' : 'Approve this command and turn the hook on?'}</strong>
               <code data-hook-confirm-command {...stylex.props(s.code, s.codeBox)}>{h.command}</code>
+              {!!h.scripts?.length && <span data-hook-confirm-scripts {...stylex.props(s.muted)}>Also approved, by their content as they are now: {h.scripts.join(', ')}. If one changes, the hook stops running and switches itself off.</span>}
+              {changed(h) && <span data-hook-confirm-changed {...stylex.props(s.warn)}>Changed since your last approval: {h.changed?.join(', ')}.</span>}
               <span {...stylex.props(s.muted)}>{SANDBOX_NOTE}</span>
               <div {...stylex.props(s.actions)}>
                 <Button data-hook-confirm-cancel onClick={() => setConfirming(0)}>Cancel</Button>
@@ -115,6 +116,7 @@ export function HooksSettings() {
             </div>
           )}
           <div {...stylex.props(s.actions)}>
+            {h.action === 'command' && h.approved && changed(h) && confirming !== h.id && <Button data-hook-reapprove onClick={() => setConfirming(h.id)}>Approve again…</Button>}
             <Button data-hook-edit onClick={() => edit(h)}>Edit</Button>
             <Button data-hook-delete onClick={() => act('delete the hook', () => call('hook', 'Delete', { workspaceId: ws, id: h.id }))}>Delete</Button>
           </div>
@@ -147,7 +149,7 @@ export function HooksSettings() {
                 placeholder={'echo "$XHAOS_EVENT for agent $XHAOS_AGENT" >> hooks.log'} {...stylex.props(s.input, s.mono)} /></label>
             <span data-hook-approval-note {...stylex.props(s.muted)}>{draft.id && draft.command.trim() !== draft.saved.trim()
               ? 'You changed the command: the hook goes off when you save, and you approve the new command when you switch it on.'
-              : 'A new command starts off. You approve it, seeing the exact text, when you switch the hook on.'}</span>
+              : 'A new command starts off. You approve it, seeing the exact text, when you switch the hook on. Scripts it names (bash x.sh, ./x.sh) are approved by their content too.'}</span>
           </>}
           {error && <p data-hook-error {...stylex.props(s.warn)}>{error}</p>}
           <div {...stylex.props(s.actions)}>
@@ -161,17 +163,14 @@ export function HooksSettings() {
         </div>
       )}
 
-      <h4 {...stylex.props(s.head)}>Clean build caches<Info text={CLEAN_HINT} /></h4>
-      <p {...stylex.props(s.muted)}>Optional, and not installed for you: nothing is cleaned until you press the button. It adds two hooks that you can then switch off, edit or delete like any other: clean when an agent is terminated, and clean a completed agent’s worktrees once it has been idle that long. A completed agent is not cleaned the moment it completes, since you often send it a follow-up.</p>
-      <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Idle for (hours)</span>
-        <input data-hooks-idle inputMode="numeric" value={idle} onChange={e => setIdle(e.target.value)} {...stylex.props(s.input)} /></label>
-      <div {...stylex.props(s.actions)}>
-        {note && <span data-hooks-note {...stylex.props(s.note)}>{note}</span>}
-        <Button data-hooks-preset onClick={preset}>Add the cache-cleaning hooks</Button>
-      </div>
+      <h4 {...stylex.props(s.head)}>Cache folders<Info text={CLEAN_HINT} /></h4>
+      <p {...stylex.props(s.muted)}>The folders the “Clean build caches” action may remove. It is a hook action like any other, so it runs only where you add a hook for it.</p>
       <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Folders<Info text={`One per line, relative to a worktree. “target | Cargo.toml” cleans target only where a Cargo.toml sits beside it. Default: ${cachesText(over.defaultCaches).replace(/\n/g, ', ')}. Source folders and .git are refused.`} /></span>
         <textarea data-hooks-caches rows={5} value={caches} onChange={e => setCaches(e.target.value)} {...stylex.props(s.input, s.mono)} /></label>
-      <div {...stylex.props(s.actions)}><Button data-hooks-caches-save onClick={saveCaches}>Save folders</Button></div>
+      <div {...stylex.props(s.actions)}>
+        {note && <span data-hooks-note {...stylex.props(s.note)}>{note}</span>}
+        <Button data-hooks-caches-save onClick={saveCaches}>Save folders</Button>
+      </div>
 
       <h4 {...stylex.props(s.head)}>Shared Rust target<Info text="Commands in the project build Rust into one folder (CARGO_TARGET_DIR, kept in the project’s cache outside every worktree) instead of one target/ per worktree. Worktrees reuse each other’s builds, and removing a worktree frees nothing because it holds no build. Applies to commands started afterwards." /></h4>
       {projects.length === 0 && <p {...stylex.props(s.muted)}>No projects.</p>}
@@ -189,7 +188,7 @@ function RunLine({ run, kinds }: { run: HookRun; kinds: HookKind[] }) {
   return (
     <div data-hook-run={run.status} {...stylex.props(s.run)}>
       <span {...stylex.props(s.runHead)}>
-        <span {...stylex.props(s.status, run.status === 'ok' ? s.ok : run.status === 'failed' ? s.bad : s.skipped)}>{run.status}</span>
+        <span {...stylex.props(s.status, run.status === 'ok' ? s.ok : run.status === 'failed' ? s.bad : run.status === 'blocked' ? s.blocked : s.skipped)}>{run.status}</span>
         <span title={run.hookName} {...stylex.props(s.runName)}>{run.hookName}</span>
         {run.bytesFreed > 0 && <span data-run-freed {...stylex.props(s.freed)}>{bytesText(run.bytesFreed)} freed</span>}
         <time dateTime={run.at} title={at.toLocaleString()} {...stylex.props(s.time)}>{at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
@@ -225,6 +224,7 @@ const s = stylex.create({
   ok: { color: colors.effectRead },
   bad: { color: colors.danger },
   skipped: { color: colors.textFaint },
+  blocked: { color: colors.warn },
   time: { color: colors.textFaint, fontSize: 10, whiteSpace: 'nowrap' },
   message: { color: colors.textMuted, fontSize: 10.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 90, overflow: 'auto' },
 });
