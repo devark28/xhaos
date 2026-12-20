@@ -697,7 +697,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			case agent.FromTool:
 				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
 			default:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
+				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale || m.Model != "" && m.Model != a.Model})
 			}
 		}
 
@@ -716,7 +716,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			fail(fmt.Sprintf("Model call failed (%s %s): %v", kind, a.Model, err))
 			return
 		}
-		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.InputTokens}
+		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Model: a.Model, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.InputTokens}
 		if res.Text != "" || len(res.Raw) > 0 || len(res.Calls) > 0 {
 			if err := r.agents.Append(ws, id, reply); err != nil {
 				slog.Error("run: save reply", "agent", id, "err", err)

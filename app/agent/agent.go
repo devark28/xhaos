@@ -43,7 +43,7 @@ const (
 	EventTool    = "agent.tool"
 	EventTitle   = "agent.title"  // a better title: the model's first, or a rename it proposed (title.go)
 	EventDanger  = "agent.danger" // dangerously allow turned on (data: Danger) or off (data: null)
-	EventModel   = "agent.model"  // the owner switched its provider or model (data: ModelData)
+	EventModel   = "agent.model"  // the owner switched its provider or model (data: ModelData; model.go)
 )
 
 // RoleSupervisor marks an agent that is the owner's supervisor chat (package
@@ -117,8 +117,12 @@ type MessageData struct {
 	Body string `json:"body"`
 	// Agent replies keep the provider's native message so the next turn can
 	// replay it verbatim (thinking blocks included).
-	Provider string          `json:"provider,omitempty"`
-	Raw      json.RawMessage `json:"raw,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	// Model is the model that made the reply. Thinking blocks are bound to
+	// the model that wrote them, so a reply replays them only to that model.
+	// Empty on replies made before this was recorded.
+	Model string          `json:"model,omitempty"`
+	Raw   json.RawMessage `json:"raw,omitempty"`
 	// Seen is how many conversation messages (owner and agent, in order) the
 	// turn that produced this reply had. Owner messages sent during the turn
 	// come after it in the log but belong after the reply in the conversation.
