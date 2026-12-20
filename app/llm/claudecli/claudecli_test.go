@@ -770,3 +770,24 @@ func TestRealClaude(t *testing.T) {
 		t.Errorf("the tool result did not reach the model: %q", res.Text)
 	}
 }
+
+// The image of a tool round goes in the same user frame as the tool result,
+// after it.
+func TestToolResultImageGoesAfterTheResult(t *testing.T) {
+	a, dir := adapter(t, "text")
+	turn := ask("check the screenshot")
+	turn.Tools = []llm.Tool{readFile}
+	turn.Messages = append(turn.Messages,
+		llm.Message{Role: "assistant", Text: "Reading.", Calls: []llm.ToolCall{{ID: "t1", Name: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)}}},
+		llm.Message{Role: "user", Results: []llm.ToolResult{{CallID: "t1", Content: "Image shot.png is attached."}},
+			Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: []byte("png")}}})
+	if _, err := a.Stream(context.Background(), llm.Credentials{}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	frames := read(t, dir).Frames
+	last := frames[len(frames)-1]["message"].(map[string]any)["content"].([]any)
+	if len(last) != 2 || last[0].(map[string]any)["type"] != "tool_result" || last[0].(map[string]any)["tool_use_id"] != "t1" ||
+		last[1].(map[string]any)["type"] != "image" || last[1].(map[string]any)["source"].(map[string]any)["data"] != "cG5n" {
+		t.Fatalf("last frame content = %v", last)
+	}
+}
