@@ -23,7 +23,7 @@ A token reaches only the workspace it was created in. **Revoke** (same section) 
 
 | Scope | What the client may do | Tools |
 |---|---|---|
-| `read` | List agents and their status, read their messages and tool calls, list pending questions and approvals, read channels, wait for events | `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel` |
+| `read` | List agents and their status, read their messages and tool calls, list pending questions and approvals, read channels, wait for events | `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel`, `list_artifacts`, `read_artifact` |
 | `drive` | Create top-level agents, send them messages and tasks, start (or bring back) and stop (or terminate) them, open a channel with an agent, post to channels | `create_agent`, `send_message`, `start_agent`, `stop_agent`, `open_channel`, `post_channel` |
 | `answer` | Answer agents' questions (`ask_user`) for you, or dismiss them | `answer_question` |
 | `approve-feature-branch` | Allow or deny an agent's git commit or push, only when it stays on branches that are not protected | `answer_question` |
@@ -40,6 +40,7 @@ A client sees only the tools its token's scopes allow. Give each token the least
 - `create_agent`: a task, and optionally a title, project, provider and model, and a policy (`access` rw/ro, `review` manual/auto, `commit` review/blocked). Whatever it leaves out comes from the workspace's default policy (Settings → Agents; read-write, manual, commits review unless the owner changed it). Commits `allowed` is never accepted here, and an existing agent's policy can only be changed by the owner on the page.
 - `send_message`, `start_agent`, `stop_agent`: as the page's composer, Continue, Stop and Terminate.
 - `list_channels`, `read_channel` (after a message id, optionally waiting up to 50 s), `post_channel`, `open_channel` (a channel with one agent, which answers there with `channel_send`).
+- `list_artifacts` (agent): the files an agent saved in its artifact tray: id, name, version, type, size, time, and how much of its allowance is used. `read_artifact` (agent, id; optional offset and limit): the file's content, in pages of up to 100,000 bytes. Text comes back as text and anything else as base64. While `more` is true, call again with `offset` set to `next_offset`: a page is never cut without saying so. Entries stay when the agent terminates; only the owner deletes them, on the page. There is no tool to write or delete.
 - `answer_question`: an `ask_user` question by option labels (or ids) and/or text, per question (`answers`) or with `choice`/`text` when there is one question, or `dismiss`; a commit or push with `decision` `allow` or `deny`; a `rename` with `decision` `rename` or `keep` (scope `answer`; the agent's history names the token).
 
 ## What stays the owner's

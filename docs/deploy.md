@@ -107,6 +107,7 @@ Notes:
 - `-sandbox on` refuses to run agents' commands if the kernel cannot sandbox them, instead of quietly running them unsandboxed (`auto`, the default).
 - `-public-host` names the domain the proxy serves. A server listening on localhost refuses other `Host` headers (protection against DNS rebinding), so without it every request through the proxy gets 403.
 - `-trusted-proxy` lists the proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed. With it, wrong passphrases are counted per visitor rather than for the proxy as a whole, and the sign-in cookie is marked `Secure`. Only list your proxy: anyone else could forge those headers.
+- `-artifact-max-file` and `-artifact-max-agent` (bytes; defaults 25 MiB and 250 MiB) cap what one agent can save in its artifact tray, per file and in all. The files live in `artifacts/` beside the database, so they are part of its backup; the owner deletes entries on the Artifacts tab.
 - Projects can be any folder the `xhaos` user can write. Add them in the Files tab (or `-root DIR` at startup); add each path you use to `ReadWritePaths`.
 - Don't add `SystemCallFilter=` to the unit without allowing `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` and `seccomp`: the sandbox needs them.
 
