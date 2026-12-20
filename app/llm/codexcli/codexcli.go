@@ -49,7 +49,7 @@ func (Adapter) Kind() string { return Kind }
 func (Adapter) KeyOptional() bool { return true }
 
 // Verified is what a passing Test says: it checked the login, not a key.
-func (Adapter) Verified() string { return "Codex CLI is signed in" }
+func (Adapter) Verified(llm.Credentials) string { return "Codex CLI is signed in" }
 
 func (a Adapter) command() string {
 	if a.Command != "" {

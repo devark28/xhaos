@@ -84,11 +84,22 @@ func TestSubscriptionUseHasNoCost(t *testing.T) {
 	rec, svc := NewRecorder(db), NewService(db)
 	// Opus has a built-in API price, but a Claude subscription is flat-rate.
 	rec.Record("w", 1, "claude", "claude-cli", "claude-opus-5-5", Turn, llm.Result{InputTokens: 1_000_000, OutputTokens: 10_000})
+	// A second subscription is a second provider of the same kind, counted apart.
+	rec.Record("w", 2, "claude-2", "claude-cli", "claude-opus-5-5", Turn, llm.Result{InputTokens: 500_000, OutputTokens: 5_000})
 	rep, err := svc.Usage("w")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Models) != 1 || rep.Models[0].Tokens.Cost != nil || rep.Models[0].Price != nil || rep.Total.Cost != nil || rep.Unpriced != 0 || rep.Total.Input != 1_000_000 {
+	if len(rep.Models) != 2 || rep.Total.Cost != nil || rep.Unpriced != 0 || rep.Total.Input != 1_500_000 {
 		t.Fatalf("report = %+v", rep)
+	}
+	for i, want := range []struct {
+		provider string
+		input    int64
+	}{{"claude", 1_000_000}, {"claude-2", 500_000}} {
+		m := rep.Models[i]
+		if m.Provider != want.provider || m.Kind != "claude-cli" || m.Tokens.Input != want.input || m.Tokens.Cost != nil || m.Price != nil {
+			t.Errorf("model %d = %+v", i, m)
+		}
 	}
 }

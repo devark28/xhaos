@@ -252,7 +252,7 @@ loop:
 			if len(m.ID) == 0 || json.Unmarshal(m.Params, &n) != nil {
 				continue
 			}
-			calls = append(calls, llm.ToolCall{ID: n.CallID, Name: n.Tool, Input: n.Arguments})
+			calls = append(calls, llm.ToolCall{ID: n.CallID, Name: toolName(n.Tool), Input: n.Arguments})
 			if err := p.reply(m.ID, deferredResult); err != nil {
 				return llm.Result{}, fail(errGone.Error())
 			}

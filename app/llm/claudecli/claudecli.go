@@ -1,6 +1,6 @@
 // Package claudecli runs a model turn through the Claude Code program
-// (`claude`), signed in with the owner's Claude subscription, and adapts it to
-// llm. Xhaos resumes matching private sessions, or replays its history as stream-json,
+// (`claude`), signed in with the owner's Claude subscription (the server
+// user's login, or a provider's own OAuth token), and adapts it to llm. Xhaos resumes matching private sessions, or replays its history as stream-json,
 // with Claude Code's own tools switched off, and runs every tool itself: Claude
 // Code only decides what to answer or call. It is one process per turn, in its
 // own process group, that dies with the request.
@@ -48,15 +48,24 @@ type Adapter struct {
 	Self string
 	// Idle overrides how long a silent Claude Code is waited for.
 	Idle time.Duration
+	// StateDir holds a config folder for each provider that has its own
+	// token (see login); without one such a provider cannot run.
+	StateDir string
 }
 
 func (Adapter) Kind() string { return Kind }
 
-// KeyOptional reports that this kind has no API key: Claude Code holds the login.
+// KeyOptional reports that the key may be empty: Claude Code then uses the
+// server user's own login. A key is the provider's own OAuth token.
 func (Adapter) KeyOptional() bool { return true }
 
-// Verified is what a passing Test says: it checked the login, not a key.
-func (Adapter) Verified() string { return "Claude Code is signed in" }
+// Verified is what a passing Test says, naming the login it checked.
+func (Adapter) Verified(creds llm.Credentials) string {
+	if strings.TrimSpace(creds.APIKey) != "" {
+		return "Claude Code is signed in with this provider's own token"
+	}
+	return "Claude Code is signed in as the server's user"
+}
 
 func (a Adapter) command() string {
 	if a.Command != "" {
@@ -73,9 +82,19 @@ func (a Adapter) baseEnv() []string {
 }
 
 // Models checks that Claude Code is installed and logged in (`claude auth
-// status` reads the local login and sends nothing), then lists the pinned models.
-func (a Adapter) Models(ctx context.Context, _ llm.Credentials) ([]string, error) {
-	env, err := childEnv(a.baseEnv())
+// status` reads the local login and sends nothing), then lists the pinned
+// models. With a provider token it checks that token, in its own folder.
+func (a Adapter) Models(ctx context.Context, creds llm.Credentials) ([]string, error) {
+	own, err := a.login(creds)
+	if err != nil {
+		return nil, err
+	}
+	models, err := a.models(ctx, own)
+	return models, own.redact(err)
+}
+
+func (a Adapter) models(ctx context.Context, own login) ([]string, error) {
+	env, err := childEnv(a.baseEnv(), own)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +122,9 @@ func (a Adapter) Models(ctx context.Context, _ llm.Credentials) ([]string, error
 		return nil, errors.New("`claude auth status` gave no readable answer")
 	}
 	if !status.LoggedIn {
+		if own.own() {
+			return nil, ErrTokenLoggedOut
+		}
 		return nil, ErrLoggedOut
 	}
 	return append([]string(nil), DefaultModels...), nil
@@ -138,20 +160,25 @@ type usage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
-func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, onDelta func(string)) (llm.Result, error) {
+func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Turn, onDelta func(string)) (llm.Result, error) {
+	own, err := a.login(creds)
+	if err != nil {
+		return llm.Result{}, err
+	}
 	if turn.Session == nil || turn.Small {
-		return a.stream(ctx, turn, onDelta, "")
+		res, err := a.stream(ctx, own, turn, onDelta, "")
+		return res, own.redact(err)
 	}
 	var res llm.Result
-	err := turn.Session.WithDir(func(dir string) error {
+	err = turn.Session.WithDir(func(dir string) error {
 		var err error
-		res, err = a.stream(ctx, turn, onDelta, dir)
+		res, err = a.stream(ctx, own, turn, onDelta, dir)
 		return err
 	})
-	return res, err
+	return res, own.redact(err)
 }
 
-func (a Adapter) stream(ctx context.Context, turn llm.Turn, onDelta func(string), sessionDir string) (llm.Result, error) {
+func (a Adapter) stream(ctx context.Context, own login, turn llm.Turn, onDelta func(string), sessionDir string) (llm.Result, error) {
 	if turn.Model == "" {
 		return llm.Result{}, errors.New("a model is required")
 	}
@@ -163,7 +190,7 @@ func (a Adapter) stream(ctx context.Context, turn llm.Turn, onDelta func(string)
 	if err != nil {
 		return llm.Result{}, err
 	}
-	env, err := childEnv(a.baseEnv(),
+	env, err := childEnv(a.baseEnv(), own,
 		"ENABLE_TOOL_SEARCH=false",              // every tool is described in full, never looked up later
 		"DISABLE_AUTO_COMPACT=1",                // Xhaos summarizes the conversation itself
 		"DISABLE_COMPACT=1",                     //
@@ -265,7 +292,7 @@ func (a Adapter) stream(ctx context.Context, turn llm.Turn, onDelta func(string)
 		args = append(args, "--no-session-persistence", "--session-id", sessionID(turn.System, in[0]))
 	}
 	env = append(env, "PWD="+cwd)
-	res, err := a.run(ctx, program, args, env, cwd, in, n, turn.Model, onDelta, session)
+	res, err := a.run(ctx, program, args, env, cwd, in, n, turn.Model, onDelta, session, own)
 	if session != nil {
 		// An error or interrupted write is never a resumable prefix. A successful
 		// response is still usable when persistence is unavailable: replay next time.
@@ -324,6 +351,7 @@ func start(program string, args, env []string, cwd string) (*proc, error) {
 		return nil, err
 	}
 	p := &proc{cmd: cmd, stdin: stdin, lines: make(chan []byte, 1024), exited: make(chan struct{}), stopRead: make(chan struct{})}
+	p.stderr.secret = envValue(env, tokenEnv) // the provider's, or the server's own
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -365,7 +393,7 @@ func start(program string, args, env []string, cwd string) (*proc, error) {
 	return p, nil
 }
 
-func (a Adapter) run(ctx context.Context, program string, args, env []string, cwd string, in []frame, n names, model string, onDelta func(string), session *cliSession) (llm.Result, error) {
+func (a Adapter) run(ctx context.Context, program string, args, env []string, cwd string, in []frame, n names, model string, onDelta func(string), session *cliSession, own login) (llm.Result, error) {
 	p, err := start(program, args, env, cwd)
 	if err != nil {
 		return llm.Result{}, err
@@ -413,7 +441,7 @@ func (a Adapter) run(ctx context.Context, program string, args, env []string, cw
 		watchdog.Reset(idle)
 		var ev event
 		if err := json.Unmarshal(line, &ev); err != nil {
-			s := string(bytes.TrimSpace(line))
+			s := scrub(string(bytes.TrimSpace(line)), p.stderr.secret)
 			if len(s) > 300 {
 				s = s[:300]
 			}
@@ -509,6 +537,9 @@ read:
 
 	if nativeErr != "" || errCode != "" {
 		if errCode == "authentication_failed" {
+			if own.own() {
+				return llm.Result{}, fmt.Errorf("%w (Claude Code said: %s)", ErrTokenLoggedOut, nativeErr)
+			}
 			return llm.Result{}, fmt.Errorf("%w (Claude Code said: %s)", ErrLoggedOut, nativeErr)
 		}
 		return llm.Result{}, fail(fmt.Sprintf("Claude Code: %s%s", nativeErr, codeNote(errCode)))

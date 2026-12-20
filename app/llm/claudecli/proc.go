@@ -111,9 +111,17 @@ var parentSession = []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_COD
 	"CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
 	"CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CODE_EXECPATH"}
 
+// ownLogin is what a provider with its own token must not inherit from the
+// server: another login, or another config folder. Every CLAUDE_CODE_OAUTH_*
+// goes too (refresh tokens, scopes).
+var ownLogin = []string{tokenEnv, "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"}
+
+const oauthPrefix = "CLAUDE_CODE_OAUTH_"
+
 // childEnv is the environment of a Claude Code child: the server's, without
-// API credentials, with what keeps a turn predictable.
-func childEnv(base []string, extra ...string) ([]string, error) {
+// API credentials, with what keeps a turn predictable. A provider with its own
+// token gets it and its own config folder in place of the server's login.
+func childEnv(base []string, own login, extra ...string) ([]string, error) {
 	if v := envValue(base, "ANTHROPIC_BASE_URL"); v != "" {
 		return nil, errors.New("ANTHROPIC_BASE_URL is set in the server's environment, so Claude Code would not use the subscription; unset it")
 	}
@@ -132,15 +140,23 @@ func childEnv(base []string, extra ...string) ([]string, error) {
 	for _, k := range append(append(apiCredentials, parentSession...), "CLAUDE_CODE_EXTRA_BODY", "CLAUDE_CODE_EFFORT_LEVEL") {
 		drop[k] = true // the last two would override the effort and body Xhaos sets
 	}
+	if own.own() {
+		for _, k := range ownLogin {
+			drop[k] = true
+		}
+	}
 	var env []string
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		// Every ANTHROPIC_* (keys, tokens, identity files, custom headers,
 		// model overrides) is the API's, never the subscription's.
-		if drop[k] || strings.HasPrefix(k, "ANTHROPIC_") {
+		if drop[k] || strings.HasPrefix(k, "ANTHROPIC_") || (own.own() && strings.HasPrefix(k, oauthPrefix)) {
 			continue
 		}
 		env = append(env, kv)
+	}
+	if own.own() {
+		env = append(env, tokenEnv+"="+own.token, "CLAUDE_CONFIG_DIR="+own.dir)
 	}
 	// Without USER a logged-in Claude Code reports that it is logged out.
 	if envValue(env, "USER") == "" {
@@ -195,11 +211,15 @@ func ours(path string) bool {
 type ring struct {
 	mu    sync.Mutex
 	lines []string
+	// secret is the OAuth token the child was given: blanked out of every line
+	// before any is kept, so a cut tail never carries part of it.
+	secret string
 }
 
 func (r *ring) add(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	line = scrub(line, r.secret)
 	if r.lines = append(r.lines, line); len(r.lines) > 40 {
 		r.lines = r.lines[1:]
 	}
@@ -223,4 +243,12 @@ func (r *ring) tail() string {
 		return ""
 	}
 	return " (stderr: " + text + ")"
+}
+
+// scrub blanks secret out of s.
+func scrub(s, secret string) string {
+	if secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[token]")
 }

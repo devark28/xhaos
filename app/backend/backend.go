@@ -182,7 +182,10 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		// Every kind is retried the same way (package retry): a connection
 		// that resets, or a provider that is briefly busy, must not end an
 		// agent's turn.
-		adapters = []llm.Adapter{retry.New(anthropic.Adapter{}), retry.New(openai.Adapter{}), retry.New(claudecli.Adapter{}), retry.New(codexcli.Adapter{}), sim.Adapter{}}
+		// A Claude subscription provider with its own token keeps its Claude
+		// Code login and files in its own folder under claude-cli/.
+		claude := claudecli.Adapter{StateDir: filepath.Join(dataDir, "claude-cli")}
+		adapters = []llm.Adapter{retry.New(anthropic.Adapter{}), retry.New(openai.Adapter{}), retry.New(claude), retry.New(codexcli.Adapter{}), sim.Adapter{}}
 	}
 	providers, err := provider.NewStore(db, box, adapters, map[string][]string{anthropic.Kind: anthropic.DefaultModels, claudecli.Kind: claudecli.DefaultModels, codexcli.Kind: codexcli.DefaultModels, sim.Kind: sim.Models})
 	if err != nil {
