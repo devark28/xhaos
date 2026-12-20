@@ -80,6 +80,11 @@ const (
 	// always waits for the owner, whatever the review policy: it destroys
 	// someone's work, so auto review must never run it.
 	EffectDelete = "delete"
+	// EffectArtifact puts a file into the agent's own artifact tray (package
+	// artifact): an output for the owner, outside the workspace, append-only
+	// and size-capped. It runs for every agent, read-only ones and manual
+	// review included: it changes nothing the agent or the project can use.
+	EffectArtifact = "artifact"
 )
 
 // Gate decides what happens to a tool call with the given effect. commit
@@ -89,7 +94,7 @@ const (
 // run without asking; any other command always waits for the owner, so an
 // agent never runs arbitrary programs (or pushes) unnoticed.
 func (p Policy) Gate(effect string, commit bool) (verdict, reason string) {
-	if effect == EffectRead {
+	if effect == EffectRead || effect == EffectArtifact {
 		return Allow, ""
 	}
 	if effect == EffectContact {

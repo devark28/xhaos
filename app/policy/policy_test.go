@@ -58,6 +58,9 @@ func TestGate(t *testing.T) {
 		{Policy{"rw", "auto", "review"}, EffectDelete, false, Ask},
 		{Policy{"rw", "manual", "review"}, EffectDelete, false, Ask},
 		{Policy{"ro", "auto", "allowed"}, EffectDelete, false, Deny},
+		// The artifact tray is outside the project: every agent may fill it.
+		{Policy{"ro", "manual", "blocked"}, EffectArtifact, false, Allow},
+		{Policy{"rw", "manual", "review"}, EffectArtifact, false, Allow},
 	}
 	for _, c := range cases {
 		if got, _ := c.p.Gate(c.effect, c.commit); got != c.want {
