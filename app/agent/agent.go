@@ -325,7 +325,14 @@ func NewService(db *sql.DB, publish eventlog.Publisher) (*Service, error) {
 }
 
 // Snapshot returns a workspace's agents and the sequence they reflect.
-func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
+func (s *Service) Snapshot(workspaceID string) (Snapshot, error) { return s.snapshot(workspaceID, true) }
+
+// Roster is a Snapshot without the transcripts: the agents and the sequence
+// they reflect. It is what code that only looks agents up (channel rules,
+// MCP lists) reads; a Snapshot reads every live agent's recent log for the pages.
+func (s *Service) Roster(workspaceID string) (Snapshot, error) { return s.snapshot(workspaceID, false) }
+
+func (s *Service) snapshot(workspaceID string, transcripts bool) (Snapshot, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Snapshot{}, err
@@ -355,6 +362,10 @@ func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	rows.Close()
+	if !transcripts {
+		snap.Older, snap.Transcript = map[int64]int64{}, []eventlog.Event{}
+		return snap, nil
+	}
 	// Terminated agents' history waits until their card is opened: from the
 	// end (Older = past the last event), through TranscriptBefore.
 	var live []int64

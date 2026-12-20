@@ -161,7 +161,7 @@ func NewService(db *sql.DB, agents *agent.Service, store *agent.Store, publish e
 // descendant returns agent id when it is one of a's subagents (at any
 // depth) and still running; anyone else is refused.
 func (s *Service) descendant(a agent.Agent, id int64) (agent.Agent, error) {
-	snap, err := s.agents.Snapshot(a.WorkspaceID)
+	snap, err := s.agents.Roster(a.WorkspaceID)
 	if err != nil {
 		return agent.Agent{}, err
 	}
@@ -200,7 +200,7 @@ func mayInclude(creator, member agent.Agent) bool {
 
 // contacts lists the agents a may put in a channel, by ID.
 func (s *Service) contacts(a agent.Agent) ([]agent.Agent, error) {
-	snap, err := s.agents.Snapshot(a.WorkspaceID)
+	snap, err := s.agents.Roster(a.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func (s *Service) task(ws string, id int64) string {
 // outsiders describes the members outside creator's family, one line each;
 // empty when the channel stays within the family.
 func (s *Service) outsiders(creator agent.Agent, members []int64) (string, error) {
-	snap, err := s.agents.Snapshot(creator.WorkspaceID)
+	snap, err := s.agents.Roster(creator.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
@@ -1001,7 +1001,7 @@ func (s *Service) spawn(parent agent.Agent, task, title, model string) (string, 
 	if err := s.allowedModel(parent, model); err != nil {
 		return "", err
 	}
-	snap, err := s.agents.Snapshot(parent.WorkspaceID)
+	snap, err := s.agents.Roster(parent.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
