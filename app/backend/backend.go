@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/devark28/xhaos/app/artifact"
 	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/auth"
 	"github.com/devark28/xhaos/app/board"
@@ -79,6 +80,9 @@ type Options struct {
 	NodeLive node.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
 	Classifier classifier.Config
+	// Artifacts are the size caps of each agent's artifact tray (zero fields:
+	// package artifact's defaults).
+	Artifacts artifact.Limits
 }
 
 // Services are the client-facing feature services plus server internals.
@@ -108,6 +112,10 @@ type Services struct {
 	Web            *web.Service
 	Dictation      *dictation.Service
 	Nodes          *node.Service
+	// Artifacts is the page's view of the agents' trays; ArtifactFiles
+	// streams downloads (artifact.Path, behind the session check).
+	Artifacts     *artifact.Service
+	ArtifactFiles *artifact.Store
 	// NodeHub serves the nodes' connections (wire.Path, before sign-in).
 	NodeHub *node.Hub
 	// Classifier decides ordinary commands for the runner; the page binds
@@ -149,6 +157,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"project", project.Migrate},
 		{"mcp", mcp.Migrate},
 		{"attachment", attachment.Migrate},
+		{"artifact", artifact.Migrate},
 		{"memory", memory.Migrate},
 		{"board", board.Migrate},
 		{"usage", usage.Migrate},
@@ -273,6 +282,18 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	nodes.Version = opts.Version
 	nodeTools := node.NewTools(nodes, func(ws string, id int64) (string, error) { return runner.ProjectRoot(ws, id) })
 	runner.Extras = append(runner.Extras, nodeTools)
+	trays, err := artifact.NewStore(db, filepath.Join(dataDir, "artifacts"), opts.Artifacts, opts.Publish)
+	if err != nil {
+		return nil, err
+	}
+	// An agent saves a file by path from its project (or its $TMPDIR).
+	trayTools := artifact.NewTools(trays, func(a agent.Agent) (string, error) {
+		if a.ProjectID == 0 || runner.ProjectRoot == nil {
+			return "", fmt.Errorf("agent #%d has no project to read files from", a.ID)
+		}
+		return runner.ProjectRoot(a.WorkspaceID, a.ProjectID)
+	})
+	runner.Extras = append(runner.Extras, trayTools)
 	boards := board.NewService(db, opts.Publish, opts.BoardLive, filepath.Join(dataDir, "boards"))
 	// Agents read images for boards from their project (or its $TMPDIR).
 	boardTools := board.NewTools(boards, func(a agent.Agent) (string, error) {
@@ -306,7 +327,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	catalog.More = func() []tool.Info {
-		return append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)
+		all := append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)
+		return append(all, trayTools.Catalog()...)
 	}
 	runner.OnFinal = channels.OnFinal
 	spend := usage.NewService(db)
@@ -341,7 +363,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	mcpTokens := mcpserver.NewService(db)
 	mcpDeps := mcpserver.Deps{
 		Schedules: schedules, Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
-		Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
+		Artifacts: trays, Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
 	}
 	if vault != nil {
 		mcpTokens.Verify = vault.Verify
@@ -372,36 +394,38 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		}
 	}
 	services := &Services{
-		Schedules:   schedules,
-		MCPTokens:   mcpTokens,
-		MCPEndpoint: mcpEndpoint,
-		db:          db,
-		runner:      runner,
-		Workspaces:  workspace.NewService(db),
-		Agents:      agents,
-		Events:      eventlog.NewService(db),
-		Providers:   provider.NewService(providers),
-		Btw:         side,
-		Tools:       catalog,
-		Projects:    project.NewService(db),
-		MCP:         mcp.NewService(tools),
-		Channels:    channels,
-		Files:       attachment.NewService(files),
-		Memories:    memories,
-		Boards:      boards,
-		Usage:       spend,
-		Prefs:       prefs.NewService(db),
-		Secrets:     secrets,
-		Danger:      risky,
-		Skills:      skills,
-		Web:         webs,
-		Dictation:   dictation.NewService(db, opts.Dictation),
-		Nodes:       nodes,
-		NodeHub:     nodeHub,
-		Classifier:  runner.Classifier,
-		mcp:         tools,
-		egress:      out,
-		Vault:       vault,
+		Schedules:     schedules,
+		MCPTokens:     mcpTokens,
+		MCPEndpoint:   mcpEndpoint,
+		db:            db,
+		runner:        runner,
+		Workspaces:    workspace.NewService(db),
+		Agents:        agents,
+		Events:        eventlog.NewService(db),
+		Providers:     provider.NewService(providers),
+		Btw:           side,
+		Tools:         catalog,
+		Projects:      project.NewService(db),
+		MCP:           mcp.NewService(tools),
+		Channels:      channels,
+		Files:         attachment.NewService(files),
+		Memories:      memories,
+		Boards:        boards,
+		Usage:         spend,
+		Prefs:         prefs.NewService(db),
+		Secrets:       secrets,
+		Danger:        risky,
+		Skills:        skills,
+		Web:           webs,
+		Dictation:     dictation.NewService(db, opts.Dictation),
+		Nodes:         nodes,
+		Artifacts:     artifact.NewService(trays),
+		ArtifactFiles: trays,
+		NodeHub:       nodeHub,
+		Classifier:    runner.Classifier,
+		mcp:           tools,
+		egress:        out,
+		Vault:         vault,
 	}
 	if !opts.DisableRuns {
 		ctx, cancel := context.WithCancel(context.Background())
