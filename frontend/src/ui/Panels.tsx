@@ -29,6 +29,7 @@ import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
+import { ArtifactList, ShowAll } from './Artifacts.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
 import type { Channel as ChannelView, Provider, ToolAudience } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
@@ -37,9 +38,10 @@ import { useApp, workspaceOf, update, toast } from './state/store.ts';
 import { visibleCommands, developerMode, closeBtw } from './state/composer.ts';
 import { newBoard } from './state/boards.ts';
 import { restore } from './state/agents.ts';
+import { imagesOf, learnedNote, imageSettings, imageSettingLabel } from '../image-setting.ts';
 import { loadChannel, loadMemories, memoriesAreLoaded } from './state/backend.ts';
 import {
-  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, type ProviderForm,
+  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
 } from './state/panels.ts';
 
 const html = (value: string) => ({ __html: value });
@@ -328,7 +330,26 @@ function Providers({ message, testing }: { message?: string; testing?: string })
           <div data-provider={p.id} {...stylex.props(provider.row)}>
             <div {...stylex.props(provider.info)}>
               <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
-              <Clamp lines={2} lineHeight={1.4} name="models"><div title={p.models.join(', ')} {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div></Clamp>
+              <Clamp lines={14} lineHeight={1.4} name="models">
+                <div data-provider-models={p.id} {...stylex.props(provider.modelList)}>
+                  {p.models.map(model => {
+                    const images = imagesOf(p, model), note = learnedNote(images);
+                    return (
+                      <div key={model} data-model={model} {...stylex.props(provider.model)}>
+                        <span {...stylex.props(shell.muted, provider.modelName)}>{model}</span>
+                        <label {...stylex.props(shell.muted, provider.imagesLabel)}>
+                          Accepts images
+                          <select data-model-images={model} aria-label={`Accepts images: ${model}`} value={images.setting} onChange={event => setModelImages(p.id, model, event.target.value)} {...stylex.props(provider.input, provider.imagesSelect)}>
+                            {imageSettings.map(setting => <option key={setting} value={setting}>{imageSettingLabel[setting]}</option>)}
+                          </select>
+                        </label>
+                        {note && <span data-model-learned={model} {...stylex.props(provider.learned)}>{note}
+                          <Button data-reset-images={model} onClick={() => resetModelImages(p.id, model)}>Reset</Button></span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Clamp>
               <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
@@ -553,6 +574,7 @@ const toolGroups: [string, string, string][] = [
   ['built-in', 'Files and commands', "Part of Xhaos itself, no MCP server needed. Every agent can call them inside its project's folder (see Files); each call passes the agent's policy first."],
   ['channels', 'Agents and channels', 'Opening a channel to agents outside its own family always waits for you, showing who they are and what they work on; within the family, and on channels already open, talking runs at once. Starting a subagent is gated like a write. Top-level agents reach each other across projects; subagents only their parent and siblings.'],
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
+  ['artifacts', 'Artifact tray', "Agents save files for you here (reports, exports, images, zips) with artifact_write. It runs at once for every agent, read-only ones too, because the tray is outside the project. An agent can only add: it can never edit or delete an entry, and the tray is not storage for its own working files. Entries stay when the agent ends; you download and delete them in the Artifacts tab."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
   ['mcp', 'This server’s MCP endpoint', 'The tools your MCP tokens and the supervisor chat call (see Settings → MCP access); agents never call them. A token sees only the tools its scopes allow. A tool marked both is also one agents have for themselves.'],
 ];
@@ -568,6 +590,7 @@ const effectNotes: Record<string, string> = {
   read: 'runs at once',
   write: 'asks under manual review; runs under auto',
   exec: 'read-only commands run at once; git add, commit and switch run under auto; anything else always asks',
+  artifact: 'saves a file in the agent\'s own tray, outside the project: runs at once, read-only agents too',
   net: 'reaches the web: asks under manual review; runs under auto, read-only agents too',
 };
 function Tools() {
@@ -654,6 +677,7 @@ export function Panel() {
   else if (panel.kind === 'memories') body = <Memories editId={panel.editId} />;
   else if (panel.kind === 'channels') body = <Channels channelId={panel.channelId} />;
   else if (panel.kind === 'boards') body = <Shell title="Boards" action={<Button id="new-board" onClick={() => void newBoard()}>New board</Button>}><BoardList /></Shell>;
+  else if (panel.kind === 'artifacts') body = <Shell title={panel.agentId === undefined ? 'Artifacts' : `Artifacts · #${panel.agentId}`} action={panel.agentId === undefined ? undefined : <ShowAll />}><ArtifactList agentId={panel.agentId} /></Shell>;
   else if (panel.kind === 'nodes') body = <Shell title="Nodes" action={<AddNodeButton />}><Nodes adding={panel.editId === 'new'} /></Shell>;
   else if (panel.kind === 'providers') body = <Settings focus="models" message={panel.message} testing={panel.testing} />;
   else if (panel.kind === 'history') body = <History />;
@@ -776,6 +800,12 @@ const provider = stylex.create({
   row: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
   info: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' },
   models: { fontSize: 10, marginTop: 3 },
+  modelList: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 },
+  model: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3, fontSize: 10 },
+  modelName: { minWidth: 0, overflowWrap: 'anywhere' },
+  imagesLabel: { display: 'inline-flex', alignItems: 'center', gap: 5 },
+  imagesSelect: { paddingBlock: 2, paddingInline: 4, fontSize: 10 },
+  learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.textSoft },
   actions: { display: 'flex', gap: 10, alignItems: 'flex-start', flexShrink: 0, marginLeft: 'auto' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },

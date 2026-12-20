@@ -15,6 +15,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/artifact"
 	"github.com/devark28/xhaos/app/auth"
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/eventlog"
@@ -32,6 +33,8 @@ type Deps struct {
 	Projects  *project.Service
 	Events    *eventlog.Service
 	// Providers lists a workspace's model providers (no secrets).
+	// Artifacts are the agents' output trays (read here, never written).
+	Artifacts *artifact.Store
 	Providers func(ws string) ([]provider.Provider, error)
 	// ProjectRoot is a project's folder (for reading git branches).
 	ProjectRoot func(ws string, id int64) (string, error)

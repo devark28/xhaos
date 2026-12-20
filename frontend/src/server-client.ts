@@ -27,6 +27,7 @@ const services = {
   skill: 'github.com/devark28/xhaos/app/skill.Service',
   web: 'github.com/devark28/xhaos/app/web.Service',
   board: 'github.com/devark28/xhaos/app/board.Service',
+  artifact: 'github.com/devark28/xhaos/app/artifact.Service',
   dictation: 'github.com/devark28/xhaos/app/dictation.Service',
   node: 'github.com/devark28/xhaos/app/node.Service',
   hook: 'github.com/devark28/xhaos/app/hook.Service',

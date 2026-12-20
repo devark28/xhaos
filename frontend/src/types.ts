@@ -170,6 +170,21 @@ export interface BoardSummary {
   updatedAt: string;
 }
 
+// A file in an agent's artifact tray (package artifact): metadata only; the
+// bytes are fetched by download or preview (artifactUrl).
+export interface Artifact {
+  id: number;
+  workspaceId: string;
+  agentId: number;
+  name: string;
+  version: number; // 1 for the first file of this name; saving it again adds 1
+  type: string;
+  size: number;
+  sha256: string;
+  text: boolean; // previewable
+  createdAt: string;
+}
+
 export interface ModelChoice {
   id: string;
   provider: string;
@@ -247,6 +262,13 @@ export interface Delta {
   reset?: boolean; // the draft is void: the call is being retried from the start
 }
 
+// What Xhaos knows about a model's images (Settings → Models).
+export interface ModelImages {
+  setting: string; // 'auto' | 'yes' | 'no'
+  learned?: string; // 'no' once the provider refused an image
+  learnedAt?: string;
+}
+
 export interface Provider {
   id: string;
   kind: string;
@@ -256,6 +278,7 @@ export interface Provider {
   hasKey: boolean;
   keyHint?: string;
   contextTokens?: number; // 0 or absent: the kind's default
+  images?: Record<string, ModelImages>; // only models with a setting or a lesson
 }
 
 export interface Project {
@@ -296,7 +319,7 @@ export interface ProviderLimit {
 export interface ToolInfo {
   name: string;
   description: string;
-  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | '';
+  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | 'artifact' | '';
   source: string; // built-in, channels, memory, boards, or mcp (this server's own MCP endpoint)
   // Who calls it: an agent (internal), a token or the supervisor chat through MCP (external), or both.
   audience: ToolAudience;

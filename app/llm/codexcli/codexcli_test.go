@@ -522,3 +522,45 @@ func TestUsedUpWindowIsALimitError(t *testing.T) {
 		t.Fatalf("err %v, limit %+v", err, le)
 	}
 }
+
+// A tool round's image reaches Codex as an image input of the turn, with the
+// tool result injected as the call's output.
+func TestToolResultImageIsAnImageInput(t *testing.T) {
+	a, dir := adapter(t, "text")
+	turn := llm.Turn{Model: "gpt-6.1-sol", System: "sys", Tools: []llm.Tool{lookupTool()}, Messages: []llm.Message{
+		{Role: "user", Text: "check the screenshot"},
+		{Role: "assistant", Text: "Looking.", Calls: []llm.ToolCall{{ID: "c1", Name: "lookup", Input: json.RawMessage(`{"q":"x"}`)}}},
+		{Role: "user", Results: []llm.ToolResult{{CallID: "c1", Content: "Image shot.png is attached."}},
+			Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: []byte("png")}}},
+	}}
+	if _, err := a.Stream(t.Context(), llm.Credentials{}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs := sent(t, dir)
+	inj := params(expect(t, msgs, "thread/inject_items"))["items"].([]any)
+	out, _ := json.Marshal(inj[len(inj)-1])
+	if string(out) != `{"call_id":"c1","output":"Image shot.png is attached.","type":"function_call_output"}` {
+		t.Errorf("last injected item = %s", out)
+	}
+	in := params(expect(t, msgs, "turn/start"))["input"].([]any)
+	if len(in) != 1 || in[0].(map[string]any)["type"] != "image" || in[0].(map[string]any)["url"] != "data:image/png;base64,cG5n" {
+		t.Errorf("turn input = %v", in)
+	}
+	// With later messages, the image is a user message after the output instead.
+	items, _, err := history(append(turn.Messages, llm.Message{Role: "assistant", Text: "It is blue."}, llm.Message{Role: "user", Text: "and?"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, it := range items {
+		m := it.(map[string]any)
+		k := m["type"].(string)
+		if c, ok := m["content"].([]any); ok && len(c) > 0 {
+			k += ":" + c[len(c)-1].(map[string]any)["type"].(string)
+		}
+		kinds = append(kinds, k)
+	}
+	if got := strings.Join(kinds, " "); !strings.Contains(got, "function_call_output message:input_image") {
+		t.Errorf("items = %s", got)
+	}
+}

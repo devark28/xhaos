@@ -19,6 +19,7 @@ const tabs: { kind: PanelKind; id: string; icon: IconName; label: string; also?:
   { kind: 'files', id: 'files', icon: 'folder', label: 'Files' },
   { kind: 'channels', id: 'channels', icon: 'chat', label: 'Channels' },
   { kind: 'boards', id: 'boards', icon: 'board', label: 'Boards' },
+  { kind: 'artifacts', id: 'artifacts', icon: 'tray', label: 'Artifacts' },
   { kind: 'memories', id: 'memories', icon: 'memory', label: 'Memories' },
   { kind: 'nodes', id: 'nodes', icon: 'server', label: 'Nodes' },
   // Configuration you rarely reach for (models, tools and MCP) lives under Settings.

@@ -31,6 +31,7 @@ import (
 var reads = map[string]bool{
 	"schedule_list": true, "list_agents": true, "get_agent": true, "list_questions": true, "wait_for_events": true,
 	"list_projects": true, "list_models": true, "list_channels": true, "read_channel": true,
+	"list_artifacts": true, "read_artifact": true,
 }
 
 // kept are the usual tools a supervisor still has: asking the owner, reading
@@ -136,7 +137,7 @@ func oneLine(s string, n int) string {
 // SystemPrompt is fixed per chat, so every turn sends the same prompt.
 func SystemPrompt(a agent.Agent) string {
 	return fmt.Sprintf("You are the supervisor in Xhaos, an agent workspace: the owner's chat for running their other agents. You are agent #%d, but you are not in the agents list.\n"+
-		"Your tools are the Xhaos MCP tools: list_agents, get_agent, list_questions, wait_for_events, list_projects, list_models, list_channels, read_channel, create_agent, send_message, start_agent, stop_agent, set_model, post_channel, open_channel, answer_question. "+
+		"Your tools are the Xhaos MCP tools: list_agents, get_agent, list_questions, wait_for_events, list_projects, list_models, list_channels, read_channel, list_artifacts, read_artifact, create_agent, send_message, start_agent, stop_agent, set_model, post_channel, open_channel, answer_question. "+
 		"Agents are numbered (#N). An agent that needs the owner asks a question (ask_user) or waits for an approval; list_questions shows each with its id, and answer_question answers it.\n"+
 		"Work for the owner, within what they ask. Look before you act: list_agents or get_agent first. Start agents on tasks the owner described; do not invent tasks. "+
 		"Answer an agent's question yourself only when the owner's words or the options make the choice plain; otherwise ask the owner here with ask_user, or say what is waiting. Never approve more than answer_question allows; file changes, commands and protected branches stay the owner's.\n"+

@@ -26,6 +26,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/devark28/xhaos/app/artifact"
 	"github.com/devark28/xhaos/app/auth"
 	"github.com/devark28/xhaos/app/backend"
 	"github.com/devark28/xhaos/app/board"
@@ -96,6 +97,8 @@ func main() {
 	nodeURL := flag.String("node-url", "", "public HTTPS address nodes connect to, where a reverse proxy passes /xhaos/node to this server (default: https:// and the first -public-host; see docs/nodes.md)")
 	classifierURL := flag.String("classifier-url", "", "the local command classifier's llama-server: a Unix socket, unix:/run/xhaos-classifier/classifier.sock, or a base URL (optional; without it only the built-in list of build, test and lint commands is used)")
 	classifierTimeout := flag.Duration("classifier-timeout", 15*time.Second, "time limit for one classifier answer; past it the command asks")
+	maxArtifact := flag.Int64("artifact-max-file", 0, "largest file one agent can save in its artifact tray, in bytes (default 25 MiB)")
+	maxArtifacts := flag.Int64("artifact-max-agent", 0, "most bytes one agent's artifact tray can hold in all (default 250 MiB); the owner frees space by deleting entries")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -165,6 +168,7 @@ func main() {
 			Timeout: *classifierTimeout,
 			Debug:   filepath.Join(filepath.Dir(*dbPath), "classifier-debug"),
 		},
+		Artifacts: artifact.Limits{MaxFile: *maxArtifact, MaxAgent: *maxArtifacts},
 		Publish:   func(e eventlog.Event) { hub.Publish(e.WorkspaceID, EventName, e) },
 		Notify:    func(d run.Delta) { hub.PublishLossy(d.WorkspaceID, DeltaEventName, d) },
 		BoardLive: func(ws string, n board.Notice) { hub.Publish(ws, BoardEventName, n) },
@@ -179,6 +183,7 @@ func main() {
 	hub.Workspace = func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }
 	guarded := http.NewServeMux()
 	guarded.Handle("/xhaos/events", hub)
+	guarded.Handle(artifact.Path, services.ArtifactFiles.Handler(func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }))
 
 	level := slog.LevelWarn
 	if *verbose {
@@ -324,6 +329,7 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Secrets),
 		application.NewService(s.Danger),
 		application.NewService(s.Skills),
+		application.NewService(s.Artifacts),
 		application.NewService(s.Web),
 		application.NewService(s.Dictation),
 		application.NewService(s.Nodes),
