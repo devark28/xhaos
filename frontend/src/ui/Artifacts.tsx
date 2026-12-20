@@ -13,7 +13,7 @@ import { formatTime } from './appearance.ts';
 import { fileSize } from '../attachments.ts';
 import { markdown } from '../markdown.ts';
 import { useApp, findAgentIn, errorText } from './state/store.ts';
-import { deleteArtifact, showArtifacts } from './state/artifacts.ts';
+import { artifactsAreLoaded, deleteArtifact, loadArtifacts, showArtifacts } from './state/artifacts.ts';
 import { artifactRows, artifactUrl, deleteArtifactText, downloadName, emptyText, isMarkdown, previewNote } from '../artifacts.ts';
 import type { Artifact } from '../types.ts';
 
@@ -50,9 +50,18 @@ function AgentLabel({ id }: { id: number }) {
   return <>#{id}{title ? ` ${title}` : ''}</>;
 }
 
+// A long tray shows its newest entries first and the rest on request. (When
+// the shared MoreList of the scalable-lists change is in main, it replaces this.)
+const FIRST = 20;
+const STEP = 20;
+
 export function ArtifactList({ agentId }: { agentId?: number }) {
   const all = useApp(s => s.artifacts);
   const rows = artifactRows(all, agentId);
+  // The tray is read as the panel opens (once; the live events keep it current).
+  const [loaded, setLoaded] = useState(artifactsAreLoaded());
+  useEffect(() => { void loadArtifacts().then(() => setLoaded(true)); }, []);
+  const [shown, setShown] = useState(FIRST);
   const [previewing, setPreviewing] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,10 +71,11 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
     setBusy(true);
     try { await deleteArtifact(asked.id); } finally { setBusy(false); setDeleting(null); }
   };
+  if (!loaded && !rows.length) return <p data-artifacts-loading {...stylex.props(styles.muted)}>Loading…</p>;
   if (!rows.length) return <p data-artifacts-empty {...stylex.props(styles.muted)}>{emptyText(agentId)}</p>;
   return (
     <div data-artifact-list {...stylex.props(styles.list)}>
-      {rows.map(a => (
+      {rows.slice(0, shown).map(a => (
         <section key={a.id} data-artifact={a.id} {...stylex.props(styles.row)}>
           <div {...stylex.props(styles.line)}>
             <span data-artifact-name title={a.name} {...stylex.props(styles.name)}>{a.name}</span>
@@ -84,6 +94,13 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
           {previewing === a.id && <PreviewBody a={a} />}
         </section>
       ))}
+      {(rows.length > shown || shown > FIRST) && (
+        <div {...stylex.props(styles.foot)}>
+          {rows.length > shown && <Button data-list-more onClick={() => setShown(shown + STEP)}>Show {Math.min(STEP, rows.length - shown)} more</Button>}
+          {rows.length > shown && <span {...stylex.props(styles.muted)}>{rows.length - shown} not shown</span>}
+          {shown > FIRST && <Button data-list-less onClick={() => setShown(FIRST)}>Show fewer</Button>}
+        </div>
+      )}
       <ConfirmDialog open={asked !== undefined} text={asked ? deleteArtifactText(asked) : ''} action="Delete" busy={busy}
         onConfirm={() => void remove()} onCancel={() => setDeleting(null)} />
     </div>
@@ -97,6 +114,7 @@ export function ShowAll() {
 
 const styles = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 6 },
+  foot: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 },
   muted: { color: colors.textFaint, fontSize: 12, margin: 0 },
   error: { color: colors.danger, fontSize: 12, margin: 0 },
   row: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8, borderRadius: 4, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, minWidth: 0 },

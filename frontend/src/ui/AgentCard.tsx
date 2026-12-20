@@ -107,6 +107,8 @@ function ModelItems({ agent, close }: { agent: Agent; close: (event: MouseEvent<
 
 function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
   const backend = useApp(s => s.backendVersion !== null);
+  // The tray loads when its tab opens, so the count shows only once it is known.
+  const files = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
   const close = (event: MouseEvent<HTMLElement>) => { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; };
   return (
     <details data-agent-menu={agent.id} {...stylex.props(menu.root)}>
@@ -115,6 +117,7 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
       </summary>
       <div {...stylex.props(menu.items)}>
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
+        {backend && !agent.sample && <Button variant="menu" data-menu-artifacts={agent.id} onClick={event => { close(event); showArtifacts(agent.id); }}>Artifacts{files > 0 ? ` (${files})` : ''}</Button>}
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
         {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
         {showsModelMenu(agent) && <>
@@ -204,24 +207,13 @@ function Child({ agent }: { agent: Agent }) {
   );
 }
 
-// The model, at the foot of an open card, and, when the agent saved files for
-// the owner, a quiet link to them. Placement experiment: sample #9012 shows
-// the model on the right, every other card on the left.
+// The model, at the foot of an open card. Placement experiment: sample #9012
+// shows it on the right, every other card on the left.
 function Footer({ agent }: { agent: Agent }) {
   const model = agent.modelLabel || agent.model;
-  const count = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
-  if (!model && !count) return null;
+  if (!model) return null;
   const right = agent.id === 9012;
-  return (
-    <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)}>
-      {model && <span title="Model">{model}</span>}
-      {count > 0 && (
-        <button type="button" data-artifacts-link={agent.id} title={`Open the ${count === 1 ? 'file' : `${count} files`} #${agent.id} saved for you`} onClick={() => showArtifacts(agent.id)} {...stylex.props(body.artifacts)}>
-          {count} artifact{count === 1 ? '' : 's'}
-        </button>
-      )}
-    </div>
-  );
+  return <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title="Model">{model}</div>;
 }
 
 // Memoized: an agent object only changes when its own subtree does, so a
@@ -353,7 +345,6 @@ const menu = stylex.create({
 const body = stylex.create({
   footer: { display: 'flex', fontSize: 10, color: colors.textGhost, paddingTop: 6, paddingInline: 2 },
   footerRight: { justifyContent: 'flex-end' },
-  artifacts: { marginInlineStart: 'auto', paddingBlock: 6, marginBlock: -6, paddingInline: 4, marginInlineEnd: -4, borderWidth: 0, backgroundColor: 'transparent', color: { default: colors.textFaint, ':hover': colors.text }, fontFamily: 'inherit', fontSize: 10, cursor: 'pointer', textDecoration: { default: 'none', ':hover': 'underline' } },
   card: { borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, borderRadius: 4, backgroundColor: colors.card },
   body: { borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.line, padding: 10 },
   children: { display: 'flex', flexDirection: 'column', gap: 6, borderLeftWidth: 1, borderLeftStyle: 'solid', borderLeftColor: colors.lineSoft, paddingTop: 1 },
