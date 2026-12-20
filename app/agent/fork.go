@@ -307,3 +307,25 @@ func (s *Service) Fork(req ForkRequest) (Agent, error) {
 	}
 	return created, nil
 }
+
+// InProject returns the IDs of the agents in the workspace's project (none
+// for project 0: an agent there sees only itself). History search uses it.
+func (st *Store) InProject(workspaceID string, projectID int64) ([]int64, error) {
+	if projectID == 0 {
+		return nil, nil
+	}
+	rows, err := st.db.Query(`SELECT id FROM agents WHERE workspace_id = ? AND project_id = ? ORDER BY id`, workspaceID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

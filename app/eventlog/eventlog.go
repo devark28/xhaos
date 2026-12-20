@@ -317,6 +317,14 @@ func Before(q sqlitedb.Querier, workspaceID string, agentID int64, kinds []strin
 	return events, err
 }
 
+// From returns up to limit of one agent's events of the given kinds with
+// seq >= from, the earliest ones, in seq order.
+func From(q sqlitedb.Querier, workspaceID string, agentID int64, kinds []string, from int64, limit int) ([]Event, error) {
+	marks, args := kindArgs(kinds)
+	args = append([]any{workspaceID, agentID, from}, args...)
+	return query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND seq >= ? AND kind IN (`+marks+`) ORDER BY seq LIMIT ?`, append(args, limit)...)
+}
+
 func kindArgs(kinds []string) (string, []any) {
 	args := make([]any, len(kinds))
 	for i, k := range kinds {
