@@ -611,7 +611,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		// The latest reply's tool calls are settled before anything else, even
 		// when the owner wrote meanwhile: results must follow their calls.
 		if i := lastReply(conv); i >= 0 && len(conv[i].Calls) > 0 && (i+1 == len(conv) || conv[i+1].From != agent.FromTool) {
-			if !r.settle(ctx, ws, a, conv[i]) {
+			if !r.settle(ctx, ws, a, conv[i], budget) {
 				return
 			}
 			continue
@@ -647,6 +647,10 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		if overflow || estimate(conv, last) > int64(float64(budget)*compactAt) {
 			forced := overflow
 			overflow = false
+			if why := compactionStorm(history, conv); why != "" {
+				fail(why)
+				return
+			}
 			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
 				_ = session.Reset()
@@ -716,7 +720,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			fail(fmt.Sprintf("Model call failed (%s %s): %v", kind, a.Model, err))
 			return
 		}
-		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.InputTokens}
+		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.Context()}
 		if res.Text != "" || len(res.Raw) > 0 || len(res.Calls) > 0 {
 			if err := r.agents.Append(ws, id, reply); err != nil {
 				slog.Error("run: save reply", "agent", id, "err", err)
@@ -776,7 +780,7 @@ func hinted(states map[string]agent.ToolData) bool {
 // allows or denies are decided at once; the rest wait for the owner. When
 // every call is decided it runs the allowed ones in order, records their
 // results for the model, and returns true.
-func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData) bool {
+func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData, budget int64) bool {
 	root, err := r.rootFor(a)
 	if err != nil {
 		slog.Error("run: project root", "agent", a.ID, "err", err)
@@ -875,8 +879,13 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 
 	_ = r.agents.SetStatus(ws, a.ID, agent.StatusRunning)
 	results := make([]llm.ToolResult, 0, len(reply.Calls))
+	perResult, perRound := tool.Caps(r.windowFor(ws, a, budget))
+	used := 0 // bytes of results this round has produced so far
 	for _, c := range reply.Calls {
 		d := states[c.ID]
+		// What this result may take: the per-result cap, less what the round
+		// has used, but a call late in a round still gets a short answer.
+		allow := min(perResult, max(perRound-used, tool.FloorResult))
 		if d.State == agent.ToolAllowed {
 			if d.By != classifier.By { // the classifier's reason stays with the result
 				d.By, d.Reason = "", ""
@@ -894,6 +903,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 				call, err := r.prepare(root, ws, a, run)
 				out := ""
 				if err == nil {
+					if call.Name == "web_fetch" || call.Name == "read_attachment" {
+						call.Args = tool.ClampRead(call.Args, allow-800) // the tool then says where the next part starts
+					}
 					out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
 				}
 				if d.Run != "" {
@@ -922,6 +934,8 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		if res.Content == "" {
 			res.Content = "(no output)"
 		}
+		res.Content = tool.Cap(c.Name, res.Content, allow)
+		used += len(res.Content)
 		results = append(results, res)
 	}
 	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results}); err != nil {
@@ -929,6 +943,22 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		return false
 	}
 	return true
+}
+
+// windowFor is the model's context window in tokens for this agent: the
+// budget the run loop already holds, or the provider's own when the turn
+// resumed at a tool round before it looked it up.
+func (r *Runner) windowFor(ws string, a agent.Agent, budget int64) int64 {
+	if budget > 0 {
+		return budget
+	}
+	if r.providers == nil {
+		return provider.Provider{}.Budget()
+	}
+	if p, _, err := r.providers.Credentials(ws, a.Provider); err == nil || p.Kind != "" {
+		return p.Budget()
+	}
+	return provider.Provider{}.Budget()
 }
 
 // Conversation orders owner, agent, and tool-result messages as the model saw
@@ -1000,11 +1030,17 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 	from := start
 	for i := len(conv) - 1; i >= start && i >= madeAt; i-- {
 		if conv[i].From == agent.FromAgent && conv[i].InputTokens > 0 {
-			tokens, from, chars = conv[i].InputTokens, i, 0
+			tokens, from, chars = spikeChecked(conv, start, i), i, 0
 			break
 		}
 	}
-	for _, m := range conv[from:] {
+	return tokens + int64((chars+charsOf(conv[from:]))/4)
+}
+
+// charsOf counts what a request carries of these messages.
+func charsOf(ms []agent.MessageData) int {
+	chars := 0
+	for _, m := range ms {
 		chars += len(m.Body)
 		for _, f := range m.Attachments {
 			chars += attachmentChars(f)
@@ -1016,8 +1052,35 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 			chars += len(c.Input)
 		}
 	}
-	return tokens + int64(chars/4)
+	return chars
 }
+
+// spikeChecked is the reported input tokens of the reply at conv[i], unless
+// they are far more than the reply before it plus what was added since: then
+// the previous count and the new text stand in for them. A provider that sums
+// the requests of a turn reports about twice the context, and acting on one
+// such number compacts a conversation that is half full (agent 197 compacted
+// six times in 150 messages that way). The reply after it decides: it is
+// compared with this one's reported count, so a real jump is believed one
+// reply late.
+func spikeChecked(conv []agent.MessageData, start, i int) int64 {
+	got := conv[i].InputTokens
+	for j := i - 1; j >= start; j-- {
+		if conv[j].From != agent.FromAgent || conv[j].InputTokens <= 0 {
+			continue
+		}
+		want := conv[j].InputTokens + int64(charsOf(conv[j+1:i])/4)
+		if got > want*3/2+spikeSlack {
+			return want
+		}
+		break
+	}
+	return got
+}
+
+// spikeSlack is how far above the expectation a reported count may be before it
+// is doubted: images and the system prompt change are not in the character count.
+const spikeSlack = 8_000
 
 // cutPoint picks where a compaction ends: the latest point after `after`
 // that leaves at least the last message, and where nothing is split: before
