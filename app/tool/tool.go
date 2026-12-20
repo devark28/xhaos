@@ -38,6 +38,8 @@ const (
 	Net = policy.EffectNet
 	// Delete removes an element of the owner's own drawing from a board.
 	Delete = policy.EffectDelete
+	// Artifact puts a file in the agent's artifact tray (outside the project).
+	Artifact = policy.EffectArtifact
 )
 
 const (

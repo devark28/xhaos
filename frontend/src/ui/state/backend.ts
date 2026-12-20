@@ -2,6 +2,7 @@
 // not in the store: it holds the Wails runtime, which must not be frozen.
 import { BOARD_EVENT_NAME, connectBackend, createSync, DELTA_EVENT_NAME, NODE_EVENT_NAME, type Backend } from '../../server-client.ts';
 import { onBoardEvent, onBoardNotice, refreshBoards, resyncOpenBoard } from './boards.ts';
+import { artifactsAreLoaded, onArtifactEvent, refreshArtifacts } from './artifacts.ts';
 import { onNodeNotice, refreshNodes } from './nodes.ts';
 import { viewFromSnapshot, applyEvent, applyDelta, applyChannelEvent, channelsFromBackend, prependOlder, setChannelMessages } from '../../backend-view.ts';
 import { ensureQuestionDemo, hasPendingQuestions } from '../../questions.ts';
@@ -203,9 +204,10 @@ async function startBackend(connection: Backend, workspaceId: string) {
     for (const id of [...s.selected]) if (!flatten(view.agents).some(agent => agent.id === id)) s.selected.delete(id);
     s.backendVersion = connection.status.version;
     s.ready = true;
-  }); void refreshChannels(); if (synced && memoriesLoaded) void refreshMemories(); if (get().nodes) void refreshNodes(); synced = true; };
+  }); void refreshChannels(); if (synced && memoriesLoaded) void refreshMemories(); if (synced && artifactsAreLoaded()) void refreshArtifacts(); if (get().nodes) void refreshNodes(); synced = true; };
   const onEvent = (event: BackendEvent) => {
     if (onBoardEvent(event)) return; // boards keep their own state (state/boards.ts)
+    if (onArtifactEvent(event)) return; // so do artifacts (state/artifacts.ts)
     if (event.kind === 'node.changed') { if (get().nodes) void refreshNodes(); return; } // a loaded Nodes list reloads
     if (event.kind === 'agent.message' && event.data?.from !== 'owner') usageSoon();
     if (event.kind === 'agent.message' && event.data?.from === 'agent') saved.set(event.agentId, (saved.get(event.agentId) || 0) + 1);

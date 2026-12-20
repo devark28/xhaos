@@ -170,6 +170,21 @@ export interface BoardSummary {
   updatedAt: string;
 }
 
+// A file in an agent's artifact tray (package artifact): metadata only; the
+// bytes are fetched by download or preview (artifactUrl).
+export interface Artifact {
+  id: number;
+  workspaceId: string;
+  agentId: number;
+  name: string;
+  version: number; // 1 for the first file of this name; saving it again adds 1
+  type: string;
+  size: number;
+  sha256: string;
+  text: boolean; // previewable
+  createdAt: string;
+}
+
 export interface ModelChoice {
   id: string;
   provider: string;
@@ -285,7 +300,7 @@ export interface UsageReport {
 export interface ToolInfo {
   name: string;
   description: string;
-  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | '';
+  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | 'artifact' | '';
   source: string; // built-in, channels, memory, boards, or mcp (this server's own MCP endpoint)
   // Who calls it: an agent (internal), a token or the supervisor chat through MCP (external), or both.
   audience: ToolAudience;

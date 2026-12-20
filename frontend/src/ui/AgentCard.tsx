@@ -16,6 +16,7 @@ import { useApp, findAgentIn } from './state/store.ts';
 import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent, setAgentModel } from './state/agents.ts';
 import { modelOptions } from './state/composer.ts';
 import { showQuestions } from './state/panels.ts';
+import { showArtifacts } from './state/artifacts.ts';
 import type { Agent } from '../types.ts';
 import { ConfirmDialog } from './Confirm.tsx';
 import { terminatePrompt } from '../terminate-confirm.ts';
@@ -157,6 +158,8 @@ function ModelPicker({ agent, back, close }: { agent: Agent; back(): void; close
 
 function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
   const backend = useApp(s => s.backendVersion !== null);
+  // The tray loads when its tab opens, so the count shows only once it is known.
+  const files = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
   const close = (event: { currentTarget: HTMLElement }) => { const menu = event.currentTarget.closest('details'); if (menu) menu.open = false; };
   const [picking, setPicking] = useState(false); // the model picker in place of the menu
   return (
@@ -167,6 +170,7 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
       <div {...stylex.props(menu.items)}>
         {picking ? <ModelPicker agent={agent} back={() => setPicking(false)} close={close} /> : <>
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
+        {backend && !agent.sample && <Button variant="menu" data-menu-artifacts={agent.id} onClick={event => { close(event); showArtifacts(agent.id); }}>Artifacts{files > 0 ? ` (${files})` : ''}</Button>}
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
         {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
         {showsModelMenu(agent) && <>
