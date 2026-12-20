@@ -221,7 +221,7 @@ func (s *Server) getAgent(_ context.Context, id identity, in agentIn) (any, erro
 	n = min(n, 100)
 	// Tool calls take several events each (their states): read more and
 	// keep each call's latest.
-	page, err := s.d.Agents.TranscriptBefore(id.Workspace, a.ID, 1<<62, min(n*3, 500))
+	page, err := s.d.Agents.TranscriptBeforeFull(id.Workspace, a.ID, 1<<62, min(n*3, 500))
 	if err != nil {
 		return nil, err
 	}

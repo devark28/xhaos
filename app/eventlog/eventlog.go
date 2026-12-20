@@ -329,3 +329,16 @@ func kindArgs(kinds []string) (string, []any) {
 func ListAgent(q sqlitedb.Querier, workspaceID string, agentID int64, kind string) ([]Event, error) {
 	return query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind = ? ORDER BY seq`, workspaceID, agentID, kind)
 }
+
+// Get returns one of an agent's events, or an error that is sql.ErrNoRows
+// when it has none with that seq.
+func Get(q sqlitedb.Querier, workspaceID string, agentID, seq int64) (Event, error) {
+	events, err := query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND seq = ?`, workspaceID, agentID, seq)
+	if err != nil {
+		return Event{}, err
+	}
+	if len(events) == 0 {
+		return Event{}, sql.ErrNoRows
+	}
+	return events[0], nil
+}

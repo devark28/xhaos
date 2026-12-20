@@ -157,6 +157,9 @@ type ToolData struct {
 	By      string `json:"by,omitempty"`     // "owner", "policy", "danger" or "classifier" for allowed/denied
 	Reason  string `json:"reason,omitempty"` // why it asks or was denied
 	Output  string `json:"output,omitempty"`
+	// Elided is set only on a copy sent to a page: the output (or a write's
+	// diff) was left out for length and loads when the call is opened (ToolEvent).
+	Elided bool `json:"elided,omitempty"`
 	// ViaModel is set when the local model, not the built-in list, allowed the
 	// call: it then runs with no TCP connections.
 	ViaModel bool `json:"viaModel,omitempty"`
@@ -325,7 +328,9 @@ func NewService(db *sql.DB, publish eventlog.Publisher) (*Service, error) {
 }
 
 // Snapshot returns a workspace's agents and the sequence they reflect.
-func (s *Service) Snapshot(workspaceID string) (Snapshot, error) { return s.snapshot(workspaceID, true) }
+func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
+	return s.snapshot(workspaceID, true)
+}
 
 // Roster is a Snapshot without the transcripts: the agents and the sequence
 // they reflect. It is what code that only looks agents up (channel rules,
@@ -438,7 +443,7 @@ func (s *Service) snapshot(workspaceID string, transcripts bool) (Snapshot, erro
 			}
 		}
 	}
-	snap.Transcript = slim(append(waiting, recent...))
+	snap.Transcript = elideForPages(slim(append(waiting, recent...)))
 	slices.SortStableFunc(snap.Transcript, func(a, b eventlog.Event) int { return cmp.Compare(a.Seq, b.Seq) })
 	if snap.Transcript == nil {
 		snap.Transcript = []eventlog.Event{}
@@ -488,8 +493,16 @@ func slim(events []eventlog.Event) []eventlog.Event {
 
 // TranscriptBefore returns the page of an agent's transcript before seq
 // before (a Snapshot's Older, or a Page's first event): up to limit events
-// (TranscriptPage when 0, at most 500).
+// (TranscriptPage when 0, at most 500). Long tool output comes when a call
+// is opened (ToolEvent); TranscriptBeforeFull keeps it.
 func (s *Service) TranscriptBefore(workspaceID string, agentID, before int64, limit int) (Page, error) {
+	page, err := s.TranscriptBeforeFull(workspaceID, agentID, before, limit)
+	page.Events = elideForPages(page.Events)
+	return page, err
+}
+
+// TranscriptBeforeFull is TranscriptBefore with every tool call's output.
+func (s *Service) TranscriptBeforeFull(workspaceID string, agentID, before int64, limit int) (Page, error) {
 	if limit <= 0 {
 		limit = TranscriptPage
 	}
