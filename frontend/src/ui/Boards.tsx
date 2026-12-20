@@ -8,6 +8,7 @@ import { useState, type FormEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
+import { MoreList } from './lists.tsx';
 import { ConfirmDialog } from './Confirm.tsx';
 import { useApp, toast } from './state/store.ts';
 import { attachBoard, deleteBoard, dismissBoardChange, openBoard, renameBoard } from './state/boards.ts';
@@ -42,12 +43,12 @@ export function BoardList() {
     try { await deleteBoard(asked.id); } finally { setBusy(false); setDeleting(null); }
   };
   return (
-    <div data-board-list {...stylex.props(styles.list)}>
-      {rows.map(b => {
+    <div data-board-list>
+      <MoreList items={rows} keyOf={b => b.id} noun="boards" text={b => b.name} listSx={styles.list} always={b => b.open || b.id === editing || b.id === deleting} render={b => {
         const open = b.open && !narrow; // a phone has no canvas, so nothing is "open" there
         const changedBy = changes[b.id];
         return (
-          <section key={b.id} data-board-row={b.id} data-open={open || undefined} data-changed={changedBy ? '' : undefined} {...stylex.props(styles.row, open && styles.rowOpen)}>
+          <section data-board-row={b.id} data-open={open || undefined} data-changed={changedBy ? '' : undefined} {...stylex.props(styles.row, open && styles.rowOpen)}>
             {editing === b.id ? (
               <form onSubmit={e => save(b, e)} {...stylex.props(styles.line)}>
                 <input aria-label="Board name" autoFocus value={draft} onChange={e => setDraft(e.target.value)}
@@ -77,7 +78,7 @@ export function BoardList() {
             </div>
           </section>
         );
-      })}
+      }} />
       <ConfirmDialog open={asked !== undefined} text={asked ? deleteBoardText(asked.name) : ''} action="Delete" busy={busy}
         onConfirm={() => void remove()} onCancel={() => setDeleting(null)} />
     </div>

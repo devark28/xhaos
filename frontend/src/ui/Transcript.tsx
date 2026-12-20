@@ -14,6 +14,7 @@ import { toast, get, useApp } from './state/store.ts';
 import { openBoard } from './state/boards.ts';
 import { selectPanel } from './state/panels.ts';
 import { isNarrow } from './narrow.ts';
+import { Clamp } from './lists.tsx';
 import type { Agent, Attachment, Entry as EntryData } from '../types.ts';
 
 const html = (value: string) => ({ __html: value });
@@ -106,7 +107,7 @@ function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
           <span {...stylex.props(styles.toolTitle)}>{entry.text}</span>
           <code {...stylex.props(styles.command)} dangerouslySetInnerHTML={html(highlight(entry.command || '', kind === 'diff' ? 'text' : 'bash'))} />
         </summary>
-        <pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre>
+        <Clamp lines={16} lineHeight={1.65} fontSize={10} name="output"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre></Clamp>
       </details>
     );
     return entry.board ? <>{details}<BoardLine board={entry.board} /></> : details;
@@ -117,9 +118,9 @@ function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
       <div data-entry="approval" data-call={entry.callId} {...stylex.props(styles.request)}>
         <span {...stylex.props(styles.kind)}>approval</span>
         <p {...stylex.props(styles.requestText)}>{entry.text}</p>
-        <pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(code)} /></pre>
+        <Clamp lines={24} lineHeight={1.65} fontSize={10} name="request"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(code)} /></pre></Clamp>
         {entry.stagedImage && entry.callId && <StagedImage agentId={agent.id} callId={entry.callId} />}
-        {entry.output && <p {...stylex.props(styles.requestContext)}>{entry.output}</p>}
+        {entry.output && <Clamp lines={4} lineHeight={1.5} fontSize={10} name="context"><p {...stylex.props(styles.requestContext)}>{entry.output}</p></Clamp>}
         {entry.callId && <div {...stylex.props(styles.requestActions)}><DecisionButtons agent={agent} callId={entry.callId} /></div>}
       </div>
     );
