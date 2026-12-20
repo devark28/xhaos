@@ -14,6 +14,7 @@ import (
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/classifier"
 	"github.com/devark28/xhaos/app/dictation"
+	"github.com/devark28/xhaos/app/hook"
 	"github.com/devark28/xhaos/app/llm/openai"
 	"github.com/devark28/xhaos/app/llm/sim"
 	"github.com/devark28/xhaos/app/mcp"
@@ -22,6 +23,7 @@ import (
 	"github.com/devark28/xhaos/app/node"
 	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/schedule"
+	"github.com/devark28/xhaos/app/timer"
 	"github.com/devark28/xhaos/app/tool"
 	"github.com/devark28/xhaos/app/usage"
 	"log/slog"
@@ -108,6 +110,13 @@ type Services struct {
 	Web            *web.Service
 	Dictation      *dictation.Service
 	Nodes          *node.Service
+	Hooks          *hook.Service
+	// Timers fire persistent timers (the hooks' "idle for" events; the cron
+	// scheduler can move onto it).
+	Timers *timer.Service
+	// HookEngine turns events into hook runs; the workflows feature
+	// subscribes to it (hook.Engine.Subscribe).
+	HookEngine *hook.Engine
 	// NodeHub serves the nodes' connections (wire.Path, before sign-in).
 	NodeHub *node.Hub
 	// Classifier decides ordinary commands for the runner; the page binds
@@ -156,6 +165,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"dictation", dictation.Migrate},
 		{"classifier", classifier.Migrate},
 		{"mcpserver", mcpserver.Migrate},
+		{"timer", timer.Migrate},
+		{"hook", hook.Migrate},
 	}
 	for _, step := range steps {
 		if err := step.migrate(db); err != nil {
@@ -190,6 +201,19 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	providers, err := provider.NewStore(db, box, adapters, map[string][]string{anthropic.Kind: anthropic.DefaultModels, claudecli.Kind: claudecli.DefaultModels, codexcli.Kind: codexcli.DefaultModels, sim.Kind: sim.Models})
 	if err != nil {
 		return nil, err
+	}
+	// Hooks see the event log through the publisher: every committed event
+	// goes to the clients and to the hook engine (package hook).
+	timers := timer.NewService(db)
+	hooks := hook.NewEngine(db, nil, timers)
+	if !opts.DisableRuns {
+		next := opts.Publish
+		opts.Publish = func(ev eventlog.Event) {
+			if next != nil {
+				next(ev)
+			}
+			hooks.Feed(ev)
+		}
 	}
 	agents, err := agent.NewService(db, opts.Publish)
 	if err != nil {
@@ -231,6 +255,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	agents.Files = files
 	store := agent.NewStore(db, opts.Publish)
+	hooks.SetAgents(store)
 	runner := run.New(store, providers, opts.Notify)
 	runner.Files = files
 	counter := usage.NewRecorder(db)
@@ -298,6 +323,13 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
+	// A project that shares its Cargo target builds into one folder in its cache.
+	runner.Sandbox.ProjectEnv = func(root string) []string {
+		if project.SharesCargoTarget(db, root) {
+			return []string{"CARGO_TARGET_DIR=" + sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}.CargoTarget(root)}
+		}
+		return nil
+	}
 	// The server's own PATH must not reach into a folder commands can write
 	// (an older installer put the cache's Flutter there); each command's
 	// start checks again for its project.
@@ -308,6 +340,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	sandbox.GuardPath(append([]string{dataDir, runner.Sandbox.Cache, sandbox.TempRoot(), sandbox.SealedRoot()}, projects...)...)
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
+	hooks.Sandbox = runner.Sandbox
+	runner.OnTool = hooks.OnTool
 	catalog.More = func() []tool.Info {
 		return append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)
 	}
@@ -335,6 +369,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		p, err := project.Get(db, workspaceID, projectID)
 		return p.Path, err
 	}
+	hooks.ProjectRoot = runner.ProjectRoot
 	// The MCP endpoint's tools also run in-process for the supervisor chat
 	// (package supervisor). Its profile is set before any agent resumes.
 	schedules := schedule.NewService(db, opts.Publish)
@@ -400,6 +435,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Web:         webs,
 		Dictation:   dictation.NewService(db, opts.Dictation),
 		Nodes:       nodes,
+		Hooks:       hook.NewService(db, hooks),
+		HookEngine:  hooks,
+		Timers:      timers,
 		NodeHub:     nodeHub,
 		Classifier:  runner.Classifier,
 		mcp:         tools,
@@ -411,6 +449,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		services.scheduleCancel = cancel
 		services.scheduleWG.Add(1)
 		go func() { defer services.scheduleWG.Done(); schedules.Run(ctx) }()
+		services.scheduleWG.Add(2)
+		go func() { defer services.scheduleWG.Done(); hooks.Run(ctx) }()
+		go func() { defer services.scheduleWG.Done(); timers.Run(ctx) }()
 	}
 	return services, nil
 }

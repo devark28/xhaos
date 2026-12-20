@@ -1,0 +1,539 @@
+package hook
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/eventlog"
+	"github.com/devark28/xhaos/app/sandbox"
+	"github.com/devark28/xhaos/app/timer"
+	"github.com/devark28/xhaos/app/tool"
+)
+
+// idleTimer is the timer kind that carries "agent X has rested for hook Y's delay".
+const idleTimer = "hook.idle"
+
+// Agents is what the engine needs to know about an agent.
+type Agents interface {
+	Get(workspaceID string, id int64) (agent.Agent, error)
+}
+
+// Engine turns the event log into hook Events, tells its subscribers, and
+// runs the hooks that match. Create it with NewEngine, set the fields, and
+// start it with Run.
+type Engine struct {
+	db     *sql.DB
+	agents Agents
+	timers *timer.Service
+
+	// Sandbox confines command hooks, as it confines the agent's own commands.
+	Sandbox sandbox.Config
+	// ProjectRoot maps a project to its folder.
+	ProjectRoot func(workspaceID string, projectID int64) (string, error)
+	// Now is the clock (tests).
+	Now func() time.Time
+
+	mu      sync.Mutex
+	subs    []func(Event)
+	last    map[agentKey]string // each agent's last status seen
+	in      []input             // waiting for the translator
+	jobs    []job               // waiting for the runner
+	busy    int                 // inputs and jobs not yet finished
+	inWake  chan struct{}
+	jobWake chan struct{}
+}
+
+type agentKey struct {
+	ws string
+	id int64
+}
+
+// input is a committed log event, or a timer that came due, for the translator.
+type input struct {
+	log  *eventlog.Event
+	idle *idlePayload
+}
+
+type idlePayload struct {
+	Workspace string `json:"workspace"`
+	Agent     int64  `json:"agent"`
+	Hook      int64  `json:"hook"`
+}
+
+type job struct {
+	hook Hook
+	ev   Event
+}
+
+// NewEngine returns an engine over db. timers may be nil (no idle events).
+func NewEngine(db *sql.DB, agents Agents, timers *timer.Service) *Engine {
+	e := &Engine{db: db, agents: agents, timers: timers, Now: time.Now, last: map[agentKey]string{},
+		inWake: make(chan struct{}, 1), jobWake: make(chan struct{}, 1)}
+	if timers != nil {
+		timers.Handle(idleTimer, func(t timer.Timer) {
+			var p idlePayload
+			if json.Unmarshal(t.Payload, &p) == nil {
+				e.push(input{idle: &p})
+			}
+		})
+	}
+	return e
+}
+
+// SetAgents says where to look agents up (the engine is made before they exist).
+func (e *Engine) SetAgents(a Agents) { e.agents = a }
+
+// Subscribe adds a listener that sees every Event the engine makes, in order,
+// on the engine's own goroutine; it must not block. The workflows feature is
+// meant to subscribe here.
+func (e *Engine) Subscribe(f func(Event)) {
+	e.mu.Lock()
+	e.subs = append(e.subs, f)
+	e.mu.Unlock()
+}
+
+// Feed takes a committed log event (it is the engine's eventlog.Publisher).
+// It returns at once: the work is done on the engine's goroutines.
+func (e *Engine) Feed(ev eventlog.Event) {
+	switch ev.Kind {
+	case agent.EventCreated, agent.EventStatus:
+	case agent.EventMessage:
+		if !strings.Contains(string(ev.Data), `"`+agent.FromCompaction+`"`) {
+			return
+		}
+	case agent.EventTool:
+		if !strings.Contains(string(ev.Data), `"ask_user"`) {
+			return
+		}
+	default:
+		return
+	}
+	e.push(input{log: &ev})
+}
+
+func (e *Engine) push(in input) {
+	e.mu.Lock()
+	e.in = append(e.in, in)
+	e.busy++
+	e.mu.Unlock()
+	select {
+	case e.inWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) pushJob(j job) {
+	e.mu.Lock()
+	e.jobs = append(e.jobs, j)
+	e.busy++
+	e.mu.Unlock()
+	select {
+	case e.jobWake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) done() {
+	e.mu.Lock()
+	e.busy--
+	e.mu.Unlock()
+}
+
+// Flush waits until every event fed so far has been handled and its hooks
+// have run (for tests, and for a clean shutdown); it reports false at timeout.
+func (e *Engine) Flush(timeout time.Duration) bool {
+	end := time.Now().Add(timeout)
+	for time.Now().Before(end) {
+		e.mu.Lock()
+		n := e.busy
+		e.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// Run handles events and runs hooks until ctx ends.
+func (e *Engine) Run(ctx context.Context) {
+	e.seed()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); e.translate(ctx) }()
+	go func() { defer wg.Done(); e.execute(ctx) }()
+	wg.Wait()
+}
+
+// seed learns every agent's status, so a restart does not make a running
+// agent look new.
+func (e *Engine) seed() {
+	rows, err := e.db.Query(`SELECT workspace_id, id, status FROM agents`)
+	if err != nil {
+		slog.Warn("hook: read agent statuses", "err", err)
+		return
+	}
+	defer rows.Close()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for rows.Next() {
+		var k agentKey
+		var s string
+		if rows.Scan(&k.ws, &k.id, &s) == nil {
+			e.last[k] = s
+		}
+	}
+}
+
+func (e *Engine) translate(ctx context.Context) {
+	for {
+		e.mu.Lock()
+		var in input
+		have := len(e.in) > 0
+		if have {
+			in, e.in = e.in[0], e.in[1:]
+		}
+		e.mu.Unlock()
+		if !have {
+			select {
+			case <-ctx.Done():
+				return
+			case <-e.inWake:
+			}
+			continue
+		}
+		e.handle(in)
+		e.done()
+	}
+}
+
+func (e *Engine) execute(ctx context.Context) {
+	for {
+		e.mu.Lock()
+		var j job
+		have := len(e.jobs) > 0
+		if have {
+			j, e.jobs = e.jobs[0], e.jobs[1:]
+		}
+		e.mu.Unlock()
+		if !have {
+			select {
+			case <-ctx.Done():
+				return
+			case <-e.jobWake:
+			}
+			continue
+		}
+		e.runHook(ctx, j.hook, j.ev)
+		e.done()
+	}
+}
+
+func resting(status string) bool {
+	return status == agent.StatusComplete || status == agent.StatusPaused || status == agent.StatusIdle
+}
+
+// handle turns one log event or timer into hook Events.
+func (e *Engine) handle(in input) {
+	if in.idle != nil {
+		e.fireIdle(*in.idle)
+		return
+	}
+	le := *in.log
+	k := agentKey{le.WorkspaceID, le.AgentID}
+	a, err := e.agents.Get(le.WorkspaceID, le.AgentID)
+	if err != nil {
+		slog.Warn("hook: unknown agent", "agent", le.AgentID, "err", err)
+		return
+	}
+	switch le.Kind {
+	case agent.EventCreated:
+		e.setLast(k, agent.StatusIdle)
+		e.emit(a, AgentCreated, nil, nil)
+	case agent.EventMessage:
+		var m agent.MessageData
+		if json.Unmarshal(le.Data, &m) == nil && m.From == agent.FromCompaction {
+			e.emit(a, AgentCompacted, map[string]any{"covers": m.Covers}, nil)
+		}
+	case agent.EventTool:
+		var d agent.ToolData
+		if json.Unmarshal(le.Data, &d) == nil && d.Name == "ask_user" && d.State == agent.ToolDone && d.By == agent.FromOwner {
+			e.emit(a, AgentQuestionAnswered, map[string]any{"call": d.CallID}, nil)
+		}
+	case agent.EventStatus:
+		var d agent.StatusData
+		if json.Unmarshal(le.Data, &d) != nil {
+			return
+		}
+		prev := e.setLast(k, d.Status)
+		if prev == d.Status {
+			return
+		}
+		e.status(a, prev, d.Status)
+	}
+}
+
+func (e *Engine) setLast(k agentKey, status string) (prev string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prev = e.last[k]
+	e.last[k] = status
+	return prev
+}
+
+// status emits what a change of status means.
+func (e *Engine) status(a agent.Agent, prev, now string) {
+	// Whatever it does now, a rest that was counting down is over.
+	if resting(prev) && !resting(now) {
+		e.cancelIdle(a)
+	}
+	switch now {
+	case agent.StatusRunning:
+		e.emit(a, AgentStarted, nil, nil)
+	case agent.StatusTerminated:
+		e.emit(a, AgentTerminated, nil, nil)
+		return
+	case agent.StatusAttention:
+		e.emit(a, AgentWaiting, nil, nil)
+	}
+	if prev == agent.StatusRunning && now != agent.StatusRunning {
+		e.emit(a, AgentTurnEnded, map[string]any{"outcome": now}, nil)
+	}
+	if now == agent.StatusComplete {
+		e.emit(a, AgentCompleted, nil, nil)
+	}
+	if resting(now) && !resting(prev) {
+		e.startIdle(a, e.Now())
+	}
+}
+
+// build makes the Event for an agent, with the paths it has recorded.
+func (e *Engine) build(a agent.Agent, kind string, data map[string]any) Event {
+	ev := Event{ID: newID(), Kind: kind, At: e.Now(), WorkspaceID: a.WorkspaceID, AgentID: a.ID, ParentID: a.ParentID,
+		AgentTitle: a.Title, ProjectID: a.ProjectID, Data: data, Paths: Paths{Worktrees: []string{}, Touched: []string{}}}
+	if a.ProjectID != 0 && e.ProjectRoot != nil {
+		if root, err := e.ProjectRoot(a.WorkspaceID, a.ProjectID); err == nil {
+			ev.ProjectRoot = root
+		}
+	}
+	if p, err := pathsOf(e.db, a.WorkspaceID, a.ID); err == nil {
+		ev.Paths = p
+	}
+	return ev
+}
+
+// emit tells the subscribers about an event and queues the hooks it matches
+// (only those in only, when given: a timer event belongs to one hook).
+func (e *Engine) emit(a agent.Agent, kind string, data map[string]any, only *Hook) {
+	ev := e.build(a, kind, data)
+	e.mu.Lock()
+	subs := append([]func(Event){}, e.subs...)
+	e.mu.Unlock()
+	for _, f := range subs {
+		f(ev)
+	}
+	if only != nil {
+		e.pushJob(job{*only, ev})
+		return
+	}
+	if kind == AgentIdle {
+		return
+	}
+	hooks, err := hooksFor(e.db, ev.WorkspaceID, kind, ev.ProjectID)
+	if err != nil {
+		slog.Warn("hook: find hooks", "err", err)
+		return
+	}
+	for _, h := range hooks {
+		e.pushJob(job{h, ev})
+	}
+}
+
+// ---- idle timers ----------------------------------------------------------------
+
+func idleKey(ws string, agentID, hookID int64) string {
+	return fmt.Sprintf("%s/%d/%d", ws, agentID, hookID)
+}
+
+// startIdle sets, for each enabled agent.idle hook that applies, the timer
+// that fires when the agent has rested for the hook's delay after since.
+func (e *Engine) startIdle(a agent.Agent, since time.Time) {
+	if e.timers == nil {
+		return
+	}
+	hooks, err := hooksFor(e.db, a.WorkspaceID, AgentIdle, a.ProjectID)
+	if err != nil {
+		slog.Warn("hook: find idle hooks", "err", err)
+		return
+	}
+	for _, h := range hooks {
+		e.scheduleIdle(a.WorkspaceID, a.ID, h, since)
+	}
+}
+
+func (e *Engine) scheduleIdle(ws string, agentID int64, h Hook, since time.Time) {
+	payload, _ := json.Marshal(idlePayload{Workspace: ws, Agent: agentID, Hook: h.ID})
+	err := e.timers.Schedule(timer.Timer{WorkspaceID: ws, Kind: idleTimer, Key: idleKey(ws, agentID, h.ID),
+		Due: since.Add(time.Duration(h.AfterSecs) * time.Second), Payload: payload})
+	if err != nil {
+		slog.Warn("hook: schedule idle timer", "err", err)
+	}
+}
+
+func (e *Engine) cancelIdle(a agent.Agent) {
+	if e.timers == nil {
+		return
+	}
+	if _, err := e.timers.CancelPrefix(idleTimer, fmt.Sprintf("%s/%d/", a.WorkspaceID, a.ID)); err != nil {
+		slog.Warn("hook: cancel idle timers", "err", err)
+	}
+}
+
+// ForgetIdle drops the pending idle timers of a hook (it was deleted or turned off).
+func (e *Engine) ForgetIdle(ws string, hookID int64) {
+	if e.timers == nil {
+		return
+	}
+	if _, err := e.timers.CancelSuffix(idleTimer, fmt.Sprintf("/%d", hookID), ws+"/"); err != nil {
+		slog.Warn("hook: cancel idle timers", "err", err)
+	}
+}
+
+// CatchUp sets the idle timers of a new or re-enabled agent.idle hook for the
+// agents that are resting already, counting from their last activity: an
+// agent that finished a week ago is cleaned at once, one that finished an
+// hour ago in 23 hours.
+func (e *Engine) CatchUp(h Hook) error {
+	if e.timers == nil || h.Event != AgentIdle || !h.Enabled {
+		return nil
+	}
+	rows, err := e.db.Query(`SELECT id FROM agents WHERE workspace_id = ? AND status IN (?, ?, ?) AND (? = 0 OR project_id = ?) ORDER BY id`,
+		h.WorkspaceID, agent.StatusComplete, agent.StatusPaused, agent.StatusIdle, h.ProjectID, h.ProjectID)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		var at string
+		err := e.db.QueryRow(`SELECT at FROM events WHERE workspace_id = ? AND agent_id = ? ORDER BY seq DESC LIMIT 1`, h.WorkspaceID, id).Scan(&at)
+		since := e.Now()
+		if err == nil {
+			if t, perr := time.Parse(time.RFC3339Nano, at); perr == nil {
+				since = t
+			}
+		}
+		e.scheduleIdle(h.WorkspaceID, id, h, since)
+	}
+	return nil
+}
+
+// fireIdle: the timer of one hook came due for one agent.
+func (e *Engine) fireIdle(p idlePayload) {
+	a, err := e.agents.Get(p.Workspace, p.Agent)
+	if err != nil || !resting(a.Status) {
+		return // gone, or at work again (its timer was cancelled, or this is a late repeat)
+	}
+	h, err := getHook(e.db, p.Workspace, p.Hook)
+	if err != nil || !h.Enabled || h.Event != AgentIdle || (h.ProjectID != 0 && h.ProjectID != a.ProjectID) {
+		return
+	}
+	e.emit(a, AgentIdle, map[string]any{"after": h.AfterSecs}, &h)
+}
+
+// ---- what agents made ------------------------------------------------------------
+
+// OnTool is the runner's OnTool callback: it remembers the worktrees an agent
+// created and the files it wrote.
+func (e *Engine) OnTool(ws string, a agent.Agent, root string, call tool.Call, runErr error) {
+	now := e.Now()
+	switch call.Name {
+	case "bash":
+		// A command that failed late may still have made the worktree: the
+		// disk decides, not the exit code.
+		for _, p := range WorktreesAdded(root, call.Summary) {
+			real, err := filepath.EvalSymlinks(p)
+			rootReal, rerr := filepath.EvalSymlinks(root)
+			if err != nil || rerr != nil || !within(rootReal, real) || !IsLinkedWorktree(real) {
+				continue
+			}
+			if err := remember(e.db, ws, a.ID, kindWorktree, p, now); err != nil {
+				slog.Warn("hook: remember worktree", "agent", a.ID, "err", err)
+			}
+		}
+	case "write_file", "edit_file":
+		if runErr != nil {
+			return
+		}
+		if p, err := tool.Resolve(root, call.Summary); err == nil {
+			if err := remember(e.db, ws, a.ID, kindTouched, p, now); err != nil {
+				slog.Warn("hook: remember file", "agent", a.ID, "err", err)
+			}
+		}
+	}
+}
+
+// ---- running hooks ---------------------------------------------------------------
+
+func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
+	start := e.Now()
+	status, msg, freed := RunFailed, "", int64(0)
+	switch h.Action {
+	case ActionCleanCaches:
+		status, msg, freed = e.cleanCaches(ctx, h, ev)
+	case ActionCommand:
+		status, msg = e.command(ctx, h, ev)
+	default:
+		msg = "unknown action " + h.Action
+	}
+	r := Run{WorkspaceID: h.WorkspaceID, HookID: h.ID, HookName: h.Name, Event: ev.Kind, AgentID: ev.AgentID, ProjectID: ev.ProjectID,
+		Action: h.Action, Status: status, Message: msg, BytesFreed: freed, At: start, Millis: e.Now().Sub(start).Milliseconds()}
+	if err := logRun(e.db, r); err != nil {
+		slog.Warn("hook: log run", "err", err)
+	}
+}
+
+func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg string, freed int64) {
+	if ev.ProjectRoot == "" {
+		return RunSkipped, "The agent has no project folder.", 0
+	}
+	if len(ev.Paths.Worktrees) == 0 {
+		return RunSkipped, "This agent created no worktrees.", 0
+	}
+	set, err := settingsOf(e.db, h.WorkspaceID)
+	if err != nil {
+		return RunFailed, err.Error(), 0
+	}
+	// Reload: the worktrees may have grown since the event was made.
+	wts := ev.Paths.Worktrees
+	if p, err := pathsOf(e.db, ev.WorkspaceID, ev.AgentID); err == nil {
+		wts = p.Worktrees
+	}
+	res := Clean(ctx, ev.ProjectRoot, wts, set.Caches, func(wt string) string {
+		others, err := othersUsing(e.db, ev.WorkspaceID, ev.AgentID, wt)
+		if err != nil {
+			return "could not check who else uses it: " + err.Error()
+		}
+		if len(others) > 0 {
+			return fmt.Sprintf("agent #%d, still alive, made it too", others[0])
+		}
+		return ""
+	})
+	return RunOK, res.Summary(), res.Freed
+}

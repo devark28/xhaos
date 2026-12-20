@@ -1,0 +1,563 @@
+package hook_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/backend"
+	"github.com/devark28/xhaos/app/egress"
+	"github.com/devark28/xhaos/app/eventlog"
+	"github.com/devark28/xhaos/app/hook"
+	"github.com/devark28/xhaos/app/llm"
+	"github.com/devark28/xhaos/app/llm/retry"
+	"github.com/devark28/xhaos/app/policy"
+	"github.com/devark28/xhaos/app/project"
+	"github.com/devark28/xhaos/app/provider"
+	"github.com/devark28/xhaos/app/sandbox"
+	"github.com/devark28/xhaos/app/workspace"
+)
+
+const ws = workspace.DefaultID
+
+// The test binary doubles as the sandbox helper, like the server binary.
+func TestMain(m *testing.M) {
+	sandbox.MaybeRun()
+	egress.MaybeConnect()
+	os.Exit(m.Run())
+}
+
+// model runs a script per prompt: the calls of the first reply, then "done".
+type model struct {
+	mu    sync.Mutex
+	calls map[string][]llm.ToolCall
+}
+
+func (*model) Kind() string { return "fake" }
+func (m *model) Stream(_ context.Context, _ llm.Credentials, t llm.Turn, onDelta func(string)) (llm.Result, error) {
+	if t.Purpose == "title" || len(t.Messages) == 0 {
+		return llm.Result{InputTokens: 1, OutputTokens: 1}, nil
+	}
+	m.mu.Lock()
+	calls := m.calls[strings.TrimSpace(t.Messages[0].Text)]
+	m.mu.Unlock()
+	replies := 0
+	for _, msg := range t.Messages {
+		if msg.Role == "assistant" {
+			replies++
+		}
+	}
+	if replies == 0 && len(calls) > 0 {
+		return llm.Result{Calls: calls, StopReason: "tool_use"}, nil
+	}
+	onDelta("done")
+	return llm.Result{Text: "done", StopReason: "end_turn"}, nil
+}
+func (*model) Models(context.Context, llm.Credentials) ([]string, error) { return []string{"m1"}, nil }
+
+func call(id, name string, input map[string]any) llm.ToolCall {
+	raw, _ := json.Marshal(input)
+	return llm.ToolCall{ID: id, Name: name, Input: raw}
+}
+
+type env struct {
+	t       *testing.T
+	s       *backend.Services
+	m       *model
+	root    string
+	proj    project.Project
+	mu      sync.Mutex
+	state   map[int64]string
+	log     []string
+	pending []agent.DecideRequest // calls waiting for the owner; wait allows them
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+// setup starts a server over a project that is a git repo with a Rust crate.
+func setup(t *testing.T, options ...func(*backend.Options)) *env {
+	t.Helper()
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	git(t, root, "init", "-q", "-b", "main")
+	write(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"x\"\n")
+	write(t, filepath.Join(root, "src/main.rs"), "fn main() {}\n")
+	write(t, filepath.Join(root, ".gitignore"), "target/\n.worktrees/\n")
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-q", "-m", "init")
+
+	e := &env{t: t, root: root, m: &model{calls: map[string][]llm.ToolCall{}}, state: map[int64]string{}}
+	opts := backend.Options{
+		Root:     root,
+		Adapters: []llm.Adapter{retry.New(e.m)},
+		Publish: func(ev eventlog.Event) {
+			e.mu.Lock()
+			e.log = append(e.log, ev.Kind+" "+string(ev.Data))
+			if ev.Kind == agent.EventTool {
+				var d agent.ToolData
+				json.Unmarshal(ev.Data, &d)
+				if d.State == agent.ToolPending {
+					e.pending = append(e.pending, agent.DecideRequest{IdempotencyKey: fmt.Sprintf("d%d-%s", ev.AgentID, d.CallID), WorkspaceID: ws, AgentID: ev.AgentID, CallID: d.CallID, Allow: true})
+				}
+			}
+			e.mu.Unlock()
+			if ev.Kind == agent.EventStatus {
+				var d agent.StatusData
+				json.Unmarshal(ev.Data, &d)
+				e.mu.Lock()
+				e.state[ev.AgentID] = d.Status
+				e.mu.Unlock()
+			}
+		},
+	}
+	for _, o := range options {
+		o(&opts)
+	}
+	s, err := backend.Open(filepath.Join(t.TempDir(), "x.db"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	e.s = s
+	if _, err := s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := s.Projects.Projects(ws)
+	e.proj = ps[0]
+	return e
+}
+
+func (e *env) wait(id int64, want string) {
+	e.t.Helper()
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		e.mu.Lock()
+		got := e.state[id]
+		todo := e.pending
+		e.pending = nil
+		e.mu.Unlock()
+		if got == want {
+			return
+		}
+		// The test stands in for the owner: every command is allowed.
+		for _, d := range todo {
+			if _, err := e.s.Agents.Decide(d); err != nil {
+				e.t.Fatal(err)
+			}
+		}
+	}
+	e.mu.Lock()
+	got := e.state[id]
+	e.mu.Unlock()
+	e.mu.Lock()
+	log := strings.Join(e.log, "\n")
+	e.mu.Unlock()
+	e.t.Fatalf("agent #%d never reached %q (is %q)\n%s", id, want, got, log)
+}
+
+func (e *env) flush() {
+	e.t.Helper()
+	if !e.s.HookEngine.Flush(15 * time.Second) {
+		e.t.Fatal("the hook engine did not settle")
+	}
+}
+
+var auto = &policy.Policy{Access: "rw", Review: "auto", Commit: "allowed"}
+
+// agentWith starts an agent whose script is the calls, and waits for it to complete.
+func (e *env) agentWith(prompt string, pol *policy.Policy, calls ...llm.ToolCall) agent.Agent {
+	e.t.Helper()
+	e.m.mu.Lock()
+	e.m.calls[prompt] = calls
+	e.m.mu.Unlock()
+	a, err := e.s.Agents.Create(agent.CreateRequest{IdempotencyKey: prompt, WorkspaceID: ws, Prompt: prompt, Provider: "f", Model: "m1", Policy: pol})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.wait(a.ID, agent.StatusComplete)
+	return a
+}
+
+func (e *env) runs() []hook.Run {
+	e.t.Helper()
+	l, err := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return l.Runs
+}
+
+func (e *env) terminate(a agent.Agent) {
+	e.t.Helper()
+	if _, err := e.s.Agents.Terminate(agent.ControlRequest{IdempotencyKey: "t" + a.Title, WorkspaceID: ws, AgentID: a.ID}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.wait(a.ID, agent.StatusTerminated)
+	e.flush()
+}
+
+// The case the feature exists for: an agent ends, and only the caches of the
+// worktrees it created are removed.
+func TestTerminatedAgentLosesOnlyItsWorktreeCaches(t *testing.T) {
+	e := setup(t)
+	wtA1, wtA2 := filepath.Join(e.root, ".worktrees/a1"), filepath.Join(e.root, ".worktrees/a2")
+	wtB := filepath.Join(e.root, ".worktrees/b")
+	a := e.agentWith("agent a", auto,
+		call("1", "bash", map[string]any{"command": "git worktree add -q -b a1 .worktrees/a1 && cd .worktrees && git worktree add -q -b a2 a2"}),
+		call("2", "write_file", map[string]any{"path": ".worktrees/a1/notes.txt", "content": "notes\n"}),
+	)
+	b := e.agentWith("agent b", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b b .worktrees/b"}))
+	if !exists(wtA1) || !exists(wtA2) || !exists(wtB) {
+		t.Fatal("the agents did not make their worktrees")
+	}
+	// A hand-made worktree and the main checkout, which no agent made.
+	wtHand := filepath.Join(e.root, ".worktrees/hand")
+	git(t, e.root, "worktree", "add", "-q", "-b", "hand", wtHand)
+
+	// Builds happened everywhere.
+	for _, d := range []string{wtA1, wtA2, wtB, wtHand, e.root} {
+		write(t, filepath.Join(d, "target/debug/big.bin"), strings.Repeat("x", 1000))
+	}
+	write(t, filepath.Join(wtA1, "src/main.rs"), "fn main() { /* uncommitted */ }\n")
+
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Completing is not enough to lose a cache: follow-ups are common.
+	e.flush()
+	if !exists(filepath.Join(wtA1, "target")) {
+		t.Fatal("an agent that merely completed lost its caches")
+	}
+
+	e.terminate(a)
+
+	if exists(filepath.Join(wtA1, "target")) || exists(filepath.Join(wtA2, "target")) {
+		t.Errorf("the terminated agent's worktree caches stayed: %+v", e.runs())
+	}
+	for _, keep := range []string{
+		filepath.Join(wtB, "target/debug/big.bin"), // another agent's worktree
+		filepath.Join(wtHand, "target/debug/big.bin"),
+		filepath.Join(e.root, "target/debug/big.bin"),
+		filepath.Join(wtA1, "notes.txt"),
+		filepath.Join(wtA1, "src/main.rs"),
+		filepath.Join(wtA2, "Cargo.toml"),
+	} {
+		if !exists(keep) {
+			t.Errorf("%s was removed", keep)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(wtA1, "src/main.rs")); !strings.Contains(string(b), "uncommitted") {
+		t.Error("an uncommitted edit was lost")
+	}
+	runs := e.runs()
+	if len(runs) != 1 || runs[0].Status != hook.RunOK || runs[0].BytesFreed != 2000 || runs[0].Event != hook.AgentTerminated || runs[0].AgentID != a.ID {
+		t.Fatalf("log = %+v", runs)
+	}
+	log, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws})
+	if log.BytesFreed != 2000 {
+		t.Errorf("total freed = %d", log.BytesFreed)
+	}
+
+	// Ending the other agent cleans its own worktree, and only that.
+	e.terminate(b)
+	if exists(filepath.Join(wtB, "target")) {
+		t.Error("agent b's cache stayed")
+	}
+	if !exists(filepath.Join(wtHand, "target")) || !exists(filepath.Join(e.root, "target")) {
+		t.Error("a worktree nobody's agent made was cleaned")
+	}
+}
+
+func TestIdleHookWaitsThenCleansAndActivityCancelsIt(t *testing.T) {
+	e := setup(t)
+	wt := filepath.Join(e.root, ".worktrees/a")
+	a := e.agentWith("idle agent", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b a .worktrees/a"}))
+	write(t, filepath.Join(wt, "target/x"), "12345")
+
+	h, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentIdle, AfterSecs: 24 * 3600, Action: hook.ActionCleanCaches, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent had already completed: its timer is set from its last activity.
+	pending, _ := e.s.Timers.Pending("hook.idle")
+	if len(pending) != 1 || time.Until(pending[0].Due) < 23*time.Hour || time.Until(pending[0].Due) > 24*time.Hour+time.Minute {
+		t.Fatalf("pending timers = %+v", pending)
+	}
+	if n, _ := e.s.Timers.Fire(time.Now().Add(time.Hour)); n != 0 {
+		t.Fatalf("fired %d timers after an hour", n)
+	}
+	e.flush()
+	if !exists(filepath.Join(wt, "target")) {
+		t.Fatal("cleaned before the agent had been idle that long")
+	}
+
+	// New work cancels the rest.
+	if _, err := e.s.Agents.Message(agent.MessageRequest{IdempotencyKey: "m1", WorkspaceID: ws, AgentIDs: []int64{a.ID}, Body: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(a.ID, agent.StatusComplete)
+	e.flush()
+	// It rested again: a fresh timer, a full day from now.
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if p, _ := e.s.Timers.Pending("hook.idle"); len(p) == 1 && time.Until(p[0].Due) > 23*time.Hour {
+			break
+		}
+	}
+	if n, _ := e.s.Timers.Fire(time.Now().Add(25 * time.Hour)); n != 1 {
+		t.Fatalf("fired %d timers after a day", n)
+	}
+	e.flush()
+	if exists(filepath.Join(wt, "target")) {
+		t.Errorf("not cleaned after a day idle: %+v", e.runs())
+	}
+	runs := e.runs()
+	if len(runs) != 1 || runs[0].Event != hook.AgentIdle || runs[0].BytesFreed != 5 || runs[0].HookID != h.ID {
+		t.Fatalf("log = %+v", runs)
+	}
+
+	// A terminated agent's pending timers are gone with it.
+	e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentIdle, AfterSecs: 3600, Action: hook.ActionCleanCaches, Enabled: true})
+	e.terminate(a)
+	if p, _ := e.s.Timers.Pending("hook.idle"); len(p) != 0 {
+		t.Errorf("timers left after termination: %+v", p)
+	}
+}
+
+func TestSharedWorktreeIsKeptWhileAnotherAgentLives(t *testing.T) {
+	e := setup(t)
+	wt := filepath.Join(e.root, ".worktrees/shared")
+	a := e.agentWith("first", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b shared .worktrees/shared"}))
+	// The second agent records the same worktree (it ran the same add on it, e.g. after a prune).
+	b := e.agentWith("second", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -f .worktrees/shared shared"}))
+	_ = b
+	write(t, filepath.Join(wt, "target/x"), "1")
+	e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true})
+	e.terminate(a)
+	if !exists(filepath.Join(wt, "target")) {
+		t.Fatalf("cleaned a worktree a live agent also made: %+v", e.runs())
+	}
+	if r := e.runs(); len(r) != 1 || !strings.Contains(r[0].Message, "still alive") {
+		t.Fatalf("log = %+v", r)
+	}
+}
+
+func TestCommandHookRunsApprovedCommandWithEventInEnvironmentOnly(t *testing.T) {
+	e := setup(t)
+	// A title that would run if it reached the shell as text.
+	a := e.agentWith("$(touch pwned) `touch pwned2`", auto)
+	out := filepath.Join(e.root, "hook-out.txt")
+	cmd := `printf '%s|%s|%s|%s\n' "$XHAOS_EVENT" "$XHAOS_AGENT" "$XHAOS_PROJECT_ROOT" "$XHAOS_AGENT_TITLE" > hook-out.txt`
+	h, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Approved {
+		t.Fatal("a command is approved without the owner saying so")
+	}
+	e.terminate(a)
+	if exists(out) {
+		t.Fatal("an unapproved command ran")
+	}
+	if r := e.runs(); len(r) != 1 || r[0].Status != hook.RunSkipped || !strings.Contains(r[0].Message, "not approved") {
+		t.Fatalf("log = %+v", r)
+	}
+
+	// Approve it, and end another agent.
+	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true}); err == nil {
+		t.Fatal("enabling an unapproved command worked without approval")
+	}
+	if h, err = e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true}); err != nil || !h.Approved {
+		t.Fatalf("approve: %+v %v", h, err)
+	}
+	b := e.agentWith("plain title", auto)
+	e.terminate(b)
+	got, _ := os.ReadFile(out)
+	want := "agent.terminated|" + itoa(b.ID) + "|" + e.root + "|plain title\n"
+	if string(got) != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+	for _, f := range []string{"pwned", "pwned2"} {
+		if exists(filepath.Join(e.root, f)) {
+			t.Fatalf("the agent's title ran as code (%s)", f)
+		}
+	}
+	runs := e.runs()
+	if runs[0].Status != hook.RunOK || runs[0].AgentID != b.ID {
+		t.Fatalf("log = %+v", runs)
+	}
+
+	// Changing the command takes the approval away.
+	h2, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: true})
+	if err != nil || h2.Approved {
+		t.Fatalf("an edited command stayed approved: %+v %v", h2, err)
+	}
+	// Saving the same command again keeps it.
+	h3, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: true, Approve: true})
+	h4, _ := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd + " # edited", Enabled: false})
+	if !h3.Approved || !h4.Approved {
+		t.Fatalf("approval lost without a change: %+v %+v", h3, h4)
+	}
+}
+
+func TestCommandHookGetsNoMoreThanTheAgent(t *testing.T) {
+	e := setup(t)
+	ro := &policy.Policy{Access: "ro", Review: "manual", Commit: "blocked"}
+	a := e.agentWith("read only agent", ro)
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: "touch written.txt", Enabled: true, Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.terminate(a)
+	if exists(filepath.Join(e.root, "written.txt")) {
+		t.Fatal("a read-only agent's hook wrote to the project")
+	}
+	if r := e.runs(); len(r) != 1 || r[0].Status != hook.RunSkipped || !strings.Contains(r[0].Message, "read-only") {
+		t.Fatalf("log = %+v", r)
+	}
+}
+
+func TestCommandHookRunsInTheSandbox(t *testing.T) {
+	if sandbox.ABI() == 0 {
+		t.Skip("no Landlock in this kernel")
+	}
+	e := setup(t, func(o *backend.Options) { o.Sandbox = sandbox.Auto })
+	var dbFile string
+	e.s.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile)
+	dataDir := filepath.Dir(dbFile)
+	a := e.agentWith("sandboxed", auto)
+	cmd := "ls " + dataDir + " > data.txt 2>&1; echo inside > project.txt"
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: cmd, Enabled: true, Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.terminate(a)
+	if b, _ := os.ReadFile(filepath.Join(e.root, "project.txt")); string(b) != "inside\n" {
+		t.Fatalf("the hook could not write to its project: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.root, "data.txt")); !strings.Contains(string(b), "Permission denied") || strings.Contains(string(b), "x.db") {
+		t.Fatalf("the hook could read Xhaos's data folder: %q", b)
+	}
+}
+
+func TestSharedCargoTargetReachesCommands(t *testing.T) {
+	e := setup(t)
+	a := e.agentWith("cargo agent", auto)
+	e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: `echo "[$CARGO_TARGET_DIR]" > cargo.txt`, Enabled: true, Approve: true})
+	if _, err := e.s.Projects.SetSharedCargoTarget(project.SharedTargetRequest{WorkspaceID: ws, ID: e.proj.ID, On: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.terminate(a)
+	got, _ := os.ReadFile(filepath.Join(e.root, "cargo.txt"))
+	if s := strings.TrimSpace(string(got)); !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "/cargo-target]") || s == "[]" {
+		t.Fatalf("CARGO_TARGET_DIR = %q", s)
+	}
+	// Off again: not set (the server's own value, if any, is not passed to commands in the sandbox; here the sandbox is off).
+	if _, err := e.s.Projects.SetSharedCargoTarget(project.SharedTargetRequest{WorkspaceID: ws, ID: e.proj.ID, On: false}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := project.Get(e.s.DB(), ws, e.proj.ID)
+	if p.SharedCargoTarget {
+		t.Fatal("still shared")
+	}
+}
+
+func TestEventsAreEmittedInOrder(t *testing.T) {
+	e := setup(t)
+	var mu sync.Mutex
+	var kinds []string
+	var last hook.Event
+	e.s.HookEngine.Subscribe(func(ev hook.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.AgentID != 0 {
+			kinds = append(kinds, ev.Kind)
+			last = ev
+		}
+	})
+	a := e.agentWith("events agent", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b ev .worktrees/ev"}))
+	e.flush()
+	e.terminate(a)
+	mu.Lock()
+	defer mu.Unlock()
+	got := strings.Join(kinds, ",")
+	want := "agent.created,agent.started,agent.turn_ended,agent.completed,agent.terminated"
+	// The first turn runs tools then answers: more than one running spell, each its own start and end.
+	if !strings.HasPrefix(got, "agent.created,agent.started,") || !strings.HasSuffix(got, "agent.turn_ended,agent.completed,agent.terminated") {
+		t.Fatalf("events = %s\nwant like %s", got, want)
+	}
+	if last.AgentID != a.ID || last.ProjectID != e.proj.ID || last.ProjectRoot != e.root || len(last.Paths.Worktrees) != 1 || last.Paths.Worktrees[0] != filepath.Join(e.root, ".worktrees/ev") {
+		t.Fatalf("terminated event = %+v", last)
+	}
+}
+
+func TestPresetAddsTerminatedAndIdleHooksOnce(t *testing.T) {
+	e := setup(t)
+	added, err := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws})
+	if err != nil || len(added) != 2 {
+		t.Fatalf("preset = %+v %v", added, err)
+	}
+	if added[0].Event != hook.AgentTerminated || added[1].Event != hook.AgentIdle || added[1].AfterSecs != 24*3600 {
+		t.Fatalf("preset = %+v", added)
+	}
+	for _, h := range added {
+		if h.Event == hook.AgentCompleted || !h.Enabled || h.Action != hook.ActionCleanCaches {
+			t.Fatalf("preset hook = %+v", h)
+		}
+	}
+	again, _ := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws})
+	if len(again) != 0 {
+		t.Fatalf("preset added twice: %+v", again)
+	}
+}
+
+func TestSaveRejectsBadHooks(t *testing.T) {
+	e := setup(t)
+	for name, req := range map[string]hook.SaveRequest{
+		"unknown event":             {Event: "agent.exploded", Action: hook.ActionCleanCaches},
+		"unknown action":            {Event: hook.AgentTerminated, Action: "rm"},
+		"command is empty":          {Event: hook.AgentTerminated, Action: hook.ActionCommand},
+		"idle without delay":        {Event: hook.AgentIdle, Action: hook.ActionCleanCaches},
+		"idle too soon":             {Event: hook.AgentIdle, AfterSecs: 5, Action: hook.ActionCleanCaches},
+		"other workspace's project": {Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, ProjectID: 999},
+	} {
+		req.WorkspaceID = ws
+		if _, err := e.s.Hooks.Save(req); err == nil {
+			t.Errorf("%s: saved", name)
+		}
+	}
+	for _, bad := range []string{"", "../x", "/etc", ".git", "a/../b", "$HOME", "src/.git"} {
+		if _, err := e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws, Caches: []hook.CachePath{{Path: bad}}}); err == nil {
+			t.Errorf("cache path %q accepted", bad)
+		}
+	}
+	set, err := e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws, Caches: []hook.CachePath{{Path: "build"}, {Path: "dist/.cache", Requires: "package.json"}}})
+	if err != nil || len(set.Caches) != 2 {
+		t.Fatalf("set caches = %+v %v", set, err)
+	}
+	if set, _ = e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws}); len(set.Caches) != len(hook.DefaultCaches) {
+		t.Fatalf("empty list should restore the defaults: %+v", set)
+	}
+}
+
+func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }

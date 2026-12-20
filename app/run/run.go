@@ -81,6 +81,10 @@ type Runner struct {
 	// OnFinal, when set, receives an agent's final answer when a turn ends
 	// with one (channels use it to report a subagent's result to its parent).
 	OnFinal func(a agent.Agent, answer string)
+	// OnTool, when set, is told after each built-in tool call has run, with
+	// the folder it ran in and its error (nil: it succeeded). The hooks use
+	// it to learn which worktrees and files an agent made (package hook).
+	OnTool func(ws string, a agent.Agent, root string, call tool.Call, err error)
 	// Sandbox confines agents' shell commands (package sandbox).
 	Sandbox sandbox.Config
 	// Guard keeps protected git state as it was around a dangerously allowed
@@ -895,6 +899,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 				out := ""
 				if err == nil {
 					out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					if r.OnTool != nil {
+						r.OnTool(ws, a, root, call, err)
+					}
 				}
 				if d.Run != "" {
 					out = "Allowed via MCP; Xhaos ran its own command for it instead of yours:\n" + d.Run + "\n\n" + out
