@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,6 +46,9 @@ func (s *Service) Hooks(workspaceID string) (Overview, error) {
 	set, err := settingsOf(s.db, workspaceID)
 	if err != nil {
 		return Overview{}, err
+	}
+	for i := range hooks {
+		hooks[i] = s.decorate(hooks[i])
 	}
 	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches}, nil
 }
@@ -176,8 +180,9 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand && hash == "" {
 			req.Enabled = false
 		}
-		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, enabled = ?, approved_hash = ? WHERE id = ?`,
-			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, id); err != nil {
+		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, enabled = ?, approved_hash = ?,
+			approved_files = CASE WHEN ? = '' THEN '' ELSE approved_files END WHERE id = ?`,
+			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, hash, id); err != nil {
 			return Hook{}, err
 		}
 		s.forget(old)
@@ -187,7 +192,7 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		return h, err
 	}
 	s.catchUp(h)
-	return h, nil
+	return s.decorate(h), nil
 }
 
 func (s *Service) forget(h Hook) {
@@ -225,11 +230,23 @@ func (s *Service) SetEnabled(req EnableRequest) (Hook, error) {
 	if err != nil {
 		return h, err
 	}
-	if req.Enabled && h.Action == ActionCommand && !h.Approved && !req.Approve {
-		return h, fmt.Errorf("%w: approve the command to turn this hook on", apperr.Invalid)
+	if req.Enabled && h.Action == ActionCommand && !req.Approve {
+		if !h.Approved {
+			return h, fmt.Errorf("%w: approve the command to turn this hook on", apperr.Invalid)
+		}
+		if d := s.decorate(h).Changed; len(d) > 0 {
+			return h, fmt.Errorf("%w: a script changed since you approved it (%s): approve the hook again", apperr.Invalid, strings.Join(d, ", "))
+		}
 	}
 	if req.Enabled && h.Action == ActionCommand && req.Approve {
-		if _, err := s.db.Exec(`UPDATE hooks SET approved_hash = ? WHERE id = ?`, hashCommand(h.Command), h.ID); err != nil {
+		// The approval is of the command text and of the content of the
+		// scripts it names, in each project folder it can run in.
+		files := Fingerprints{}
+		for _, root := range s.rootsOf(h) {
+			files[root] = scriptSet(root, h.Command)
+		}
+		raw, _ := json.Marshal(files)
+		if _, err := s.db.Exec(`UPDATE hooks SET approved_hash = ?, approved_files = ? WHERE id = ?`, hashCommand(h.Command), string(raw), h.ID); err != nil {
 			return h, err
 		}
 	}
@@ -242,8 +259,60 @@ func (s *Service) SetEnabled(req EnableRequest) (Hook, error) {
 	h, err = getHook(s.db, req.WorkspaceID, req.ID)
 	if err == nil {
 		s.catchUp(h)
+		h = s.decorate(h)
 	}
 	return h, err
+}
+
+// rootsOf lists the project folders a command hook can run in.
+func (s *Service) rootsOf(h Hook) []string {
+	if h.ProjectID != 0 {
+		if p, err := project.Get(s.db, h.WorkspaceID, h.ProjectID); err == nil {
+			return []string{p.Path}
+		}
+		return nil
+	}
+	list, _ := project.NewService(s.db).Projects(h.WorkspaceID)
+	roots := make([]string, 0, len(list))
+	for _, p := range list {
+		roots = append(roots, p.Path)
+	}
+	return roots
+}
+
+// decorate fills in the scripts a command hook names now and, once it is
+// approved, the ones that differ from the approval.
+func (s *Service) decorate(h Hook) Hook {
+	if h.Action != ActionCommand {
+		return h
+	}
+	seen, changed := map[string]bool{}, map[string]bool{}
+	var approved Fingerprints
+	if h.Approved {
+		approved = approvedFiles(s.db, h.ID)
+	}
+	for _, root := range s.rootsOf(h) {
+		now := scriptSet(root, h.Command)
+		for f := range now {
+			seen[f] = true
+		}
+		if h.Approved {
+			for _, d := range scriptDiff(approved[root], now) {
+				changed[d] = true
+			}
+		}
+	}
+	h.Scripts, h.Changed = keysOf(seen), keysOf(changed)
+	return h
+}
+
+func keysOf(m map[string]bool) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // DeleteRequest names a hook.
@@ -263,51 +332,6 @@ func (s *Service) Delete(req DeleteRequest) error {
 	}
 	s.forget(h)
 	return nil
-}
-
-// PresetRequest adds the suggested cache-cleaning hooks.
-type PresetRequest struct {
-	WorkspaceID string `json:"workspaceId"`
-	ProjectID   int64  `json:"projectId"` // 0: every project
-	// IdleHours is how long a completed agent rests before its caches go
-	// (0: 24).
-	IdleHours int64 `json:"idleHours,omitempty"`
-}
-
-// AddCachePreset adds the two hooks that keep build caches from piling up:
-// clean when an agent is terminated, and when an agent has been idle for a
-// while. It does not clean when an agent merely completes, because the owner
-// often sends a completed agent a follow-up. Hooks of the preset that already
-// exist are left as they are.
-func (s *Service) AddCachePreset(req PresetRequest) ([]Hook, error) {
-	hours := req.IdleHours
-	if hours == 0 {
-		hours = 24
-	}
-	existing, err := listHooks(s.db, `workspace_id = ? AND action = ? AND project_id = ?`, req.WorkspaceID, ActionCleanCaches, req.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	var added []Hook
-	for _, want := range []SaveRequest{
-		{Event: AgentTerminated, Name: "Clean build caches when an agent is terminated"},
-		{Event: AgentIdle, AfterSecs: hours * 3600, Name: fmt.Sprintf("Clean build caches after an agent has been idle for %s", FormatAfter(hours*3600))},
-	} {
-		dup := false
-		for _, h := range existing {
-			dup = dup || h.Event == want.Event
-		}
-		if dup {
-			continue
-		}
-		want.WorkspaceID, want.ProjectID, want.Action, want.Enabled = req.WorkspaceID, req.ProjectID, ActionCleanCaches, true
-		h, err := s.Save(want)
-		if err != nil {
-			return added, err
-		}
-		added = append(added, h)
-	}
-	return added, nil
 }
 
 // RunsRequest asks for the log.

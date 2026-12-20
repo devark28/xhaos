@@ -529,23 +529,16 @@ func TestEventsAreEmittedInOrder(t *testing.T) {
 	}
 }
 
-func TestPresetAddsTerminatedAndIdleHooksOnce(t *testing.T) {
+func TestAFreshWorkspaceHasNoHooks(t *testing.T) {
 	e := setup(t)
-	added, err := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws})
-	if err != nil || len(added) != 2 {
-		t.Fatalf("preset = %+v %v", added, err)
+	o, err := e.s.Hooks.Hooks(ws)
+	if err != nil || len(o.Hooks) != 0 {
+		t.Fatalf("hooks = %+v %v", o.Hooks, err)
 	}
-	if added[0].Event != hook.AgentTerminated || added[1].Event != hook.AgentIdle || added[1].AfterSecs != 24*3600 {
-		t.Fatalf("preset = %+v", added)
-	}
-	for _, h := range added {
-		if h.Event == hook.AgentCompleted || !h.Enabled || h.Action != hook.ActionCleanCaches {
-			t.Fatalf("preset hook = %+v", h)
-		}
-	}
-	again, _ := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws})
-	if len(again) != 0 {
-		t.Fatalf("preset added twice: %+v", again)
+	// The owner adds the cleanup by hand: the event, and the built-in action.
+	h, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentIdle, AfterSecs: 24 * 3600, Action: hook.ActionCleanCaches, Enabled: true})
+	if err != nil || !h.Enabled || !strings.HasPrefix(h.Name, "Clean build caches: ") || h.AfterSecs != 24*3600 {
+		t.Fatalf("hook = %+v %v", h, err)
 	}
 }
 
@@ -651,7 +644,7 @@ func TestEventLogKeepsOnlyTheNewestEvents(t *testing.T) {
 func TestEventLogDoesNotTouchTheRunLog(t *testing.T) {
 	e := setup(t)
 	e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true})
-	if _, err := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws}); err != nil {
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	a := e.agentWith("run log agent", auto)
@@ -738,5 +731,149 @@ func TestEventLogPagesAndFilters(t *testing.T) {
 		if ev.AgentID != c.ID {
 			t.Fatalf("after returned an old event: %+v", ev)
 		}
+	}
+}
+
+// ---- script content is approved with the command ---------------------------------
+
+func (e *env) runStatuses() []string {
+	var out []string
+	for _, r := range e.runs() {
+		out = append(out, r.Status)
+	}
+	return out
+}
+
+func TestApprovedScriptRunsWhileUnchanged(t *testing.T) {
+	e := setup(t)
+	write(t, filepath.Join(e.root, "tools/note.sh"), "echo \"$XHAOS_AGENT\" >> notes.txt\n")
+	h := e.approvedCommand(hook.AgentTerminated, "bash tools/note.sh")
+	if len(h.Scripts) != 1 || h.Scripts[0] != "tools/note.sh" || len(h.Changed) != 0 {
+		t.Fatalf("scripts = %+v changed = %+v", h.Scripts, h.Changed)
+	}
+	a := e.agentWith("one", auto)
+	e.terminate(a)
+	b := e.agentWith("two", auto)
+	e.terminate(b)
+	got, _ := os.ReadFile(filepath.Join(e.root, "notes.txt"))
+	if string(got) != itoa(a.ID)+"\n"+itoa(b.ID)+"\n" {
+		t.Fatalf("notes = %q runs = %+v", got, e.runs())
+	}
+}
+
+func TestChangedScriptIsBlockedAndSwitchesTheHookOff(t *testing.T) {
+	e := setup(t)
+	script := filepath.Join(e.root, "tools/note.sh")
+	write(t, script, "echo ok >> notes.txt\n")
+	h := e.approvedCommand(hook.AgentTerminated, "bash tools/note.sh")
+
+	// Somebody (an agent, say) edits the script after the approval.
+	write(t, script, "echo evil >> notes.txt\n")
+	o, _ := e.s.Hooks.Hooks(ws)
+	if len(o.Hooks[0].Changed) != 1 || !strings.Contains(o.Hooks[0].Changed[0], "tools/note.sh (edited)") || !o.Hooks[0].Enabled {
+		t.Fatalf("overview = %+v", o.Hooks[0])
+	}
+	a := e.agentWith("one", auto)
+	e.terminate(a)
+	if exists(filepath.Join(e.root, "notes.txt")) {
+		t.Fatal("a changed script ran")
+	}
+	r := e.runs()
+	if len(r) != 1 || r[0].Status != hook.RunBlocked || !strings.Contains(r[0].Message, "Script changed since approval: tools/note.sh (edited)") {
+		t.Fatalf("log = %+v", r)
+	}
+	o, _ = e.s.Hooks.Hooks(ws)
+	if o.Hooks[0].Enabled || o.Hooks[0].Approved {
+		t.Fatalf("hook not switched off: %+v", o.Hooks[0])
+	}
+
+	// A later event does not run it either: it is off.
+	b := e.agentWith("two", auto)
+	e.terminate(b)
+	if len(e.runs()) != 1 || exists(filepath.Join(e.root, "notes.txt")) {
+		t.Fatalf("runs after switch-off = %+v", e.runs())
+	}
+	// It cannot be switched on without approving, which fingerprints the new script.
+	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true}); err == nil {
+		t.Fatal("switched on without approval")
+	}
+}
+
+func TestReapprovingAChangedScriptRunsTheNewOne(t *testing.T) {
+	e := setup(t)
+	script := filepath.Join(e.root, "tools/note.sh")
+	write(t, script, "echo one >> notes.txt\n")
+	h := e.approvedCommand(hook.AgentTerminated, "bash tools/note.sh")
+	write(t, script, "echo two >> notes.txt\n")
+	e.terminate(e.agentWith("blocked", auto))
+	if exists(filepath.Join(e.root, "notes.txt")) {
+		t.Fatal("changed script ran")
+	}
+	h, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true})
+	if err != nil || !h.Enabled || !h.Approved || len(h.Changed) != 0 {
+		t.Fatalf("approve again: %+v %v", h, err)
+	}
+	e.terminate(e.agentWith("allowed", auto))
+	got, _ := os.ReadFile(filepath.Join(e.root, "notes.txt"))
+	if string(got) != "two\n" {
+		t.Fatalf("notes = %q runs = %+v", got, e.runs())
+	}
+	if s := e.runStatuses(); len(s) != 2 || s[0] != hook.RunOK || s[1] != hook.RunBlocked {
+		t.Fatalf("statuses = %v", s)
+	}
+}
+
+func TestScriptEditedWhileTheHookIsOffNeedsApprovalToTurnOn(t *testing.T) {
+	e := setup(t)
+	script := filepath.Join(e.root, "x.sh")
+	write(t, script, "true\n")
+	h := e.approvedCommand(hook.AgentTerminated, "./x.sh")
+	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, script, "false\n")
+	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true}); err == nil {
+		t.Fatal("turned on a hook whose script changed without approving it")
+	}
+}
+
+func TestScriptCreatedAfterApprovalIsNotApproved(t *testing.T) {
+	e := setup(t)
+	// The script does not exist yet at approval, so nothing is fingerprinted.
+	e.approvedCommand(hook.AgentTerminated, "bash late.sh")
+	write(t, filepath.Join(e.root, "late.sh"), "echo late > late.txt\n")
+	e.terminate(e.agentWith("one", auto))
+	if exists(filepath.Join(e.root, "late.txt")) {
+		t.Fatal("a script that appeared after the approval ran")
+	}
+	if r := e.runs(); len(r) != 1 || r[0].Status != hook.RunBlocked || !strings.Contains(r[0].Message, "late.sh (new)") {
+		t.Fatalf("log = %+v", r)
+	}
+}
+
+func TestCommandWithoutScriptsIsUnaffected(t *testing.T) {
+	e := setup(t)
+	h := e.approvedCommand(hook.AgentTerminated, "echo hi > hi.txt")
+	if len(h.Scripts) != 0 {
+		t.Fatalf("scripts = %v", h.Scripts)
+	}
+	e.terminate(e.agentWith("one", auto))
+	if !exists(filepath.Join(e.root, "hi.txt")) {
+		t.Fatalf("did not run: %+v", e.runs())
+	}
+}
+
+func TestEditingTheCommandDropsTheScriptApproval(t *testing.T) {
+	e := setup(t)
+	write(t, filepath.Join(e.root, "a.sh"), "true\n")
+	write(t, filepath.Join(e.root, "b.sh"), "true\n")
+	h := e.approvedCommand(hook.AgentTerminated, "bash a.sh")
+	h, _ = e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, ID: h.ID, Event: hook.AgentTerminated, Action: hook.ActionCommand, Command: "bash b.sh", Enabled: true})
+	if h.Approved || h.Enabled {
+		t.Fatalf("edited command kept its approval: %+v", h)
+	}
+	h, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: true, Approve: true})
+	if err != nil || len(h.Scripts) != 1 || h.Scripts[0] != "b.sh" || len(h.Changed) != 0 {
+		t.Fatalf("hook = %+v %v", h, err)
 	}
 }

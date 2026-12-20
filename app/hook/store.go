@@ -25,6 +25,7 @@ const (
 	RunOK      = "ok"
 	RunFailed  = "failed"
 	RunSkipped = "skipped" // nothing to do, or not allowed to run (see Message)
+	RunBlocked = "blocked" // a command hook's script changed since the owner approved it
 )
 
 // Hook says: when Event happens (in Project, or anywhere in the workspace),
@@ -45,7 +46,13 @@ type Hook struct {
 	// Approved: the owner approved this very command (a command hook never
 	// runs otherwise, and its Enabled is false until then). Changing the
 	// command clears it and turns the hook off.
-	Approved  bool      `json:"approved"`
+	Approved bool `json:"approved"`
+	// Scripts are the files in the project that the command names as scripts
+	// (see scripts.go): approving the command approves their content too.
+	// Changed lists those that differ from what was approved; the hook does
+	// not run (and switches itself off) until it is approved again.
+	Scripts   []string  `json:"scripts,omitempty"`
+	Changed   []string  `json:"changed,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -104,6 +111,7 @@ CREATE TABLE IF NOT EXISTS hooks (
 	command       TEXT NOT NULL DEFAULT '',
 	enabled       INTEGER NOT NULL DEFAULT 1,
 	approved_hash TEXT NOT NULL DEFAULT '',
+	approved_files TEXT NOT NULL DEFAULT '',
 	created_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS hooks_by_event ON hooks (workspace_id, event);
@@ -159,6 +167,10 @@ func Migrate(db *sql.DB) error {
 	if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN event_log INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
+	// hooks from an earlier build of this branch have no approved_files.
+	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN approved_files TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
 	return nil
 }
 
@@ -175,6 +187,16 @@ const maxTouched = 500
 func hashCommand(c string) string {
 	sum := sha256.Sum256([]byte(c))
 	return hex.EncodeToString(sum[:])
+}
+
+// approvedFiles reads the script fingerprints saved with a hook's approval.
+func approvedFiles(q sqlitedb.Querier, id int64) Fingerprints {
+	var raw string
+	fp := Fingerprints{}
+	if q.QueryRow(`SELECT approved_files FROM hooks WHERE id = ?`, id).Scan(&raw) == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &fp)
+	}
+	return fp
 }
 
 const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at FROM hooks`

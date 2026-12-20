@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -26,11 +27,21 @@ import (
 // Nothing of the event is put into the command text. It reaches the command
 // as environment variables only, so a title or a path cannot become code.
 func (e *Engine) command(ctx context.Context, h Hook, ev Event) (status, msg string) {
+	// The hook may have been edited, turned off or deleted since the event
+	// was queued: what runs is what is approved now.
+	if cur, err := getHook(e.db, h.WorkspaceID, h.ID); err != nil || !cur.Enabled || cur.Command != h.Command {
+		return RunSkipped, "The hook was changed, turned off or deleted before it ran."
+	}
 	if !h.Approved {
 		return RunSkipped, "The command is not approved: open the hook and approve it."
 	}
 	if ev.ProjectRoot == "" {
 		return RunSkipped, "The agent has no project folder to run in."
+	}
+	// Approval covers the scripts the command names, by content.
+	if diff := scriptDiff(approvedFiles(e.db, h.ID)[ev.ProjectRoot], scriptSet(ev.ProjectRoot, h.Command)); len(diff) > 0 {
+		e.revoke(h)
+		return RunBlocked, "Script changed since approval: " + strings.Join(diff, ", ") + ". Not run. The hook is switched off: read the script, then switch the hook on to approve it again."
 	}
 	a, err := e.agents.Get(ev.WorkspaceID, ev.AgentID)
 	if err != nil {
@@ -49,6 +60,18 @@ func (e *Engine) command(ctx context.Context, h Hook, ev Event) (status, msg str
 		return RunFailed, err.Error()
 	}
 	return RunOK, out
+}
+
+// revoke switches a command hook off and takes its approval away, so that
+// it needs the owner again.
+func (e *Engine) revoke(h Hook) {
+	if _, err := e.db.Exec(`UPDATE hooks SET enabled = 0, approved_hash = '', approved_files = '' WHERE id = ?`, h.ID); err != nil {
+		slog.Warn("hook: switch off", "hook", h.ID, "err", err)
+		return
+	}
+	if h.Event == AgentIdle {
+		e.ForgetIdle(h.WorkspaceID, h.ID)
+	}
 }
 
 // envLimit bounds one variable, which the kernel limits to 128 KiB.
