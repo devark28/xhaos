@@ -114,3 +114,38 @@ func TestPagesGetLongToolOutputWhenOpened(t *testing.T) {
 		t.Errorf("full page: %+v", c)
 	}
 }
+
+// A call still waiting for the owner comes with the snapshot even when it is
+// older than the page, whatever its ID looks like; one answered since does not.
+func TestSnapshotCarriesOnlyUnansweredOldCalls(t *testing.T) {
+	s, _, _ := open(t)
+	store := agent.NewStore(s.DB(), nil)
+	a := mustCreate(t, s, agent.CreateRequest{IdempotencyKey: "a", Prompt: "Long"})
+	tool := func(id, state string) {
+		t.Helper()
+		if err := store.RecordTool(ws, a.ID, agent.ToolData{CallID: id, Name: "bash", Effect: "exec", Summary: "x", State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool("answered", agent.ToolPending)
+	tool(`we"ird\id`, agent.ToolPending)
+	tool("done-old", agent.ToolPending)
+	tool("answered", agent.ToolDone)
+	tool("done-old", agent.ToolAllowed)
+	for range agent.TranscriptPage + 10 {
+		if err := store.Append(ws, a.ID, agent.MessageData{From: agent.FromAgent, Body: "more"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetStatus(ws, a.ID, agent.StatusAttention); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Agents.Snapshot(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toolsOf(t, snap.Transcript, a.ID)
+	if len(got) != 1 || len(got[`we"ird\id`]) != 1 {
+		t.Errorf("tool calls in the snapshot: %v, want only the unanswered one", got)
+	}
+}
