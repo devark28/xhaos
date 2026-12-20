@@ -85,8 +85,9 @@ func (s *Service) Ask(req AskRequest) (Answer, error) {
 		}
 	}
 	turn := llm.Turn{Model: req.Model, System: system, Messages: []llm.Message{{Role: "user", Text: digest + "\n\nQuestion: " + q}}}
+	began := time.Now()
 	res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-	s.Usage.Call(usage.Call{WorkspaceID: req.WorkspaceID, Provider: req.Provider, Kind: p.Kind, Model: req.Model, Purpose: usage.Btw, Result: res, Err: err})
+	s.Usage.Call(usage.Call{WorkspaceID: req.WorkspaceID, Provider: req.Provider, Kind: p.Kind, Model: req.Model, Purpose: usage.Btw, Started: began, Result: res, Err: err})
 	if le, ok := llm.AsLimit(err); ok {
 		return Answer{}, fmt.Errorf("%w: %s", apperr.Invalid, le.Error())
 	}

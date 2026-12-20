@@ -283,3 +283,28 @@ func TestMessagesNameTheOwnerSWords(t *testing.T) {
 		}
 	}
 }
+
+// A call that began before the limit was recorded (a title still in flight
+// when the turn was refused) succeeds afterwards: that does not lift the
+// block. A call that began after it does.
+func TestSuccessOfACallStartedBeforeTheBlockDoesNotLiftIt(t *testing.T) {
+	r := newRig(t)
+	began := r.now
+	r.now = r.now.Add(time.Second)
+	r.s.Observe(call(llm.Result{}, &llm.LimitError{Window: llm.WindowSevenDay, ResetsAt: weekly}))
+
+	r.now = r.now.Add(time.Second)
+	late := call(llm.Result{InputTokens: 5, OutputTokens: 5}, nil)
+	late.Started = began
+	r.s.Observe(late)
+	if r.s.Check("ws", "p1", "claude-opus-5-5") == nil {
+		t.Fatal("a call that began before the block lifted it")
+	}
+
+	late.Started = r.now
+	r.now = r.now.Add(time.Second)
+	r.s.Observe(late)
+	if r.s.Check("ws", "p1", "claude-opus-5-5") != nil {
+		t.Fatal("a call that began after the block did not lift it")
+	}
+}

@@ -724,8 +724,9 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 				return
 			}
 		}
+		began := time.Now()
 		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
-		r.count(ws, a, kind, usage.Turn, res, err)
+		r.count(ws, a, kind, usage.Turn, began, res, err)
 		if err != nil {
 			if ctx.Err() != nil {
 				r.stopped(ws, id)
@@ -1157,8 +1158,9 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 		}
 		pieces = pieces[took:]
 		turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Compaction, res, err)
+		r.count(ws, a, kind, usage.Compaction, began, res, err)
 		if err != nil {
 			return err
 		}
@@ -1298,8 +1300,8 @@ type LimitGate interface {
 
 // count records a call's tokens and tells the usage observer how the call
 // ended (a failed count is logged, never fatal).
-func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, res llm.Result, err error) {
-	r.Usage.Call(usage.Call{WorkspaceID: ws, AgentID: a.ID, Provider: a.Provider, Kind: kind, Model: a.Model, Purpose: purpose, Result: res, Err: err})
+func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, began time.Time, res llm.Result, err error) {
+	r.Usage.Call(usage.Call{WorkspaceID: ws, AgentID: a.ID, Provider: a.Provider, Kind: kind, Model: a.Model, Purpose: purpose, Started: began, Result: res, Err: err})
 }
 
 // limited reports whether err is a used-up limit, and the owner's words for it.
@@ -1347,8 +1349,9 @@ func (r *Runner) maybeTitle(ws string, a agent.Agent, adapter llm.Adapter, creds
 		ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 		defer cancel()
 		turn := llm.Turn{Model: a.Model, System: titler, Small: true, Purpose: "title", Messages: []llm.Message{{Role: "user", Text: "Write a title for this task in 6 to 12 words: plain words saying what will be done, no quotes, no trailing period.\n\nTask:\n" + clipText(task, 3000)}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Title, res, err)
+		r.count(ws, a, kind, usage.Title, began, res, err)
 		if err != nil {
 			slog.Info("run: title", "agent", a.ID, "err", err)
 			return

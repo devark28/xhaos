@@ -316,12 +316,19 @@ func (s *Service) Observe(c usage.Call) {
 	}
 }
 
+// beganBefore reports whether the call started before b was recorded: such a
+// call (a title still in flight when the turn hit the limit) is no proof the
+// limit is gone, so its success does not lift the block.
+func beganBefore(c usage.Call, b *Block) bool {
+	return !c.Started.IsZero() && c.Started.Before(b.At)
+}
+
 func (s *Service) clearBlockOnSuccess(c usage.Call) {
 	if c.Err != nil {
 		return
 	}
 	st, ok := s.load(c.WorkspaceID, c.Provider)
-	if !ok || st.Block == nil {
+	if !ok || st.Block == nil || beganBefore(c, st.Block) {
 		return
 	}
 	st.Block = nil
@@ -428,7 +435,7 @@ func (s *Service) update(c usage.Call, lim *llm.Limits, le *llm.LimitError, now 
 	}
 	if le != nil {
 		events = append(events, s.reach(&st, c, le, now)...)
-	} else if c.Err == nil && !blocked && st.Block != nil {
+	} else if c.Err == nil && !blocked && st.Block != nil && !beganBefore(c, st.Block) {
 		st.Block = nil // a call went through: nothing blocks it now
 	}
 	s.save(ws, st)

@@ -112,6 +112,9 @@ type Call struct {
 	Model        string
 	Purpose      string
 	Result       llm.Result
+	// Started is when the call began (zero: unknown). A call that began before
+	// a limit was recorded says nothing about whether that limit still holds.
+	Started time.Time
 	// Err is how the call failed, nil when it did not.
 	Err error
 	// Cost is what the call cost in USD; nil when it cannot be priced.
