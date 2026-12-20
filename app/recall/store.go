@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/sqlitedb"
 )
 
@@ -20,11 +21,24 @@ CREATE TABLE IF NOT EXISTS chunks (
 	seq          INTEGER NOT NULL,
 	part         INTEGER NOT NULL,
 	role         TEXT NOT NULL,
+	kind         TEXT NOT NULL, -- see Kinds
+	tool         TEXT NOT NULL, -- the tool a call made or a result answers
 	at           TEXT NOT NULL,
 	text         TEXT NOT NULL,
 	UNIQUE (workspace_id, seq, part)
 );
 CREATE INDEX IF NOT EXISTS chunks_by_agent ON chunks (workspace_id, agent_id, seq);
+CREATE INDEX IF NOT EXISTS chunks_by_seq ON chunks (workspace_id, seq);
+CREATE INDEX IF NOT EXISTS chunks_by_at ON chunks (workspace_id, at);
+-- calls names the tool of each call, so its result (a later message) gets
+-- its kind: ask_user's output is an answer, bash's a result.
+CREATE TABLE IF NOT EXISTS calls (
+	workspace_id TEXT NOT NULL,
+	agent_id     INTEGER NOT NULL,
+	call_id      TEXT NOT NULL,
+	tool         TEXT NOT NULL,
+	PRIMARY KEY (workspace_id, agent_id, call_id)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id');
 CREATE TABLE IF NOT EXISTS vectors (
 	chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id),
@@ -47,6 +61,7 @@ type Store struct {
 
 	rrfK, candidates int     // fusion: see SetFusion
 	kwWeight         float32 // fusion: see SetFusion
+	recency          float32 // fusion: see SetFusion
 }
 
 // vectors are one workspace's embedded chunks, for the scan.
@@ -54,7 +69,28 @@ type vectors struct {
 	ids    []int64
 	agents []int64
 	seqs   []int64
+	kinds  []uint8 // index in Kinds
 	vecs   []Vec
+}
+
+func (v *vectors) add(id, agent, seq int64, kind string, vec Vec) {
+	v.ids, v.agents, v.seqs, v.kinds, v.vecs = append(v.ids, id), append(v.agents, agent), append(v.seqs, seq), append(v.kinds, codeOf(kind)), append(v.vecs, vec)
+}
+
+var kindCode = map[string]uint8{}
+
+// codeOf is kind's index in Kinds (past them for a kind it does not know).
+func codeOf(kind string) uint8 {
+	if c, ok := kindCode[kind]; ok {
+		return c
+	}
+	return uint8(len(Kinds))
+}
+
+func init() {
+	for i, k := range Kinds {
+		kindCode[k] = uint8(i)
+	}
 }
 
 // OpenStore opens (creating) recall.db at path. model is the embedding
@@ -65,7 +101,7 @@ func OpenStore(path, model string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate recall: %w", err)
 	}
@@ -75,10 +111,33 @@ func OpenStore(path, model string) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{db: db, cache: map[string]*vectors{}, model: model, rrfK: rrfK, candidates: candidates, kwWeight: keywordWeight}, nil
+	return &Store{db: db, cache: map[string]*vectors{}, model: model, rrfK: rrfK, candidates: candidates, kwWeight: keywordWeight, recency: recencyWeight}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// schemaVersion is recall.db's layout. Everything in it is derived from the
+// event logs, so an older layout is dropped and indexed again, not altered.
+const schemaVersion = 2
+
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v != schemaVersion {
+		for _, t := range []string{"chunks_fts", "vectors", "calls", "chunks", "progress"} {
+			if _, err := db.Exec(`DROP TABLE IF EXISTS ` + t); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
+	return err
+}
 
 // Chunk is a stored piece of a message.
 type Chunk struct {
@@ -87,6 +146,8 @@ type Chunk struct {
 	Seq   int64     `json:"seq"`
 	Part  int       `json:"part"`
 	Role  string    `json:"role"`
+	Kind  string    `json:"kind"`
+	Tool  string    `json:"tool,omitempty"`
 	At    time.Time `json:"at"`
 	Text  string    `json:"text"`
 }
@@ -95,8 +156,8 @@ type Chunk struct {
 // message indexed before (a restart mid-batch) is skipped.
 func (s *Store) add(tx *sql.Tx, ws string, agentID, seq int64, at time.Time, pieces []Piece) error {
 	for _, p := range pieces {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO chunks (workspace_id, agent_id, seq, part, role, at, text) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			ws, agentID, seq, p.Part, p.Role, sqlitedb.Stamp(at), p.Text)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO chunks (workspace_id, agent_id, seq, part, role, kind, tool, at, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ws, agentID, seq, p.Part, p.Role, p.Kind, p.Tool, sqlitedb.Stamp(at), p.Text)
 		if err != nil {
 			return err
 		}
@@ -111,10 +172,32 @@ func (s *Store) add(tx *sql.Tx, ws string, agentID, seq int64, at time.Time, pie
 	return nil
 }
 
+// addCalls remembers the tools of an agent's calls, for their results.
+func (s *Store) addCalls(tx *sql.Tx, ws string, agentID int64, calls []llm.ToolCall) error {
+	for _, c := range calls {
+		if c.ID == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO calls (workspace_id, agent_id, call_id, tool) VALUES (?, ?, ?, ?)`, ws, agentID, c.ID, c.Name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// toolOf names the tool of one of the agent's calls ("" if unknown).
+func toolOf(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, ws string, agentID int64, callID string) string {
+	var tool string
+	q.QueryRow(`SELECT tool FROM calls WHERE workspace_id = ? AND agent_id = ? AND call_id = ?`, ws, agentID, callID).Scan(&tool)
+	return tool
+}
+
 // pending returns up to limit chunks of ws without a vector, newest first:
 // those after start_seq, or all with backfill.
 func (s *Store) pending(ws string, backfill bool, limit int) ([]Chunk, error) {
-	rows, err := s.db.Query(`SELECT c.id, c.agent_id, c.seq, c.role, c.text FROM chunks c
+	rows, err := s.db.Query(`SELECT c.id, c.agent_id, c.seq, c.kind, c.text FROM chunks c
 		JOIN progress p ON p.workspace_id = c.workspace_id
 		LEFT JOIN vectors v ON v.chunk_id = c.id
 		WHERE c.workspace_id = ? AND v.chunk_id IS NULL AND (? OR c.seq > p.start_seq)
@@ -126,7 +209,7 @@ func (s *Store) pending(ws string, backfill bool, limit int) ([]Chunk, error) {
 	var out []Chunk
 	for rows.Next() {
 		var c Chunk
-		if err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Role, &c.Text); err != nil {
+		if err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Kind, &c.Text); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -155,7 +238,7 @@ func (s *Store) putVectors(ws, model string, chunks []Chunk, vecs [][]float32) e
 	defer s.mu.Unlock()
 	if c := s.cache[ws]; c != nil {
 		for i, ch := range chunks {
-			c.ids, c.agents, c.seqs, c.vecs = append(c.ids, ch.ID), append(c.agents, ch.Agent), append(c.seqs, ch.Seq), append(c.vecs, qs[i])
+			c.add(ch.ID, ch.Agent, ch.Seq, ch.Kind, qs[i])
 		}
 	}
 	return nil
@@ -168,7 +251,7 @@ func (s *Store) loaded(ws string) (*vectors, error) {
 	if c := s.cache[ws]; c != nil {
 		return c, nil
 	}
-	rows, err := s.db.Query(`SELECT c.id, c.agent_id, c.seq, v.vec FROM vectors v JOIN chunks c ON c.id = v.chunk_id WHERE c.workspace_id = ? ORDER BY c.id`, ws)
+	rows, err := s.db.Query(`SELECT c.id, c.agent_id, c.seq, c.kind, v.vec FROM vectors v JOIN chunks c ON c.id = v.chunk_id WHERE c.workspace_id = ? ORDER BY c.id`, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -176,11 +259,12 @@ func (s *Store) loaded(ws string) (*vectors, error) {
 	c := &vectors{}
 	for rows.Next() {
 		var id, agent, seq int64
+		var kind string
 		var blob []byte
-		if err := rows.Scan(&id, &agent, &seq, &blob); err != nil {
+		if err := rows.Scan(&id, &agent, &seq, &kind, &blob); err != nil {
 			return nil, err
 		}
-		c.ids, c.agents, c.seqs, c.vecs = append(c.ids, id), append(c.agents, agent), append(c.seqs, seq), append(c.vecs, decode(blob))
+		c.add(id, agent, seq, kind, decode(blob))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -198,12 +282,67 @@ func (sc Scope) allows(agent, seq int64) bool {
 	return ok && (upTo == 0 || seq <= upTo)
 }
 
-func (sc Scope) ids() []any {
-	out := make([]any, 0, len(sc))
-	for id := range sc {
-		out = append(out, id)
+// Filter narrows a search to a seq range and some kinds.
+type Filter struct {
+	From, To int64           // seqs, inclusive; 0: open
+	Kinds    map[string]bool // nil or empty: every kind
+}
+
+func (f Filter) allows(seq int64, kind string) bool {
+	return (f.From == 0 || seq >= f.From) && (f.To == 0 || seq <= f.To) && (len(f.Kinds) == 0 || f.Kinds[kind])
+}
+
+// where is the SQL condition (on chunks c) for the scope and filter, with
+// its arguments.
+func where(ws string, sc Scope, f Filter) (string, []any) {
+	cond := []string{"c.workspace_id = ?"}
+	args := []any{ws}
+	var all []any
+	var bounded []string
+	for id, upTo := range sc {
+		if upTo == 0 {
+			all = append(all, id)
+		} else {
+			bounded = append(bounded, "(c.agent_id = ? AND c.seq <= ?)")
+			args = append(args, id, upTo)
+		}
 	}
-	return out
+	if len(all) > 0 {
+		bounded = append(bounded, "c.agent_id IN ("+marks(len(all))+")")
+		args = append(args, all...)
+	}
+	cond = append(cond, "("+strings.Join(bounded, " OR ")+")")
+	if f.From > 0 {
+		cond, args = append(cond, "c.seq >= ?"), append(args, f.From)
+	}
+	if f.To > 0 {
+		cond, args = append(cond, "c.seq <= ?"), append(args, f.To)
+	}
+	if len(f.Kinds) > 0 {
+		var ks []any
+		for k := range f.Kinds {
+			ks = append(ks, k)
+		}
+		cond, args = append(cond, "c.kind IN ("+marks(len(ks))+")"), append(args, ks...)
+	}
+	return strings.Join(cond, " AND "), args
+}
+
+func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
+
+// SeqSince is the first seq at or after t that has a chunk in ws (past the
+// last one when none has), so a time window becomes a seq one.
+func (s *Store) SeqSince(ws string, t time.Time) (int64, error) {
+	var seq sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MIN(seq) FROM chunks WHERE workspace_id = ? AND at >= ?`, ws, sqlitedb.Stamp(t)).Scan(&seq); err != nil {
+		return 0, err
+	}
+	if seq.Valid {
+		return seq.Int64, nil
+	}
+	var last sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(seq) FROM chunks WHERE workspace_id = ?`, ws).Scan(&last)
+	return last.Int64 + 1, err
 }
 
 type ranked struct {
@@ -211,19 +350,27 @@ type ranked struct {
 	score float32
 }
 
-// nearest scans ws's vectors in scope and returns the top k chunk IDs.
-func (s *Store) nearest(ws string, q Vec, sc Scope, k int) ([]ranked, error) {
+// nearest scans ws's vectors in scope and filter and returns the top k
+// chunk IDs.
+func (s *Store) nearest(ws string, q Vec, sc Scope, f Filter, k int) ([]ranked, error) {
 	c, err := s.loaded(ws)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	n := len(c.ids) // appends after this are not seen; the slices before n do not change
-	ids, agents, seqs, vecs := c.ids[:n], c.agents[:n], c.seqs[:n], c.vecs[:n]
+	ids, agents, seqs, kinds, vecs := c.ids[:n], c.agents[:n], c.seqs[:n], c.kinds[:n], c.vecs[:n]
 	s.mu.Unlock()
+	var want [256]bool // by kind code; all true when no kind is asked
+	for i := range want {
+		want[i] = len(f.Kinds) == 0
+	}
+	for k := range f.Kinds {
+		want[codeOf(k)] = true
+	}
 	top := make([]ranked, 0, k+1)
 	for i := range ids {
-		if !sc.allows(agents[i], seqs[i]) {
+		if !want[kinds[i]] || !sc.allows(agents[i], seqs[i]) || (f.From > 0 && seqs[i] < f.From) || (f.To > 0 && seqs[i] > f.To) {
 			continue
 		}
 		d := dot(q, vecs[i])
@@ -241,42 +388,76 @@ func (s *Store) nearest(ws string, q Vec, sc Scope, k int) ([]ranked, error) {
 	return top, nil
 }
 
-// keyword returns the top k chunk IDs in scope by BM25, matching any of the
-// query's words.
-func (s *Store) keyword(ws, query string, sc Scope, k int) ([]ranked, error) {
-	match := ftsQuery(query)
+// keyword returns the top k chunk IDs in scope and filter by BM25,
+// matching any of the query's words.
+func (s *Store) keyword(ws, query string, sc Scope, f Filter, k int) ([]ranked, error) {
+	match := ftsQuery(query, false)
 	if match == "" || len(sc) == 0 {
 		return nil, nil
 	}
-	ids := sc.ids()
-	args := append([]any{match, ws}, ids...)
-	// Over-fetch: chunks past a fork point are dropped after.
-	args = append(args, k*4)
-	rows, err := s.db.Query(`SELECT c.id, c.agent_id, c.seq, bm25(chunks_fts) FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
-		WHERE chunks_fts MATCH ? AND c.workspace_id = ? AND c.agent_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)
-		ORDER BY bm25(chunks_fts) LIMIT ?`, args...)
+	cond, args := where(ws, sc, f)
+	rows, err := s.db.Query(`SELECT c.id, bm25(chunks_fts) FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
+		WHERE chunks_fts MATCH ? AND `+cond+` ORDER BY bm25(chunks_fts) LIMIT ?`, append(append([]any{match}, args...), k)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ranked
 	for rows.Next() {
-		var id, agent, seq int64
+		var id int64
 		var score float64
-		if err := rows.Scan(&id, &agent, &seq, &score); err != nil {
+		if err := rows.Scan(&id, &score); err != nil {
 			return nil, err
 		}
-		if sc.allows(agent, seq) && len(out) < k {
-			out = append(out, ranked{id, float32(-score)})
+		out = append(out, ranked{id, float32(-score)})
+	}
+	return out, rows.Err()
+}
+
+// latest returns the newest messages in scope and filter, newest first:
+// with words, only those whose text has every one of them. A message is
+// shown by its first matching chunk.
+func (s *Store) latest(ws, words string, sc Scope, f Filter, n int) ([]Hit, error) {
+	if len(sc) == 0 {
+		return nil, nil
+	}
+	cond, args := where(ws, sc, f)
+	from := `chunks c`
+	if match := ftsQuery(words, true); match != "" {
+		from = `chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid`
+		cond = `chunks_fts MATCH ? AND ` + cond
+		args = append([]any{match}, args...)
+	} else if strings.TrimSpace(words) != "" {
+		return nil, nil // only stopwords: nothing to match
+	}
+	// Newest message first, its parts in order: the first row of each
+	// message is the one shown.
+	rows, err := s.db.Query(`SELECT `+chunkColumns+` FROM `+from+` WHERE `+cond+`
+		ORDER BY c.seq DESC, c.part LIMIT ?`, append(args, n*maxChunksPerMessage)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Hit
+	seen := map[int64]bool{}
+	for rows.Next() {
+		c, err := scanChunk(rows)
+		if err != nil {
+			return nil, err
 		}
+		if seen[c.Seq] || len(out) == n {
+			continue
+		}
+		seen[c.Seq] = true
+		out = append(out, Hit{Chunk: c, Via: "latest"})
 	}
 	return out, rows.Err()
 }
 
 // ftsQuery turns free text into an FTS5 query: each word quoted (so no
-// word is read as an operator), any of them may match. A word like
-// fork_seq or run.go stays one phrase.
-func ftsQuery(text string) string {
+// word is read as an operator), any of them may match (all of them with
+// all). A word like fork_seq or run.go stays one phrase.
+func ftsQuery(text string, all bool) string {
 	var terms []string
 	seen := map[string]bool{}
 	for _, w := range strings.Fields(text) {
@@ -287,6 +468,9 @@ func ftsQuery(text string) string {
 		}
 		seen[strings.ToLower(w)] = true
 		terms = append(terms, `"`+w+`"`)
+	}
+	if all {
+		return strings.Join(terms, " AND ")
 	}
 	return strings.Join(terms, " OR ")
 }
@@ -299,6 +483,17 @@ func init() {
 	}
 }
 
+// chunkColumns are the columns scanChunk reads, from chunks c.
+const chunkColumns = `c.id, c.agent_id, c.seq, c.part, c.role, c.kind, c.tool, c.at, c.text`
+
+func scanChunk(rows *sql.Rows) (Chunk, error) {
+	var c Chunk
+	var at string
+	err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Part, &c.Role, &c.Kind, &c.Tool, &at, &c.Text)
+	c.At = sqlitedb.ParseStamp(at)
+	return c, err
+}
+
 // chunks loads chunks by ID.
 func (s *Store) chunks(ids []int64) (map[int64]Chunk, error) {
 	out := map[int64]Chunk{}
@@ -309,18 +504,16 @@ func (s *Store) chunks(ids []int64) (map[int64]Chunk, error) {
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := s.db.Query(`SELECT id, agent_id, seq, part, role, at, text FROM chunks WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...)
+	rows, err := s.db.Query(`SELECT `+chunkColumns+` FROM chunks c WHERE c.id IN (`+marks(len(ids))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var c Chunk
-		var at string
-		if err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Part, &c.Role, &at, &c.Text); err != nil {
+		c, err := scanChunk(rows)
+		if err != nil {
 			return nil, err
 		}
-		c.At = sqlitedb.ParseStamp(at)
 		out[c.ID] = c
 	}
 	return out, rows.Err()
@@ -337,23 +530,21 @@ type Hit struct {
 // rrfK is the reciprocal-rank-fusion constant: ranks, not raw scores, are
 // merged, so cosine and BM25 need no common scale. The smaller it is, the
 // more a first place in one list counts against middling places in both.
-// candidates is how many chunks each method contributes before fusion, and
-// keywordWeight scales the keyword list's share (the meaning list counts 1).
-// docs/recall.md has the evaluation that set them.
+// candidates is how many chunks each method contributes before fusion.
+// keywordWeight scales the keyword list's share (the meaning list counts
+// 1), and recencyWeight a third list: the candidates newest first, so of
+// two close matches the newer wins. docs/recall.md has the evaluation that
+// set them.
 const (
-	rrfK          = 60
+	rrfK          = 10
 	candidates    = 50
-	keywordWeight = 1
+	keywordWeight = 0.5
+	recencyWeight = 0.5
 )
 
 // SetFusion changes the fusion constants (the evaluation tries several).
-func (s *Store) SetFusion(k, n int, kw float32) { s.rrfK, s.candidates, s.kwWeight = k, n, kw }
-
-// Search finds the messages in scope that best match query: by meaning when
-// emb is set (it embeds the query) and by keyword, fused by rank. One hit per
-// message. semantic reports whether the meaning half ran.
-func (s *Store) Search(ctx context.Context, ws, query string, emb Embedder, sc Scope, limit int) (hits []Hit, semantic bool, err error) {
-	return s.SearchBy(ctx, ws, query, emb, sc, limit, Hybrid)
+func (s *Store) SetFusion(k, n int, kw, recency float32) {
+	s.rrfK, s.candidates, s.kwWeight, s.recency = k, n, kw, recency
 }
 
 // Mode is which halves of a search run (the evaluation compares them).
@@ -365,25 +556,44 @@ const (
 	KeywordOnly
 )
 
-// SearchBy is Search with only the halves mode names.
-func (s *Store) SearchBy(ctx context.Context, ws, query string, emb Embedder, sc Scope, limit int, mode Mode) (hits []Hit, semantic bool, err error) {
-	if mode == KeywordOnly {
-		emb = nil
-	}
+// Query is one search.
+type Query struct {
+	Text   string // what to find; may be empty with Latest
+	Scope  Scope
+	Filter Filter
+	Limit  int // hits (default 8)
+	// Latest returns the newest messages that pass the filter and contain
+	// every word of Text, newest first, instead of the best ranked.
+	Latest bool
+	Mode   Mode // which halves run (Hybrid by default)
+}
+
+// Search finds the messages in scope and filter that best match the query:
+// by meaning when emb is set (it embeds the query) and by keyword, fused by
+// rank. One hit per message. semantic reports whether the meaning half ran.
+func (s *Store) Search(ctx context.Context, ws string, emb Embedder, q Query) (hits []Hit, semantic bool, err error) {
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 8
 	}
+	if q.Latest {
+		hits, err := s.latest(ws, q.Text, q.Scope, q.Filter, limit)
+		return hits, false, err
+	}
+	if q.Mode == KeywordOnly {
+		emb = nil
+	}
 	var near, words []ranked
 	if emb != nil {
-		if vecs, err := emb.Embed(ctx, []string{query}, true); err == nil && len(vecs) == 1 {
-			if near, err = s.nearest(ws, quantize(vecs[0]), sc, s.candidates); err != nil {
+		if vecs, err := emb.Embed(ctx, []string{q.Text}, true); err == nil && len(vecs) == 1 {
+			if near, err = s.nearest(ws, quantize(vecs[0]), q.Scope, q.Filter, s.candidates); err != nil {
 				return nil, false, err
 			}
 			semantic = true
 		}
 	}
-	if mode != MeaningOnly {
-		if words, err = s.keyword(ws, query, sc, s.candidates); err != nil {
+	if q.Mode != MeaningOnly {
+		if words, err = s.keyword(ws, q.Text, q.Scope, q.Filter, s.candidates); err != nil {
 			return nil, semantic, err
 		}
 	}
@@ -437,6 +647,12 @@ func (s *Store) SearchBy(ctx context.Context, ws, query string, emb Embedder, sc
 	all := make([]*fused, 0, len(msgs))
 	for _, m := range msgs {
 		all = append(all, m)
+	}
+	if s.recency > 0 {
+		sort.Slice(all, func(i, j int) bool { return all[i].chunk.Seq > all[j].chunk.Seq })
+		for rank, m := range all {
+			m.score += s.recency / float32(s.rrfK+rank+1)
+		}
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].score != all[j].score {

@@ -26,7 +26,7 @@ func BenchmarkScan(b *testing.B) {
 	r := rand.New(rand.NewSource(1))
 	c := &vectors{}
 	for i := range benchN {
-		c.ids, c.agents, c.seqs, c.vecs = append(c.ids, int64(i)), append(c.agents, int64(i%7)), append(c.seqs, int64(i)), append(c.vecs, randomVec(r))
+		c.add(int64(i), int64(i%7), int64(i), "message", randomVec(r))
 	}
 	s := &Store{cache: map[string]*vectors{"w": c}}
 	sc := Scope{}
@@ -36,7 +36,7 @@ func BenchmarkScan(b *testing.B) {
 	q := randomVec(r)
 	b.ResetTimer()
 	for range b.N {
-		if top, err := s.nearest("w", q, sc, 50); err != nil || len(top) != 50 {
+		if top, err := s.nearest("w", q, sc, Filter{}, 50); err != nil || len(top) != 50 {
 			b.Fatal(err, len(top))
 		}
 	}
@@ -56,7 +56,7 @@ func BenchmarkLoad(b *testing.B) {
 		b.Fatal(err)
 	}
 	for i := range benchN {
-		if _, err := tx.Exec(`INSERT INTO chunks (id, workspace_id, agent_id, seq, part, role, at, text) VALUES (?, 'w', 1, ?, 0, 'agent', '', '')`, i+1, i+1); err != nil {
+		if _, err := tx.Exec(`INSERT INTO chunks (id, workspace_id, agent_id, seq, part, role, kind, tool, at, text) VALUES (?, 'w', 1, ?, 0, 'agent', 'message', '', '', '')`, i+1, i+1); err != nil {
 			b.Fatal(err)
 		}
 		if _, err := tx.Exec(`INSERT INTO vectors (chunk_id, model, vec) VALUES (?, 'm', ?)`, i+1, encode(randomVec(r))); err != nil {

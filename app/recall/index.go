@@ -124,7 +124,12 @@ func (ix *Indexer) indexText(ws string, batches int) (more bool, err error) {
 			if json.Unmarshal(e.Data, &m) != nil {
 				continue
 			}
-			if err := ix.store.add(tx, ws, e.AgentID, e.Seq, e.At, Pieces(m)); err != nil {
+			if err := ix.store.addCalls(tx, ws, e.AgentID, m.Calls); err != nil {
+				tx.Rollback()
+				return false, err
+			}
+			pieces := Pieces(m, func(id string) string { return toolOf(tx, ws, e.AgentID, id) })
+			if err := ix.store.add(tx, ws, e.AgentID, e.Seq, e.At, pieces); err != nil {
 				tx.Rollback()
 				return false, err
 			}

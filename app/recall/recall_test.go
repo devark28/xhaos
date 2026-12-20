@@ -186,7 +186,7 @@ func TestForkSearchesItsSourceUpToTheForkPoint(t *testing.T) {
 	for _, s := range lin {
 		sc[s[0]] = s[1]
 	}
-	hits, _, err := e.store.Search(context.Background(), ws, "recall database", nil, sc, 10)
+	hits, _, err := e.store.Search(context.Background(), ws, nil, recall.Query{Text: "recall database", Scope: sc, Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestSearchFindsByMeaning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := strings.SplitN(strings.TrimSpace(out), "\n\n", 2)[0]
+	first := strings.SplitN(out[strings.Index(out, "\n#")+1:], "\n\n", 2)[0]
 	if !strings.Contains(first, "SQLite") || !strings.Contains(first, "meaning") {
 		t.Fatalf("meaning search:\n%s", out)
 	}
@@ -244,7 +244,7 @@ func TestHybridFusesByMessage(t *testing.T) {
 	e.say(t, a.ID, agent.FromAgent, "The database has one connection.")
 	e.sync(t)
 
-	hits, semantic, err := e.store.Search(context.Background(), ws, "storage zebra", &fakeEmbedder{}, recall.Scope{a.ID: 0}, 5)
+	hits, semantic, err := e.store.Search(context.Background(), ws, &fakeEmbedder{}, recall.Query{Text: "storage zebra", Scope: recall.Scope{a.ID: 0}, Limit: 5})
 	if err != nil || !semantic {
 		t.Fatalf("search: semantic %v, err %v", semantic, err)
 	}
@@ -316,7 +316,7 @@ func TestHistoryReadAroundAHit(t *testing.T) {
 		e.say(t, a.ID, agent.FromAgent, fmt.Sprintf("turn number %d is %s", i, words[i]))
 	}
 	e.sync(t)
-	hits, _, err := e.store.Search(context.Background(), ws, "four", nil, recall.Scope{a.ID: 0}, 1)
+	hits, _, err := e.store.Search(context.Background(), ws, nil, recall.Query{Text: "four", Scope: recall.Scope{a.ID: 0}, Limit: 1})
 	if err != nil || len(hits) != 1 || !strings.Contains(hits[0].Text, "turn number 4") {
 		t.Fatalf("hits %+v %v", hits, err)
 	}

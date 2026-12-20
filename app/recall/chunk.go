@@ -67,39 +67,83 @@ const (
 	maxChunksPerMessage = 12
 )
 
+// Kinds an entry can be filtered by (history_search and history_read's
+// kind): what the owner and agents think of a turn as, finer than its role.
+const (
+	KindOwner   = "owner"   // the owner's message (or a schedule's)
+	KindAgent   = "agent"   // the agent's own words
+	KindBash    = "bash"    // a command it ran: bash, or node_run on a node
+	KindWrite   = "write"   // a file it wrote: write_file or edit_file
+	KindCall    = "call"    // any other tool call
+	KindResult  = "result"  // a tool's output (ask_user's is answer)
+	KindAnswer  = "answer"  // the owner's answers to an ask_user question
+	KindChannel = "channel" // a message from another agent
+	KindSummary = "summary" // a compaction summary
+)
+
+// Kinds lists them, for the tools' schema and checks.
+var Kinds = []string{KindOwner, KindAgent, KindBash, KindWrite, KindCall, KindResult, KindAnswer, KindChannel, KindSummary}
+
+// kindOf is the kind of a piece of role made by (or answering) tool.
+func kindOf(role, tool string) string {
+	switch role {
+	case RoleCall:
+		switch tool {
+		case "bash", "node_run":
+			return KindBash
+		case "write_file", "edit_file":
+			return KindWrite
+		}
+		return KindCall
+	case RoleResult:
+		if tool == "ask_user" {
+			return KindAnswer
+		}
+		return KindResult
+	}
+	return role // owner, agent, channel and summary are their own kind
+}
+
 // Piece is one chunk of a message, before it is stored.
 type Piece struct {
 	Part     int
 	Role     string
+	Kind     string
+	Tool     string // the tool a call made or a result answers ("" if unknown)
 	Text     string
 	Scrubbed bool // a secret was removed from it
 }
 
 // Pieces splits one agent.message into the chunks that get indexed, scrubbed.
-// Harness notes (FromSystem) are not indexed.
-func Pieces(m agent.MessageData) []Piece {
-	type part struct{ role, text string }
+// Harness notes (FromSystem) are not indexed. toolOf names the tool of a
+// result's call (the calls are in an earlier message); nil: unknown.
+func Pieces(m agent.MessageData, toolOf func(callID string) string) []Piece {
+	type part struct{ role, tool, text string }
 	var parts []part
-	add := func(role, text string, limit int) {
+	add := func(role, tool, text string, limit int) {
 		if text = strings.TrimSpace(text); text != "" {
-			parts = append(parts, part{role, clip(text, limit)})
+			parts = append(parts, part{role, tool, clip(text, limit)})
 		}
 	}
 	switch m.From {
 	case agent.FromOwner, agent.FromSchedule:
-		add(RoleOwner, m.Body, 0)
+		add(RoleOwner, "", m.Body, 0)
 	case agent.FromChannel:
-		add(RoleChannel, m.Body, 0)
+		add(RoleChannel, "", m.Body, 0)
 	case agent.FromCompaction:
-		add(RoleSummary, m.Body, 0)
+		add(RoleSummary, "", m.Body, 0)
 	case agent.FromAgent:
-		add(RoleAgent, m.Body, 0)
+		add(RoleAgent, "", m.Body, 0)
 		for _, c := range m.Calls {
-			add(RoleCall, c.Name+" "+callInput(c.Input), maxCallChars)
+			add(RoleCall, c.Name, c.Name+" "+callInput(c.Input), maxCallChars)
 		}
 	case agent.FromTool:
 		for _, r := range m.Results {
-			add(RoleResult, r.Content, maxResultChars)
+			tool := ""
+			if toolOf != nil {
+				tool = toolOf(r.CallID)
+			}
+			add(RoleResult, tool, r.Content, maxResultChars)
 		}
 	}
 	var out []Piece
@@ -109,7 +153,7 @@ func Pieces(m agent.MessageData) []Piece {
 			if len(out) == maxChunksPerMessage {
 				return out
 			}
-			out = append(out, Piece{Part: len(out), Role: p.role, Text: t, Scrubbed: n > 0})
+			out = append(out, Piece{Part: len(out), Role: p.role, Kind: kindOf(p.role, p.tool), Tool: p.tool, Text: t, Scrubbed: n > 0})
 		}
 	}
 	return out

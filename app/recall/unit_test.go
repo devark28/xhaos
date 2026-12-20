@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -36,12 +37,15 @@ func TestQuantizedDotIsCloseToCosine(t *testing.T) {
 }
 
 func TestFTSQueryQuotesEveryWord(t *testing.T) {
-	got := ftsQuery(`Where is fork_seq set in "run.go"? NOT a OR b*`)
+	got := ftsQuery(`Where is fork_seq set in "run.go"? NOT a OR b*`, false)
 	want := `"fork_seq" OR "set" OR "run.go" OR "NOT"` // "or" is a stopword, "b" too short
 	if got != want {
 		t.Fatalf("ftsQuery = %s, want %s", got, want)
 	}
-	if ftsQuery("the a is") != "" {
+	if all := ftsQuery("go test ./app", true); all != `"go" AND "test" AND "./app"` {
+		t.Fatalf("all words: %s", all)
+	}
+	if ftsQuery("the a is", false) != "" {
 		t.Fatal("stopwords only gave a query")
 	}
 }
@@ -141,5 +145,32 @@ func TestClientCutsTextsLongerThanTheContext(t *testing.T) {
 	})
 	if _, err := c.Embed(context.Background(), []string{"x"}, false); err == nil {
 		t.Fatal("another 400 was not an error")
+	}
+}
+
+func TestParseSince(t *testing.T) {
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	for in, want := range map[string]time.Time{
+		"":                          {},
+		"30m":                       now.Add(-30 * time.Minute),
+		"2h":                        now.Add(-2 * time.Hour),
+		"1.5d":                      now.Add(-36 * time.Hour),
+		"1w":                        now.Add(-7 * 24 * time.Hour),
+		"90s":                       now.Add(-90 * time.Second),
+		"1h30m":                     now.Add(-90 * time.Minute),
+		"2026-12-20 15:04":          time.Date(2026, 12, 20, 15, 4, 0, 0, time.UTC),
+		"2026-12-20 15:04 UTC":      time.Date(2026, 12, 20, 15, 4, 0, 0, time.UTC),
+		"2026-12-19":                time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+		"2026-12-20T15:04:05+02:00": time.Date(2026, 12, 20, 13, 4, 5, 0, time.UTC),
+	} {
+		got, err := parseSince(in, now)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("parseSince(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"yesterday", "-2h", "2 hours"} {
+		if _, err := parseSince(bad, now); err == nil {
+			t.Errorf("parseSince(%q) accepted", bad)
+		}
 	}
 }

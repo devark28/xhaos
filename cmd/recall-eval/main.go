@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -98,7 +99,7 @@ func main() {
 	events := flag.String("events", "", "a folder of event-log exports (<agent>.jsonl): real histories, loaded instead of the corpus's agents; their messages are named <agent>:<seq>")
 	cachePath := flag.String("cache", "", "a file keeping embeddings between runs (per model: name it after the model); embed time then counts only what was new")
 	queriesPath := flag.String("queries", "", "the queries (a corpus file with only scope_agent and queries), for -events")
-	fusions := flag.String("fusion", "60:50", "hybrid fusion settings to try, k:candidates[:keyword weight] comma-separated (recall.Store.SetFusion); each is a mode hybrid-k-n")
+	fusions := flag.String("fusion", "60:50", "hybrid fusion settings to try, k:candidates[:keyword weight[:recency weight]] comma-separated (recall.Store.SetFusion); each is a mode hybrid-k-n")
 	flag.Parse()
 
 	if *queriesPath != "" {
@@ -194,31 +195,34 @@ func main() {
 		}
 		res.ChunksPerSec = float64(res.Embedded) / took
 	}
-	modes := []mode{{"keyword", recall.KeywordOnly, 60, 50, 1}}
+	modes := []mode{{"keyword", recall.KeywordOnly, 60, 50, 1, 0}}
 	if emb != nil {
-		modes = append(modes, mode{"meaning", recall.MeaningOnly, 60, 50, 1})
+		modes = append(modes, mode{"meaning", recall.MeaningOnly, 60, 50, 1, 0})
 		for _, f := range strings.Split(*fusions, ",") {
 			var k, n int
-			w := 1.0
+			w, r := 1.0, 0.0
 			p := strings.Split(f, ":")
-			if len(p) < 2 || len(p) > 3 {
-				log.Fatalf("-fusion %q: want k:n or k:n:w", f)
+			if len(p) < 2 || len(p) > 4 {
+				log.Fatalf("-fusion %q: want k:n[:w[:r]]", f)
 			}
-			_, err1 := fmt.Sscan(p[0], &k)
-			_, err2 := fmt.Sscan(p[1], &n)
-			var err3 error
-			if len(p) == 3 {
-				_, err3 = fmt.Sscan(p[2], &w)
+			var errs [4]error
+			_, errs[0] = fmt.Sscan(p[0], &k)
+			_, errs[1] = fmt.Sscan(p[1], &n)
+			if len(p) > 2 {
+				_, errs[2] = fmt.Sscan(p[2], &w)
 			}
-			if err1 != nil || err2 != nil || err3 != nil {
-				log.Fatalf("-fusion %q: want k:n or k:n:w", f)
+			if len(p) > 3 {
+				_, errs[3] = fmt.Sscan(p[3], &r)
 			}
-			modes = append(modes, mode{fmt.Sprintf("hybrid-%s", strings.ReplaceAll(f, ":", "-")), recall.Hybrid, k, n, float32(w)})
+			if errors.Join(errs[:]...) != nil {
+				log.Fatalf("-fusion %q: want k:n[:w[:r]]", f)
+			}
+			modes = append(modes, mode{fmt.Sprintf("hybrid-%s", strings.ReplaceAll(f, ":", "-")), recall.Hybrid, k, n, float32(w), float32(r)})
 		}
 	}
 	var lat []float64
 	for _, m := range modes {
-		store.SetFusion(m.k, m.n, m.w)
+		store.SetFusion(m.k, m.n, m.w, m.r)
 		found, perKind, ofKind := 0, map[string]int{}, map[string]int{}
 		for _, q := range c.Queries {
 			t0 := time.Now()
@@ -230,7 +234,7 @@ func main() {
 			if !ok {
 				log.Fatalf("query %q: no agent %q", q.Q, as)
 			}
-			hits, _, err := store.SearchBy(ctx, ws, q.Q, emb, scope, 5, m.mode)
+			hits, _, err := store.Search(ctx, ws, emb, recall.Query{Text: q.Q, Scope: scope, Limit: 5, Mode: m.mode})
 			if err != nil {
 				log.Fatalf("search %q: %v", q.Q, err)
 			}
@@ -415,7 +419,7 @@ type mode struct {
 	name string
 	mode recall.Mode
 	k, n int
-	w    float32
+	w, r float32 // keyword and recency weights
 }
 
 func print(r Result, modes []mode) {
