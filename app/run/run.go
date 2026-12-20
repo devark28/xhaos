@@ -1205,37 +1205,71 @@ func writeAttached(b *strings.Builder, files []attachment.Ref) {
 	}
 }
 
-// attachmentsMark starts the line Xhaos adds to a summary.
-const attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+// The lines Xhaos adds to a summary. Each starts with its mark, so the next
+// compaction can find and drop it.
+const (
+	attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+	shownMark       = "\n\nImages and PDFs shown earlier, no longer visible, and not readable with read_attachment (name, id): "
+	// attachmentLimit is how many files each line names: the newest.
+	attachmentLimit = 50
+	// olderFiles says where the rest are; "ask the owner" until the agent
+	// has a tool to search its history.
+	olderFiles = "… and %d older: ask the owner"
+)
 
-// attachmentLine lists, from the log, every file sent in msgs that
-// read_attachment can read (text; images and PDFs only come with their own
-// message), whatever the summary says. It is empty when there is none.
+// attachmentLine adds to a summary, from the log, the files sent in msgs:
+// the newest attachmentLimit that read_attachment can read (text), then,
+// in a shorter note, the images and PDFs that only came with their own
+// message. Each file counts once, however often it was sent, whatever the
+// summary says. It is empty when there are none.
 func attachmentLine(msgs []agent.MessageData) string {
-	var items []string
+	var readable, shown []string
 	seen := map[string]bool{}
-	for _, m := range msgs {
-		for _, f := range m.Attachments {
-			if seen[f.ID] || strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+	for i := len(msgs) - 1; i >= 0; i-- { // newest first
+		for j := len(msgs[i].Attachments) - 1; j >= 0; j-- {
+			f := msgs[i].Attachments[j]
+			if f.ID == "" || seen[f.ID] {
 				continue
 			}
 			seen[f.ID] = true
-			items = append(items, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+			// One short line each, whatever the file is called.
+			item := fmt.Sprintf("%.120s (%s)", strings.Join(strings.Fields(f.Name), " "), f.ID)
+			if strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+				shown = append(shown, item)
+			} else {
+				readable = append(readable, item)
+			}
 		}
 	}
+	return listAttachments(attachmentsMark, readable) + listAttachments(shownMark, shown)
+}
+
+// listAttachments writes items (newest first) oldest first, at most
+// attachmentLimit of them, and how many older ones were left out.
+func listAttachments(mark string, items []string) string {
 	if len(items) == 0 {
 		return ""
 	}
-	return attachmentsMark + strings.Join(items, "; ")
+	older := len(items) - min(len(items), attachmentLimit)
+	items = items[:len(items)-older]
+	slices.Reverse(items)
+	out := mark + strings.Join(items, "; ")
+	if older > 0 {
+		out += "; " + fmt.Sprintf(olderFiles, older)
+	}
+	return out
 }
 
-// stripAttachmentLine removes that line from a summary, so the next
-// compaction writes it again from the log instead of summarizing it.
+// stripAttachmentLine removes those lines from a summary, so the next
+// compaction writes them again from the log instead of summarizing them.
 func stripAttachmentLine(summary string) string {
-	if i := strings.LastIndex(summary, attachmentsMark); i >= 0 {
-		return summary[:i]
+	cut := len(summary)
+	for _, mark := range []string{attachmentsMark, shownMark} {
+		if i := strings.LastIndex(summary, mark); i >= 0 {
+			cut = min(cut, i)
+		}
 	}
-	return summary
+	return summary[:cut]
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a
