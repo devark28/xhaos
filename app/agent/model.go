@@ -91,7 +91,7 @@ func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 		}
 		body := fmt.Sprintf("Model changed from %s %s to %s %s by %s.", a.Provider, a.Model, req.Provider, req.Model, who)
 		if req.SelfReason != "" {
-			body += " Reason: " + req.SelfReason
+			body += " Reason: " + strings.TrimRight(req.SelfReason, ".!? ") + "."
 		}
 		if running {
 			body += fmt.Sprintf(" The turn in progress finishes on %s; the next turn uses %s.", a.Model, req.Model)
