@@ -90,7 +90,7 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
   stages, oldest first, each request within the new budget (`app/run` `compact`), and saves one record.
   Changing the model keeps the transcript; replies from another provider are replayed without their thinking
   blocks, which the runner already does when the prompt prefix changes. The backend call is small:
-  `agent.Service.SetModel(workspaceId, agentId, provider, model)`.
+  `agent.Service.SetModel(workspaceId, agentId, provider, model)`. The `agent.model` event also carries what the agent ran on before, who switched it (an MCP client by its token, else the owner) and whether a turn was running; the MCP tool `set_model` calls the same method. See "Switching a running agent's model" in the guide.
 - **Starting an agent in a project.** The old composer was the only way to create agents. The path stays, three ways
   (a New agent button and form were tried and dropped: the owner did not want a box above the agents):
   1. In the chat, `/new <task>` still creates an agent, and `#12 ` still attaches an agent so that the message goes to it directly,
