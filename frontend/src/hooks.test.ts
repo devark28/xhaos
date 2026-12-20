@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
   const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
@@ -30,4 +30,11 @@ test('a hook says when it runs', () => {
   assert.equal(when({ event: 'agent.terminated' }, kinds), 'An agent is terminated');
   assert.equal(when({ event: 'agent.idle', afterSecs: 86400 }, kinds), 'An agent has been idle for a while (1 day)');
   assert.equal(when({ event: 'x.unknown' }, kinds), 'x.unknown');
+});
+
+test('eventDetail lists data and counts paths', () => {
+  assert.equal(eventDetail({}), '');
+  assert.equal(eventDetail({ data: { reason: 'user', n: 3, note: 'two words' }, paths: { worktrees: ['/a', '/b'], touched: [] } }),
+    'reason=user n=3 note="two words" worktrees=2');
+  assert.equal(eventDetail({ data: { long: 'x'.repeat(100) } }, 10), `long=${'x'.repeat(9)}…`);
 });

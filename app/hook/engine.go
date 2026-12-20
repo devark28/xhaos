@@ -334,6 +334,7 @@ func (e *Engine) build(a agent.Agent, kind string, data map[string]any) Event {
 // (only those in only, when given: a timer event belongs to one hook).
 func (e *Engine) emit(a agent.Agent, kind string, data map[string]any, only *Hook) {
 	ev := e.build(a, kind, data)
+	logEvent(e.db, ev)
 	e.mu.Lock()
 	subs := append([]func(Event){}, e.subs...)
 	e.mu.Unlock()

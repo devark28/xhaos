@@ -78,7 +78,18 @@ cannot become code:
 Every event carries the workspace, agent, project, and the paths the agent
 created (worktrees) or touched. The model lives in `app/hook/event.go`, with
 the rules for adding a kind; the workflows feature is meant to subscribe
-with `Engine.Subscribe` instead of reading the event log itself.
+with `Engine.Subscribe` instead of reading the event log below.
+
+### Event log (developer)
+
+Settings → Developer (Developer mode on) → **Keep event log**. Off by
+default, per workspace. When on, `Engine.emit` stores every event it emits
+(kind, time, agent, project, data, paths) in `hook_events`, whether or not a
+hook matched it, and keeps the newest `EventLogCap` (2000) per workspace.
+Each field is cut to 8 KB. The same section lists the newest 100 with Refresh
+and Clear. Turning it off stops storing and leaves what is there until Clear.
+Off, nothing is stored beyond the run log. Service methods: `SetEventLog`,
+`Events`, `ClearEvents`.
 
 ## Timers
 

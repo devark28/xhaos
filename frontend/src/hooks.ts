@@ -55,3 +55,25 @@ export function when(h: Pick<Hook, 'event' | 'afterSecs'>, kinds: HookKind[]): s
   const label = kinds.find(k => k.kind === h.event)?.label ?? h.event;
   return h.afterSecs ? `${label} (${afterText(h.afterSecs)})` : label;
 }
+
+// The developer event log (Settings → Developer → Keep event log).
+export interface LoggedEvent {
+  id: number; eventId: string; kind: string; at: string; agentId?: number; projectId?: number;
+  data?: Record<string, unknown>; paths?: { worktrees?: string[]; touched?: string[] };
+}
+export interface EventList { keeping: boolean; cap: number; total: number; events: LoggedEvent[] }
+
+// eventDetail is the data and paths of a logged event on one line: key=value
+// pairs, strings quoted only when they hold a space, long values cut short.
+export function eventDetail(ev: Pick<LoggedEvent, 'data' | 'paths'>, max = 60): string {
+  const part = (v: unknown) => {
+    const t = typeof v === 'string' ? v : JSON.stringify(v);
+    const cut = t.length > max ? `${t.slice(0, max - 1)}…` : t;
+    return typeof v === 'string' && /\s/.test(cut) ? JSON.stringify(cut) : cut;
+  };
+  const out = Object.entries(ev.data ?? {}).map(([k, v]) => `${k}=${part(v)}`);
+  const wt = ev.paths?.worktrees?.length ?? 0, touched = ev.paths?.touched?.length ?? 0;
+  if (wt) out.push(`worktrees=${wt}`);
+  if (touched) out.push(`touched=${touched}`);
+  return out.join(' ');
+}

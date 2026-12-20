@@ -561,3 +561,93 @@ func TestSaveRejectsBadHooks(t *testing.T) {
 }
 
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestEventLogStoresEventsOnlyWhenOn(t *testing.T) {
+	e := setup(t)
+	a := e.agentWith("off agent", auto)
+	e.flush()
+	e.terminate(a)
+	l, err := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws})
+	if err != nil || l.Keeping || l.Total != 0 || len(l.Events) != 0 {
+		t.Fatalf("off: %+v err=%v", l, err)
+	}
+
+	s, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true})
+	if err != nil || !s.KeepEventLog {
+		t.Fatalf("set on: %+v err=%v", s, err)
+	}
+	b := e.agentWith("on agent", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b lg .worktrees/lg"}))
+	e.flush()
+	e.terminate(b)
+	l, _ = e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws})
+	if !l.Keeping || len(l.Events) == 0 {
+		t.Fatalf("on: %+v", l)
+	}
+	for _, ev := range l.Events {
+		if ev.AgentID != b.ID || ev.ProjectID != e.proj.ID || ev.At.IsZero() || ev.EventID == "" {
+			t.Fatalf("event = %+v", ev)
+		}
+	}
+	if first := l.Events[0]; first.Kind != "agent.terminated" || first.Paths == nil || len(first.Paths.Worktrees) != 1 {
+		t.Fatalf("newest = %+v", first)
+	}
+	only, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, Kind: "agent.created"})
+	if len(only.Events) != 1 || only.Events[0].Kind != "agent.created" {
+		t.Fatalf("kind filter = %+v", only)
+	}
+
+	// Off again: nothing new is stored, what is there stays until cleared.
+	n := l.Total
+	e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: false})
+	c := e.agentWith("off again", auto)
+	e.flush()
+	e.terminate(c)
+	l, _ = e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws})
+	if l.Keeping || l.Total != n {
+		t.Fatalf("after off: total %d, want %d", l.Total, n)
+	}
+	if err := e.s.Hooks.ClearEvents(ws); err != nil {
+		t.Fatal(err)
+	}
+	l, _ = e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws})
+	if l.Total != 0 {
+		t.Fatalf("after clear: %+v", l)
+	}
+}
+
+func TestEventLogKeepsOnlyTheNewestEvents(t *testing.T) {
+	old := hook.EventLogCap
+	hook.EventLogCap = 3
+	t.Cleanup(func() { hook.EventLogCap = old })
+	e := setup(t)
+	e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true})
+	a := e.agentWith("cap agent", auto)
+	e.flush()
+	e.terminate(a)
+	l, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws})
+	if l.Total != 3 || len(l.Events) != 3 || l.Cap != 3 || l.Events[0].Kind != "agent.terminated" {
+		t.Fatalf("capped log = %+v", l)
+	}
+}
+
+func TestEventLogDoesNotTouchTheRunLog(t *testing.T) {
+	e := setup(t)
+	e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true})
+	if _, err := e.s.Hooks.AddCachePreset(hook.PresetRequest{WorkspaceID: ws}); err != nil {
+		t.Fatal(err)
+	}
+	a := e.agentWith("run log agent", auto)
+	e.flush()
+	e.terminate(a)
+	if s, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws}); s.Total == 0 {
+		t.Fatal("no events stored")
+	}
+	if len(e.runs()) == 0 {
+		t.Fatal("run log empty")
+	}
+	// Saving the cache paths keeps the event-log switch.
+	st, err := e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws, Caches: hook.DefaultCaches})
+	if err != nil || !st.KeepEventLog {
+		t.Fatalf("settings = %+v err=%v", st, err)
+	}
+}

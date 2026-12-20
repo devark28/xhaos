@@ -86,6 +86,9 @@ var DefaultCaches = []CachePath{
 type Settings struct {
 	WorkspaceID string      `json:"workspaceId"`
 	Caches      []CachePath `json:"caches"`
+	// KeepEventLog: every emitted event is stored (Settings → Developer, see
+	// eventlog.go). Off: only the run log is kept.
+	KeepEventLog bool `json:"keepEventLog"`
 }
 
 const schema = `
@@ -130,13 +133,32 @@ CREATE TABLE IF NOT EXISTS agent_paths (
 CREATE INDEX IF NOT EXISTS agent_paths_by_path ON agent_paths (workspace_id, kind, path);
 CREATE TABLE IF NOT EXISTS hook_settings (
 	workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id),
-	caches       TEXT NOT NULL DEFAULT ''
-);`
+	caches       TEXT NOT NULL DEFAULT '',
+	event_log    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS hook_events (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	workspace_id TEXT NOT NULL,
+	event_id     TEXT NOT NULL,
+	kind         TEXT NOT NULL,
+	at           TEXT NOT NULL,
+	agent_id     INTEGER NOT NULL DEFAULT 0,
+	project_id   INTEGER NOT NULL DEFAULT 0,
+	data         TEXT NOT NULL DEFAULT '',
+	paths        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);`
 
 // Migrate creates the tables. Workspaces must exist.
 func Migrate(db *sql.DB) error {
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// hook_settings from an earlier build of this branch has no event_log.
+	if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN event_log INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	return nil
 }
 
 // Path kinds in agent_paths.
@@ -201,7 +223,9 @@ func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, err
 func settingsOf(q sqlitedb.Querier, ws string) (Settings, error) {
 	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...)}
 	var raw string
-	err := q.QueryRow(`SELECT caches FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw)
+	var keep int
+	err := q.QueryRow(`SELECT caches, event_log FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep)
+	s.KeepEventLog = keep != 0
 	if errors.Is(err, sql.ErrNoRows) || raw == "" {
 		return s, nil
 	}
