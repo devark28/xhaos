@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -263,7 +264,7 @@ func TestSlimKeepsToolResults(t *testing.T) {
 				}
 				if d.CallID == "img" && d.State == agent.ToolDone {
 					found = true
-					if d != done {
+					if !reflect.DeepEqual(d, done) {
 						t.Errorf("%s: the done event changed: %+v", where, d)
 					}
 				}

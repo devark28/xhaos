@@ -157,6 +157,9 @@ type ToolData struct {
 	By      string `json:"by,omitempty"`     // "owner", "policy", "danger" or "classifier" for allowed/denied
 	Reason  string `json:"reason,omitempty"` // why it asks or was denied
 	Output  string `json:"output,omitempty"`
+	// Attachments are files the owner sent with an answer to an ask_user
+	// call; the agent gets them with the call's result.
+	Attachments []attachment.Ref `json:"attachments,omitempty"`
 	// ViaModel is set when the local model, not the built-in list, allowed the
 	// call: it then runs with no TCP connections.
 	ViaModel bool `json:"viaModel,omitempty"`
@@ -673,7 +676,8 @@ type AnswerRequest struct {
 	AgentID        int64                  `json:"agentId"`
 	CallID         string                 `json:"callId"`
 	Answers        map[string]tool.Answer `json:"answers"`
-	Via            string                 `json:"-"` // see ToolData.Via
+	Attachments    []string               `json:"attachments,omitempty"` // uploaded attachment IDs, sent with the answers
+	Via            string                 `json:"-"`                     // see ToolData.Via
 }
 
 // Answer records the user's answers to an ask_user call; they become the
@@ -707,7 +711,11 @@ func (s *Service) Answer(req AnswerRequest) (eventlog.Event, error) {
 		if err != nil {
 			return fmt.Errorf("%w: %v", apperr.Invalid, err)
 		}
-		call.State, call.By, call.Reason, call.Output, call.Via = ToolDone, FromOwner, "", text, req.Via
+		files, err := s.refs(tx, req.WorkspaceID, req.Attachments)
+		if err != nil {
+			return err
+		}
+		call.State, call.By, call.Reason, call.Output, call.Via, call.Attachments = ToolDone, FromOwner, "", text, req.Via, files
 		out, err = eventlog.Append(tx, req.WorkspaceID, a.ID, EventTool, call, s.now())
 		return err
 	})
