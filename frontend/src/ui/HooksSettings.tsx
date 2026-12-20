@@ -3,46 +3,36 @@
 // run this action"; the action is a command (approved by you when you turn
 // its switch on, then run in the sandbox as the agent could) or the built-in cleaner of
 // build caches in the worktrees the agent created. Below the list: the
-// cleaner's folders, a shared Cargo target per project, and the log of runs.
+// log of runs (RunLog.tsx). The cleaner's folders and the shared Rust target
+// are Settings → Build caches.
 import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button, Info } from './kit.tsx';
 import { Toggle } from './AppearanceSettings.tsx';
 import { call } from './state/backend.ts';
-import { refreshProjects } from './state/projects.ts';
-import { toast, errorText, get, useApp } from './state/store.ts';
-import {
-  ACTION_LABEL, bytesText, cachesText, parseAfter, parseCaches, when,
-  type Hook, type HookKind, type HookOverview, type HookRun, type HookRunLog,
-} from '../hooks.ts';
+import { openPanel } from './state/panels.ts';
+import { toast, errorText, useApp } from './state/store.ts';
+import { RunLog } from './RunLog.tsx';
+import { ACTION_LABEL, parseAfter, when, type Hook, type HookKind, type HookOverview } from '../hooks.ts';
 
 const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown, and the scripts it names (bash x.sh, ./x.sh, python3 x.py) are approved by their content: if one changes, the hook does not run and switches itself off until you approve it again. Editing the command turns it off too. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
 const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command, or a script it names, turns the hook off and asks again.';
-const CLEAN_HINT = 'Removes build caches (the folders listed below) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
+const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Build caches: git-ignored, at most 4 levels below a worktree’s root) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
 interface Draft { id: number; name: string; event: string; after: string; projectId: number; action: Hook['action']; command: string; enabled: boolean; saved: string }
 const blank = (kinds: HookKind[]): Draft => ({ id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', enabled: true, saved: '' });
 
 export function HooksSettings() {
   const ws = useApp(s => s.active), projects = useApp(s => s.projects);
-  const [over, setOver] = useState<HookOverview | null>(null), [log, setLog] = useState<HookRunLog | null>(null);
+  const [over, setOver] = useState<HookOverview | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null), [error, setError] = useState(''), [confirming, setConfirming] = useState(0);
-  const [caches, setCaches] = useState(''), [note, setNote] = useState('');
+  const [note, setNote] = useState('');
 
   const load = async () => {
-    try {
-      const o = await call<HookOverview>('hook', 'Hooks', ws);
-      setOver(o); setCaches(cachesText(o.settings.caches));
-      setLog(await call<HookRunLog>('hook', 'Runs', { workspaceId: ws, limit: 50 }));
-    } catch (e) { setNote(errorText(e)); }
+    try { setOver(await call<HookOverview>('hook', 'Hooks', ws)); } catch (e) { setNote(errorText(e)); }
   };
   useEffect(() => { void load(); }, [ws]);
-  // Runs happen in the background: look again now and then while the section is open.
-  useEffect(() => {
-    const t = setInterval(() => { call<HookRunLog>('hook', 'Runs', { workspaceId: ws, limit: 50 }).then(setLog, () => {}); }, 8000);
-    return () => clearInterval(t);
-  }, [ws]);
 
   if (!over) return <p {...stylex.props(s.muted)}>{note || 'Loading…'}</p>;
   const scope = (id: number) => (id ? projects.find(p => p.id === id)?.name ?? `project ${id}` : 'every project');
@@ -75,15 +65,6 @@ export function HooksSettings() {
     void toggle(h, on);
   };
   const changed = (h: Hook) => (h.changed?.length ?? 0) > 0;
-  const saveCaches = async () => {
-    const out = await act('save the folders', () => call('hook', 'SetCaches', { workspaceId: ws, caches: parseCaches(caches) }));
-    if (out) setNote('Saved.');
-  };
-  const share = async (id: number, on: boolean) => {
-    try { await call('project', 'SetSharedCargoTarget', { workspaceId: get().active, id, on }); await refreshProjects(); }
-    catch (e) { toast(`Could not change the project: ${errorText(e)}`); }
-  };
-
   const draftKind = draft ? over.kinds.find(k => k.kind === draft.event) : undefined;
   return (
     <div data-hooks-settings {...stylex.props(s.root)}>
@@ -143,6 +124,7 @@ export function HooksSettings() {
               <option value="clean_caches">{ACTION_LABEL.clean_caches}</option>
               <option value="command">{ACTION_LABEL.command}</option>
             </select></label>
+          {draft.action === 'clean_caches' && <span data-hook-caches-link {...stylex.props(s.muted)}>Removes only git-ignored cache folders, up to 4 levels below the worktree. Folders and size limit: <button type="button" data-open-build-caches onClick={() => openPanel('settings', { section: 'build-caches' })} {...stylex.props(s.link)}>Settings → Build caches</button>.</span>}
           {draft.action === 'command' && <>
             <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Command</span>
               <textarea data-hook-command rows={3} value={draft.command} onChange={e => setDraft({ ...draft, command: e.target.value })}
@@ -163,38 +145,8 @@ export function HooksSettings() {
         </div>
       )}
 
-      <h4 {...stylex.props(s.head)}>Cache folders<Info text={CLEAN_HINT} /></h4>
-      <p {...stylex.props(s.muted)}>The folders the “Clean build caches” action may remove. It is a hook action like any other, so it runs only where you add a hook for it.</p>
-      <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Folders<Info text={`One per line, relative to a worktree. “target | Cargo.toml” cleans target only where a Cargo.toml sits beside it. Default: ${cachesText(over.defaultCaches).replace(/\n/g, ', ')}. Source folders and .git are refused.`} /></span>
-        <textarea data-hooks-caches rows={5} value={caches} onChange={e => setCaches(e.target.value)} {...stylex.props(s.input, s.mono)} /></label>
-      <div {...stylex.props(s.actions)}>
-        {note && <span data-hooks-note {...stylex.props(s.note)}>{note}</span>}
-        <Button data-hooks-caches-save onClick={saveCaches}>Save folders</Button>
-      </div>
-
-      <h4 {...stylex.props(s.head)}>Shared Rust target<Info text="Commands in the project build Rust into one folder (CARGO_TARGET_DIR, kept in the project’s cache outside every worktree) instead of one target/ per worktree. Worktrees reuse each other’s builds, and removing a worktree frees nothing because it holds no build. Applies to commands started afterwards." /></h4>
-      {projects.length === 0 && <p {...stylex.props(s.muted)}>No projects.</p>}
-      {projects.map(p => <Toggle key={p.id} name={`cargo-${p.id}`} label={p.name} on={!!p.sharedCargoTarget} onChange={on => share(p.id, on)} />)}
-
-      <h4 {...stylex.props(s.head)}>Runs{log && log.bytesFreed > 0 && <span data-hooks-freed {...stylex.props(s.freed)}>{bytesText(log.bytesFreed)} freed</span>}</h4>
-      {(!log || log.runs.length === 0) && <p data-hooks-no-runs {...stylex.props(s.muted)}>Nothing has run yet.</p>}
-      {log?.runs.map(r => <RunLine key={r.id} run={r} kinds={over.kinds} />)}
-    </div>
-  );
-}
-
-function RunLine({ run, kinds }: { run: HookRun; kinds: HookKind[] }) {
-  const at = new Date(run.at);
-  return (
-    <div data-hook-run={run.status} {...stylex.props(s.run)}>
-      <span {...stylex.props(s.runHead)}>
-        <span {...stylex.props(s.status, run.status === 'ok' ? s.ok : run.status === 'failed' ? s.bad : run.status === 'blocked' ? s.blocked : s.skipped)}>{run.status}</span>
-        <span title={run.hookName} {...stylex.props(s.runName)}>{run.hookName}</span>
-        {run.bytesFreed > 0 && <span data-run-freed {...stylex.props(s.freed)}>{bytesText(run.bytesFreed)} freed</span>}
-        <time dateTime={run.at} title={at.toLocaleString()} {...stylex.props(s.time)}>{at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
-      </span>
-      <span {...stylex.props(s.muted)}>{kinds.find(k => k.kind === run.event)?.label ?? run.event}{run.agentId ? ` · agent #${run.agentId}` : ''} · {ACTION_LABEL[run.action as Hook['action']] ?? run.action} · {run.millis} ms</span>
-      {run.message && <span {...stylex.props(s.message)}>{run.message}</span>}
+      <h4 {...stylex.props(s.head)}>Runs</h4>
+      <RunLog kinds={over.kinds} />
     </div>
   );
 }
@@ -206,6 +158,7 @@ const s = stylex.create({
   item: { display: 'flex', flexDirection: 'column', gap: 3, padding: 8, borderRadius: 4, backgroundColor: colors.sunken },
   code: { fontFamily: 'ui-monospace, monospace', fontSize: 10, color: colors.textMuted, whiteSpace: 'pre-wrap', wordBreak: 'break-all' },
   warn: { margin: 0, color: colors.warn, fontSize: 10.5 },
+  link: { padding: 0, borderWidth: 0, backgroundColor: 'transparent', color: colors.textSub, textDecorationLine: 'underline', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' },
   form: { display: 'flex', flexDirection: 'column', gap: 6, padding: 8, borderRadius: 4, backgroundColor: colors.sunken, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line },
   row: { display: 'grid', gridTemplateColumns: '90px 1fr', alignItems: 'center', gap: 8 },
   label: { color: colors.textFaint, fontSize: 10 },

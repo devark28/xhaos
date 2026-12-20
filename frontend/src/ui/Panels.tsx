@@ -22,6 +22,7 @@ import { Secrets } from './Secrets.tsx';
 import { Skills } from './Skills.tsx';
 import { WebSettings } from './WebSettings.tsx';
 import { ClassifierSettings } from './ClassifierSettings.tsx';
+import { BuildCaches } from './BuildCaches.tsx';
 import { HooksSettings } from './HooksSettings.tsx';
 import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
@@ -416,7 +417,7 @@ function Help() {
 
 // Settings holds the configuration you rarely reach for, as sections that
 // expand in place (no sub-pages). /providers and /tools open their section.
-type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'appearance' | 'security' | 'developer';
+type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'build-caches' | 'appearance' | 'security' | 'developer';
 function Section({ id, title, summary, open, onToggle, children }: { id: string; title: string; summary: string; open: boolean; onToggle(): void; children: ReactNode }) {
   return (
     <section data-settings-section={id} {...stylex.props(settings.section)}>
@@ -483,8 +484,11 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         <Section id="dictation" title="Dictation" summary="hints for the speech model" open={open.has('dictation')} onToggle={() => toggle('dictation')}>
           <DictationSettings />
         </Section>
-        <Section id="hooks" title="Hooks" summary="act when an agent ends; clean build caches" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
+        <Section id="hooks" title="Hooks" summary="act when an agent ends" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
           <HooksSettings />
+        </Section>
+        <Section id="build-caches" title="Build caches" summary="shared Rust output, size limit, cache folders" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
+          <BuildCaches />
         </Section>
         <Section id="appearance" title="Appearance" summary="text size, theme, fonts" open={open.has('appearance')} onToggle={() => toggle('appearance')}>
           <AppearanceSettings />
