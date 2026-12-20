@@ -1,0 +1,109 @@
+# History search (recall)
+
+Agents have two read-only tools over past conversations: `history_search` and `history_read`. They cover the parts compaction took out of an agent's context, and a fork's source up to the fork point. The [guide](guide.md#channels-and-subagents) says what the tools do for an agent. This page covers how the index is built, the numbers behind its choices, and how to run the embedding model.
+
+## How it works
+
+- **Chunks.** The indexer (`app/recall/index.go`) follows the event log by seq and turns each `agent.message` into chunks.
+  - Parts become chunks: the message body, each tool call (the name and its input as `key: value` lines), and the start of each tool result. These are capped at 3,000 and 2,000 characters.
+  - Chunks are at most 1,000 characters, with 150 characters of overlap and at most 12 per message.
+  - Secrets are scrubbed before anything is stored.
+  - Each chunk keeps:
+    - its kind (`owner`, `agent`, `bash`, `write`, `call`, `result`, `answer`, `channel`, `summary`);
+    - the tool it belongs to;
+    - its place in the message;
+    - the whole call or result's length.
+
+  So `min_chars: 8000` finds a big output even though only its start is indexed.
+- **Keyword index.** SQLite FTS5 (BM25), written in the same transaction as the chunk. Search sees a turn at once.
+- **Meaning.** A background worker embeds chunks that have no vector yet, newest first, through a local llama-server started with `--embedding`. A turn never waits for the model. Without the model, search is keyword-only, and every answer says so.
+- **Search.** Hybrid search runs the meaning scan and the keyword search, and merges them by reciprocal-rank fusion **per message**: a message found by both counts as both. Each list ranks a message by its best chunk, and that chunk is the one shown. A third list, the candidates newest first, adds a smaller share. So of two close matches the newer wins, while a clearly better older one still comes first.
+- **Scope.** By default an agent searches its own line: itself, plus for a fork its sources up to the fork point. `scope: "project"` or `agent: N` reach other agents of the same project, never another project's. The filters (`since`, `seq_from`/`seq_to`, `kind`, `tool`, `min_chars`/`max_chars`, `last`) are applied in SQL and in the vector scan alike.
+- **Reading.** `history_read` reads the event log itself, not the index. It shows the turns around a seq, or a window. With `result: N` it shows one tool result in full, in parts of up to 20,000 characters. Every answer is capped at 24,000 characters and says how to narrow. Tool results and other agents' messages are marked untrusted.
+
+### Why a separate `recall.db`, with int8 vectors
+
+The main database is pure-Go SQLite (`modernc.org/sqlite`) on **one connection**, so every write the server makes goes through it.
+
+- Recall's two heavy operations would hold that connection:
+  - loading a workspace's vectors for its first search after a start;
+  - the indexer's bursts of chunk and vector writes.
+- In `recall.db` they use a connection of their own and never wait on, or block, the event log.
+- Everything in `recall.db` is derived from the event log. It can be deleted and rebuilt, and an older layout is dropped and indexed again rather than altered (`PRAGMA user_version`).
+
+Vectors are stored as int8 with one float32 scale each, a quarter of float32's size on disk and in memory. The dot product of two quantized unit vectors ranks results like the float32 one does. Search is a brute-force scan over the vectors held in memory. That needs no vector extension, so the server stays pure Go.
+
+Measured with `go test -bench . -benchtime 20x -benchmem -run x ./app/recall`, on an 8-core AMD EPYC VPS under load (load average 6.6 to 8.3, the classifier and other agents running):
+
+| per 100k chunks | |
+|---|---|
+| one search's vector scan (384 dims) | **60 ms** |
+| loading the vectors at a workspace's first search | **about 1.0 s**, 160 MB allocated |
+| disk, vectors only (384 dims, `BenchmarkLoad`) | **50 MB** |
+| disk, text and keyword index (real histories: 25.6 MB for 18,818 chunks) | **about 136 MB** |
+| disk, vectors at 768 dims (real: 8.2 MB more for 6,788 chunks) | **about 120 MB** |
+
+So a 384-dim model costs about 190 MB of disk per 100k chunks, all told. The six real agent histories in the evaluation (10,112 messages) came to 18,818 chunks.
+
+## The evaluation
+
+`cmd/recall-eval` ([README](../cmd/recall-eval/README.md)) builds a temporary index from histories with known answers. It reports recall@5 (an answer among the first five hits, one hit per message), embedding speed, query time and the server's memory. Queries are grouped as:
+- **decision**: prose about what was decided and why;
+- **lookup**: a file, function, command or test;
+- **behaviour**: what some code does, asked without its names.
+
+Every model ran on the same VPS with llama.cpp b12110 at `-t 2 -c 4096 -np 4 -b 2048 -ub 2048`, Q8_0, next to the live classifier.
+
+### Synthetic histories (29 messages, 202 chunks, 30 queries)
+
+| model | embedding | server RSS | meaning | best hybrid |
+|---|---|---|---|---|
+| keyword only | – | – | – | 0.73 |
+| bge-small-en-v1.5 (384) | 6.7 chunks/s | 84 MB | 0.77 | 0.80 (k 10, keyword weight 0.3) |
+| jina-embeddings-v2-base-code (768) | 1.9 chunks/s | 263 MB | 0.77 | 0.80 |
+| CodeRankEmbed (768) | 1.9 chunks/s | 227 MB | 0.80 | **0.83** (k 10, keyword weight 0.5) |
+| Qwen3-Embedding-0.6B (1024) | 0.5 chunks/s, query p50 590 ms | 1.1 GB | 0.80 | 0.77 |
+
+The usual RRF constant (k 60, 50 candidates, equal weights) gave 0.73 for every model, no better than keywords alone. A small k (10) with the keyword list at half weight was consistently best. Qwen3 is too slow and too heavy for a CPU shared with the classifier and Whisper.
+
+### Real histories
+
+These are six of the owner's agents: 10,112 messages, 18,818 chunks, 30 queries written from what the agents did. The data is private and kept in `.tasks/eval-data/`, never committed.
+
+| model, corpus | embedding | keyword | meaning | hybrid (k 10, 50 candidates, keyword 0.5, recency 0.5) |
+|---|---|---|---|---|
+| keyword only, all six | – | 0.83 | – | – |
+| keyword only, five agents (26 queries) | – | 0.85 | – | – |
+| bge-small-en-v1.5, all six (18,818 chunks) | 3.4 chunks/s, query p50 135 ms, RSS 105 MB | 0.83 | 0.83 | **0.90** |
+| bge-small-en-v1.5, five agents (6,788 chunks) | (same vectors) | 0.85 | 0.85 | 0.88 |
+| CodeRankEmbed, five agents (6,788 chunks) | 1.1 chunks/s, query p50 196 ms, RSS 176 to 274 MB | 0.85 | 0.85 | 0.88 |
+
+The five-agent subset is what CodeRankEmbed could embed in the time (about 1.8 hours, at load 7 to 16); four of the 30 queries have no answer in it. On it both models score the same with the defaults.
+
+Other settings on all six histories with bge-small: k 60 with equal weights 0.87, the same with recency 0.87, every no-recency setting with k 10 0.83. On the subset, the best no-recency setting scored 0.88 for CodeRankEmbed (k 10, 20 candidates) and 0.85 for bge-small.
+
+Recency at half weight did not hurt and on the full corpus helped (0.87 best without it, 0.90 with it). These queries are not about time, so that it did not hurt them is the check that it is safe as a default; it is there for questions like "what did I just decide".
+
+Some of the real queries' answer patterns match many messages, which makes them easier than they look. With 26 to 30 queries, one query is 0.03 to 0.04 of recall, so differences of one or two queries are noise.
+
+### The defaults
+
+- `rrfK = 10`, `candidates = 50`, `keywordWeight = 0.5`, `recencyWeight = 0.5` (`app/recall/store.go`).
+- Model: **bge-small-en-v1.5** (the `-recall-model` default). On real histories it matched the code-trained CodeRankEmbed (0.88 each on the subset) and scored 0.90 on the full set, while embedding about three times faster (3.4 against 1.1 chunks/s) in well under half the memory (about 105 MB against up to 274 MB) and with half the disk for vectors (384 dims). CodeRankEmbed's lead on synthetic data (0.83 against 0.80) is one query in 30.
+- bge-small's context is 512 tokens; about 80 of the 18,818 chunks came out at 530 to 544 tokens. The client then embeds that batch one text at a time and cuts a text that is still too long, so nothing is lost but its tail.
+
+## Running the embedding model
+
+Xhaos talks to any llama-server started with `--embedding`, on a Unix socket or a URL:
+
+```sh
+llama-server -m bge-small-en-v1.5-q8_0.gguf --embedding -t 2 -c 4096 -np 4 -b 2048 -ub 2048 \
+  --host /run/xhaos-recall/recall.sock
+xhaos ... -recall-url unix:/run/xhaos-recall/recall.sock -recall-model bge-small-en-v1.5
+```
+
+- `-recall-model` must name what the server runs. `recall.Models` gives each known model its query prefix. Vectors made by another model are dropped and made again.
+- Run it at normal priority with two threads (`-t 2`). Next to the classifier, that slowed the classifier's median verdict from about 3 to 5 s alone to about 6.4 s. Measure again on a quiet machine before turning on `-recall-backfill`.
+- A Unix socket in a folder only the xhaos user can reach is safer than a loopback port, for the same reason as the classifier's: a sandboxed command could listen on the port while the model is down.
+- `-recall-backfill` also embeds the history from before recall was enabled. It is off by default: keyword search covers that history anyway, and embedding 18,818 chunks takes the shared CPU for one to two hours with bge-small and about five with CodeRankEmbed.
+- `install.sh` does not install the model yet.
