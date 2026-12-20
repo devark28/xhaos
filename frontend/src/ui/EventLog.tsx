@@ -84,11 +84,11 @@ export function EventLog() {
         </div>
         {(meta.total > EVENT_FILTER_FROM || filtering) && (
           <div data-event-filter {...stylex.props(s.filters)}>
-            <select aria-label="Filter by event kind" data-event-kind value={kind} onChange={e => setKind(e.target.value)} {...stylex.props(s.select)}>
+            <select aria-label="Filter by event kind" data-event-kind value={kind} onChange={e => setKind(e.target.value)} {...stylex.props(s.select, s.selectFirst)}>
               <option value="">Every kind</option>
               {meta.kinds.map(k => <option key={k} value={k}>{k}</option>)}
             </select>
-            <select aria-label="Filter by agent" data-event-agent value={agent} onChange={e => setAgent(Number(e.target.value))} {...stylex.props(s.select)}>
+            <select aria-label="Filter by agent" data-event-agent value={agent} onChange={e => setAgent(Number(e.target.value))} {...stylex.props(s.select, s.selectSecond)}>
               <option value={0}>Every agent</option>
               {meta.agents.map(a => <option key={a} value={a}>agent #{a}</option>)}
             </select>
@@ -99,9 +99,10 @@ export function EventLog() {
         {rows.length > 0 && (
           <div data-event-list tabIndex={0} aria-label="Stored events" {...stylex.props(s.list)}>
             {rows.map(ev => <EventRow key={ev.id} ev={ev} open={open.has(ev.id)} onToggle={() => toggleRow(ev.id)} />)}
-            {more && <div {...stylex.props(s.moreRow)}><Button data-event-more disabled={busy} onClick={() => void older()}>{busy ? 'Loading…' : showMore(meta.matching - rows.length)}</Button></div>}
           </div>
         )}
+        {/* Below the box, not inside it: nothing scrolls behind the button. */}
+        {rows.length > 0 && more && <div {...stylex.props(s.moreRow)}><Button data-event-more disabled={busy} onClick={() => void older()}>{busy ? 'Loading…' : showMore(meta.matching - rows.length)}</Button></div>}
       </div>
     )}
   </>;
@@ -128,8 +129,10 @@ const s = stylex.create({
   head: { display: 'flex', alignItems: 'center', gap: 8, color: colors.textMuted, fontSize: 10.5 },
   spacer: { flexGrow: 1 },
   note: { color: colors.textMuted, fontSize: 10 },
-  filters: { display: 'flex', alignItems: 'center', gap: 6 },
-  select: { minWidth: 0, flexShrink: 1, backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 10.5, fontFamily: 'inherit' },
+  filters: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  selectFirst: { flexShrink: 0 },
+  selectSecond: { flexGrow: 1, flexShrink: 1, flexBasis: '9rem', minWidth: 0, maxWidth: '100%' },
+  select: { backgroundColor: colors.sunken, color: colors.text, borderWidth: 0, borderRadius: 3, paddingBlock: 4, paddingInline: 6, fontSize: 10.5, fontFamily: 'inherit' },
   muted: { margin: 0, color: colors.textFaint, fontSize: 10.5, lineHeight: 1.5 },
   list: { maxHeight: 260, overflowY: 'auto', overscrollBehavior: 'contain', borderRadius: 4, backgroundColor: colors.sunken, paddingInline: 8, outlineOffset: 2 },
   line: { display: 'flex', flexDirection: 'column', gap: 2, paddingBlock: 5, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.lineFaint, ':first-child': { borderTopWidth: 0 } },
@@ -139,5 +142,5 @@ const s = stylex.create({
   detail: { display: 'block', width: '100%', minWidth: 0, margin: 0, padding: 0, borderWidth: 0, backgroundColor: 'transparent', textAlign: 'left', cursor: 'pointer', color: colors.textMuted, fontFamily: 'ui-monospace, monospace', fontSize: 10 },
   clamp: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   full: { whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 140, overflowY: 'auto' },
-  moreRow: { display: 'flex', justifyContent: 'center', paddingBlock: 6, position: 'sticky', bottom: 0, backgroundColor: colors.sunken },
+  moreRow: { display: 'flex', justifyContent: 'center' },
 });
