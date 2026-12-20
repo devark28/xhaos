@@ -123,12 +123,20 @@ const toMemory = (m: BackendMemory): Memory => ({ id: String(m.id), workspaceId:
 // refreshMemories loads the workspace's memories from the server. Notes an
 // older version kept in this browser are imported once, then dropped here,
 // so the server is their only copy.
+let memoriesLoaded = false;
+export const memoriesAreLoaded = () => memoriesLoaded;
+// loadMemories is what the Memories panel asks for as it opens: the list is
+// read once, then kept current by the live events (and by a resync).
+export async function loadMemories() {
+  if (!memoriesLoaded) await refreshMemories();
+}
 export async function refreshMemories() {
   const ws = get().active;
   try {
     const local = get().memories.filter(m => m.workspaceId === ws && !/^agent /.test(m.source || '')).map(m => m.content);
     const list = await call<BackendMemory[]>('memory', local.length ? 'Import' : 'Memories', ...(local.length ? [ws, local] : [ws]));
     update(s => { s.memories = list.map(toMemory); });
+    memoriesLoaded = true;
     if (local.length) { try { localStorage.removeItem('xhaos-memory-v1'); } catch { /* nothing to drop */ } toast(`Moved ${local.length} memor${local.length === 1 ? 'y' : 'ies'} from this browser to the server.`); }
   } catch (error) { toast(`Could not load memories: ${errorText(error)}`); }
 }
@@ -195,7 +203,7 @@ async function startBackend(connection: Backend, workspaceId: string) {
     for (const id of [...s.selected]) if (!flatten(view.agents).some(agent => agent.id === id)) s.selected.delete(id);
     s.backendVersion = connection.status.version;
     s.ready = true;
-  }); void refreshChannels(); if (synced) void refreshMemories(); if (get().nodes) void refreshNodes(); synced = true; };
+  }); void refreshChannels(); if (synced && memoriesLoaded) void refreshMemories(); if (get().nodes) void refreshNodes(); synced = true; };
   const onEvent = (event: BackendEvent) => {
     if (onBoardEvent(event)) return; // boards keep their own state (state/boards.ts)
     if (event.kind === 'node.changed') { if (get().nodes) void refreshNodes(); return; } // a loaded Nodes list reloads
@@ -233,7 +241,9 @@ async function startBackend(connection: Backend, workspaceId: string) {
   });
   await sync.start();
   // What the snapshot does not carry loads side by side, not one after the other.
-  void refreshMemories();
+  // The memories list loads when its panel opens (loadMemories), unless this
+  // browser holds notes an older version kept, which move to the server now.
+  if (get().memories.some(m => !/^agent /.test(m.source || ''))) void refreshMemories();
   void refreshUsage();
   // After the snapshot: until then the active workspace is the prototype's.
   const projects = refreshProjects().catch(() => { /* projects stay empty */ });

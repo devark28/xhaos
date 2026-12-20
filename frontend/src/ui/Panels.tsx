@@ -34,7 +34,7 @@ import { useApp, workspaceOf, update, toast } from './state/store.ts';
 import { visibleCommands, developerMode, closeBtw } from './state/composer.ts';
 import { newBoard } from './state/boards.ts';
 import { restore } from './state/agents.ts';
-import { loadChannel } from './state/backend.ts';
+import { loadChannel, loadMemories, memoriesAreLoaded } from './state/backend.ts';
 import {
   openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, type ProviderForm,
 } from './state/panels.ts';
@@ -96,6 +96,9 @@ function Memories({ editId }: { editId?: string }) {
     </form>
   );
   const backend = useApp(s => s.backendVersion !== null);
+  // The list comes from the server as the panel opens (once; events keep it current).
+  const [loaded, setLoaded] = useState(!backend || memoriesAreLoaded());
+  useEffect(() => { if (backend) void loadMemories().then(() => setLoaded(true)); }, [backend]);
   return (
     <Shell title="Workspace memories" action={add}>
       <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>
@@ -109,7 +112,7 @@ function Memories({ editId }: { editId?: string }) {
               <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
             </div>
           </article>
-        )) : editId !== 'new' && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
+        )) : editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
       </div>
       {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}
     </Shell>
