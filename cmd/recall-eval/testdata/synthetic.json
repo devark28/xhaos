@@ -1,0 +1,1246 @@
+{
+ "scope_agent": "fork",
+ "agents": [
+  {
+   "key": "fork",
+   "title": "Agent fork + history search",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Build copy-on-write agent forks and a history search tool. Work on a feature branch in .worktrees/. Short commits, no AI trailers, and never set a git identity.",
+     "id": "d-identity"
+    },
+    {
+     "from": "agent",
+     "body": "I will start from origin/main in a new worktree, .worktrees/feat-agent-fork-recall, branch feat/agent-fork-recall."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "git worktree add -b feat/agent-fork-recall .worktrees/feat-agent-fork-recall origin/main"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "Preparing worktree (new branch 'feat/agent-fork-recall')\nHEAD is now at 876f283 Merge pull request #12"
+     ],
+     "id": "l-worktree"
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/auth/auth.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t\treturn StateLocked\n    2\t\t}\n    3\t\treturn StateUnlocked\n    4\t}\n    5\t\n    6\t// Ready starts the workspaces whose key is already available (the older\n    7\t// key file).\n    8\tfunc (v *Vault) Ready() {\n    9\t\tif !v.keys.Box(workspace.DefaultID).IsLocked() {\n   10\t\t\tv.fireUnlock(workspace.DefaultID)\n   11\t\t}\n   12\t}\n   13\t\n   14\tfunc (v *Vault) fireUnlock(ws string) {\n   15\t\tif v.OnUnlock != nil {\n   16\t\t\tgo v.OnUnlock(ws)\n   17\t\t}\n   18\t}\n   19\t\n   20\t// Card is a workspace on the picker: its name and state, never anything else.\n   21\ttype Card struct {\n   22\t\tID    string `json:\"id\"`\n   23\t\tName  string `json:\"name\"`\n   24\t\tState string `json:\"state\"`\n   25\t}\n   26\t\n   27\t// Cards lists the workspaces for the picker.\n   28\tfunc (v *Vault) Cards() []Card {\n   29\t\tlist, err := workspace.NewService(v.db).Workspaces()\n   30\t\tif err != nil {\n   31\t\t\treturn nil\n   32\t\t}\n   33\t\tout := []Card{}\n   34\t\tfor _, w := range list {\n   35\t\t\tstate := v.State(w.ID)\n   36\t\t\t// Before first setup only the first workspace exists; after it, a\n   37\t\t\t// workspace without a passphrase cannot be entered.\n   38\t\t\tif state == StateSetup && v.anySet() {\n   39\t\t\t\tcontinue\n   40\t\t\t}\n   41\t\t\tout = append(out, Card{ID: w.ID, Name: w.Name, State: state})\n   42\t\t}\n   43\t\treturn out\n   44\t}\n   45\t\n   46\tfunc derive(pass string, salt []byte, t, m uint32, threads uint8) []byte {\n   47\t\treturn argon2.IDKey([]byte(pass), salt, t, m, threads, 32)\n   48\t}\n   49\t\n   50\tfunc seal(key, plain []byte) (string, error) {\n   51\t\tblock, err := aes.NewCipher(key)\n   52\t\tif err != nil {\n   53\t\t\treturn \"\", err\n   54\t\t}\n   55\t\taead, err := cipher.NewGCM(block)\n   56\t\tif err != nil {\n   57\t\t\treturn \"\", err\n   58\t\t}\n   59\t\tnonce := make([]byte, aead.NonceSize())\n   60\t\tif _, err := rand.Read(nonce); err != nil {"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/types.ts"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t  output?: string;\n    2\t  language?: string;\n    3\t  seq?: number;\n    4\t  attachments?: Attachment[];\n    5\t  questionBatchId?: string;\n    6\t  ask?: boolean; // an ask_user call (answered, not allowed)\n    7\t  stagedImage?: boolean; // a board_add_image waiting for approval: its card shows the image (board.Service.StagedImage)\n    8\t  board?: { id: number; name: string; added: string }; // a finished board write: \"added a note to\" the board, linked (board.ts boardAdded)\n    9\t  via?: string; // an owner message an MCP client sent for the owner: its token's name\n   10\t}\n   11\t\n   12\texport interface QuestionOption {\n   13\t  id: string;\n   14\t  label: string;\n   15\t  description?: string;\n   16\t}\n   17\texport interface Question {\n   18\t  id: string;\n   19\t  title: string;\n   20\t  prompt: string;\n   21\t  options: QuestionOption[];\n   22\t  required?: boolean;\n   23\t  multiple?: boolean;\n   24\t}\n   25\texport interface Answer {\n   26\t  choices: string[];\n   27\t  text: string;\n   28\t}\n   29\texport interface QuestionBatch {\n   30\t  id: string;\n   31\t  status: 'pending' | 'answered' | 'cancelled';\n   32\t  title: string;\n   33\t  questions: Question[];\n   34\t  answers?: Record<string, Answer>;\n   35\t  answeredAt?: string;\n   36\t  draft?: Record<string, Partial<Answer>>;\n   37\t}\n   38\t\n   39\t// A title the agent proposed for itself, waiting for the owner (app/agent/title.go).\n   40\texport interface TitleProposal { title: string; reason?: string; at: string }\n   41\t\n   42\t// An agent's policy (app/policy): what it may do without asking (policy.ts).\n   43\texport interface Policy { access: 'ro' | 'rw'; review: 'manual' | 'auto'; commit: 'blocked' | 'review' | 'allowed' }\n   44\t\n   45\t// Dangerously allow (package danger): until when, and the branch git is locked to.\n   46\texport interface Danger { until: string; branch?: string; calls?: number } // calls: 0 or absent = the normal limit, -1 = none\n   47\t\n   48\texport interface Agent {\n   49\t  id: number;\n   50\t  danger?: Danger;\n   51\t  parentId?: number;\n   52\t  projectId?: number;\n   53\t  forkOf?: number; // forked from this agent: its history up to the fork point is this one's start\n   54\t  title: string;\n   55\t  status: Status;\n   56\t  role?: string;\n   57\t  provider?: string;\n   58\t  model?: string;\n   59\t  modelId?: string;\n   60\t  modelLabel?: string;"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Checking the current shape of this file.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/AgentCard.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t      <span aria-hidden=\"true\" {...stylex.props(header.id, nested && header.idNested, attached && header.idAttached)}>#{agent.id}</span>\n    2\t      {/* The project only when there are several; the model lives in the footer. */}\n    3\t      {(project && !nested) || agent.sample ? <span data-role {...stylex.props(header.role, nested && header.roleNested)}>{[!nested && project, agent.sample && 'sample'].filter(Boolean).join(' \u00b7 ')}</span> : null}\n    4\t      <span data-title {...stylex.props(header.title, nested && header.titleNested)}>{agent.title}</span>\n    5\t    </button>\n    6\t  );\n    7\t}\n    8\t\n    9\tfunction SubagentChips({ agent }: { agent: Agent }) {\n   10\t  const collapsed = useApp(s => s.collapsed);\n   11\t  const subs = (agent.children || []).filter(child => !child.archivedAt);\n   12\t  if (!subs.length) return null;\n   13\t  return (\n   14\t    <div aria-label=\"Subagents\" {...stylex.props(header.chips)}>\n   15\t      {subs.map(child => (\n   16\t        <button key={child.id} type=\"button\" data-reveal={child.id} data-parent={agent.id} aria-expanded={!collapsed.has(child.id)}\n   17\t          title={`${collapsed.has(child.id) ? 'Expand' : 'Collapse'} subagent #${child.id}: ${child.title}`} onClick={() => revealAgent(child.id)}\n   18\t          {...stylex.props(header.chip)}>\n   19\t          <Badge agent={child} size={5} />#{child.id}\n   20\t        </button>\n   21\t      ))}\n   22\t    </div>\n   23\t  );\n   24\t}\n   25\t\n   26\tfunction Disclosure({ agent, closed }: { agent: Agent; closed: boolean }) {\n   27\t  return (\n   28\t    <Button variant=\"icon\" data-collapse={agent.id} aria-expanded={!closed} aria-label={`${closed ? 'Expand' : 'Collapse'} agent ${agent.id}`}\n   29\t      onClick={() => { clearClick(clickKey(agent.id)); toggleAgent(agent.id); }} sx={header.disclosure}>\n   30\t      <span {...stylex.props(header.chevron, !closed && header.chevronOpen)}><Icon name=\"arrow\" size={16} /></span>\n   31\t    </Button>\n   32\t  );\n   33\t}\n   34\t\n   35\t// The agent's model: every configured provider with its models, one radio each.\n   36\t// Choosing one in another provider switches the provider too.\n   37\tfunction ModelItems({ agent, close }: { agent: Agent; close: (event: MouseEvent<HTMLElement>) => void }) {\n   38\t  const providers = useApp(s => s.providers); // the choices follow the providers\n   39\t  const groups = modelGroups(modelOptions(), providers, agent);\n   40\t  if (!groups.length) return null;\n   41\t  return (\n   42\t    <div data-agent-models={agent.id} role=\"group\" aria-label={`Model for agent ${agent.id}`} {...stylex.props(menu.models)}>\n   43\t      <span {...stylex.props(menu.heading)}>Model</span>\n   44\t      {groups.map(group => (\n   45\t        <div key={group.provider} data-model-provider={group.provider} role=\"group\" aria-label={group.name}>\n   46\t          <span {...stylex.props(menu.provider)}>{group.name}{group.missing ? ' (not configured)' : ''}</span>\n   47\t          {group.items.map(item => (\n   48\t            <Button key={item.id} variant=\"menu\" role=\"menuitemradio\" aria-checked={item.current} data-agent-model={item.id}\n   49\t              onClick={event => { close(event); void setAgentModel(agent.id, item.id); }}>\n   50\t              {item.current ? '\u25cf ' : '\u25cb '}{item.label}\n   51\t            </Button>\n   52\t          ))}\n   53\t        </div>\n   54\t      ))}\n   55\t    </div>\n   56\t  );\n   57\t}\n   58\t\n   59\tfunction AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {\n   60\t  const backend = useApp(s => s.backendVersion !== null);"
+     ]
+    },
+    {
+     "from": "owner",
+     "body": "Decisions: the embedder runs at normal priority, not nice 19, with two threads. The classifier is already elevated. Do not copy any grant to a fork: secrets, nodes, OS grants, danger mode, any future kind. A fork makes its own branch and worktree before writing.",
+     "id": "d-priority"
+    },
+    {
+     "from": "agent",
+     "body": "Understood: grants stay with the source agent. A fork starts with none and asks again if it needs one.",
+     "id": "d-grants"
+    },
+    {
+     "from": "agent",
+     "body": "The fork columns go in as migrations next to role.",
+     "calls": [
+      {
+       "name": "edit_file",
+       "input": {
+        "path": "app/agent/agent.go",
+        "old_string": "`ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''`,",
+        "new_string": "`ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT ''`,\n\t`ALTER TABLE agents ADD COLUMN fork_of INTEGER NOT NULL DEFAULT 0`,\n\t`ALTER TABLE agents ADD COLUMN fork_seq INTEGER NOT NULL DEFAULT 0`,"
+       }
+      }
+     ],
+     "id": "l-forkcol"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "Edited app/agent/agent.go."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "A fork reads its source only up to the fork point, so the log needs a bounded read.",
+     "calls": [
+      {
+       "name": "edit_file",
+       "input": {
+        "path": "app/eventlog/eventlog.go",
+        "old_string": "// Before returns",
+        "new_string": "// ListAgentTo returns one agent's events of a kind up to seq upTo.\nfunc ListAgentTo(q sqlitedb.Querier, ws string, agentID int64, kind string, upTo int64) ([]Event, error) {\n\treturn query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind = ? AND seq <= ? ORDER BY seq`, ws, agentID, kind, upTo)\n}\n\n// Before returns"
+       }
+      }
+     ],
+     "id": "l-listagentto"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "Edited app/eventlog/eventlog.go."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "How the fork's messages are put together:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/agent/fork.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// lineageMessages returns the agent.message events of id's conversation in\n    2\t// order: its sources' up to their fork points, then its own.\n    3\tfunc lineageMessages(q sqlitedb.Querier, workspaceID string, id int64) ([]eventlog.Event, error) {\n    4\t\tsegs, err := lineage(q, workspaceID, id)\n    5\t\tif err != nil {\n    6\t\t\treturn nil, err\n    7\t\t}\n    8\t\tvar out []eventlog.Event\n    9\t\t// Oldest source first: its events all come before the next one's fork\n   10\t\t// point, and seqs grow across the workspace.\n   11\t\tfor i := len(segs) - 1; i >= 0; i-- {\n   12\t\t\tvar events []eventlog.Event\n   13\t\t\tif segs[i].upTo == 0 {\n   14\t\t\t\tevents, err = eventlog.ListAgent(q, workspaceID, segs[i].agent, EventMessage)\n   15\t\t\t} else {\n   16\t\t\t\tevents, err = eventlog.ListAgentTo(q, workspaceID, segs[i].agent, EventMessage, segs[i].upTo)\n   17\t\t\t}\n   18\t\t\tif err != nil {\n   19\t\t\t\treturn nil, err\n   20\t\t\t}\n   21\t\t\tout = append(out, events...)\n   22\t\t}\n   23\t\treturn out, nil\n   24\t}"
+     ],
+     "id": "l-lineage"
+    },
+    {
+     "from": "agent",
+     "body": "Store.Messages now walks the lineage: the oldest source first, each read up to the next one's fork point, then the fork's own messages. Nothing is copied."
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t  const memories = useApp(s => s.memories);\n    2\t  const active = useApp(s => s.active);\n    3\t  const visible = memories.filter(memory => memory.workspaceId === active);\n    4\t  const editing = memories.find(memory => memory.id === editId);\n    5\t  const open = Boolean(editing) || editId === 'new';\n    6\t  const input = useRef<HTMLTextAreaElement>(null);\n    7\t  const fit = () => {\n    8\t    const el = input.current;\n    9\t    if (!el) return;\n   10\t    el.style.height = 'auto';\n   11\t    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;\n   12\t    el.style.overflowY = el.scrollHeight > 180 ? 'auto' : 'hidden';\n   13\t  };\n   14\t  useLayoutEffect(() => { if (open) { input.current?.focus({ preventScroll: true }); fit(); } }, [open, editId]);\n   15\t  const submit = (event: { preventDefault(): void }) => {\n   16\t    event.preventDefault();\n   17\t    const content = input.current!.value.trim();\n   18\t    if (!content) { input.current!.focus(); return; }\n   19\t    saveMemory(editId === 'new' ? null : editId || null, content);\n   20\t  };\n   21\t  const add = !open && <Button id=\"add-memory\" onClick={() => openPanel('memories', { editId: 'new' })}>\uff0b Add memory</Button>;\n   22\t  // The form sits where its result goes: a new memory at the top (newest\n   23\t  // first), an edited one in its own place, so a long list never has you\n   24\t  // scroll between the box and what it changes.\n   25\t  const form = (\n   26\t    <form id=\"memory-form\" data-memory-form={editId} onSubmit={submit} {...stylex.props(memory.form)}\n   27\t      onKeyDown={event => {\n   28\t        if (event.key === 'Escape') { event.preventDefault(); openPanel('memories'); requestAnimationFrame(() => document.getElementById('add-memory')?.focus({ preventScroll: true })); }\n   29\t        else if (event.target === input.current && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.requestSubmit(); }\n   30\t      }}>\n   31\t      <textarea key={editId || 'none'} id=\"memory-text\" ref={input} rows={1} aria-label=\"Workspace memory\" placeholder=\"A preference, project convention, or decision\" defaultValue={editing?.content || ''} onInput={fit} {...stylex.props(memory.text)} />\n   32\t      <div {...stylex.props(memory.formActions)}>\n   33\t        <span {...stylex.props(memory.scope)}>{editId === 'new' ? 'New \u00b7 workspace' : 'Editing'}</span>\n   34\t        <Button id=\"cancel-memory\" onClick={() => openPanel('memories')} sx={memory.pushRight}>Cancel</Button>\n   35\t        <Button type=\"submit\" id=\"save-memory\">Save</Button>\n   36\t      </div>\n   37\t    </form>\n   38\t  );\n   39\t  const backend = useApp(s => s.backendVersion !== null);\n   40\t  return (\n   41\t    <Shell title=\"Workspace memories\" action={add}>\n   42\t      <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>\n   43\t      {editId === 'new' && form}\n   44\t      <div {...stylex.props(memory.list)}>\n   45\t        {visible.length ? visible.map(item => item.id === editId ? <div key={item.id}>{form}</div> : (\n   46\t          <article key={item.id} data-memory={item.id} {...stylex.props(memory.row)}>\n   47\t            <div {...stylex.props(memory.content)}><div className=\"markdown-body\" dangerouslySetInnerHTML={html(markdown(item.content))} />{/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}</div>\n   48\t            <div {...stylex.props(memory.actions)}>\n   49\t              <Button data-edit-memory={item.id} onClick={() => openPanel('memories', { editId: item.id })} sx={memory.small}>Edit</Button>\n   50\t              <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>\n   51\t            </div>\n   52\t          </article>\n   53\t        )) : editId !== 'new' && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}\n   54\t      </div>\n   55\t      {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}\n   56\t    </Shell>\n   57\t  );\n   58\t}\n   59\t\n   60\t// Channels: an accordion, one channel open at a time (the panel is narrow"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/skill/skill.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t\"github.com/devark28/xhaos/app/eventlog\"\n    2\t\t\"github.com/devark28/xhaos/app/project\"\n    3\t\t\"github.com/devark28/xhaos/app/sqlitedb\"\n    4\t)\n    5\t\n    6\tconst EventChanged = \"skill.changed\"\n    7\t\n    8\tconst (\n    9\t\tmaxZip   = 20 << 20 // a .skill file\n   10\t\tmaxTotal = 60 << 20 // its contents, unpacked\n   11\t\tmaxFiles = 1000\n   12\t\tmaxRead  = 100_000 // characters skill_read returns\n   13\t)\n   14\t\n   15\t// Folders inside a project that hold project skills, in order of precedence.\n   16\tvar ProjectDirs = []string{\".xhaos/skills\", \".claude/skills\"}\n   17\t\n   18\tconst schema = `\n   19\tCREATE TABLE IF NOT EXISTS skills (\n   20\t\tworkspace_id TEXT NOT NULL REFERENCES workspaces(id),\n   21\t\tname         TEXT NOT NULL,\n   22\t\tdescription  TEXT NOT NULL,\n   23\t\tenabled      INTEGER NOT NULL DEFAULT 1,\n   24\t\tprefix       TEXT NOT NULL DEFAULT '', -- the folder SKILL.md sits in, inside the zip\n   25\t\tsize         INTEGER NOT NULL,\n   26\t\tfiles        INTEGER NOT NULL,\n   27\t\tsha          TEXT NOT NULL,\n   28\t\tupdated_at   TEXT NOT NULL,\n   29\t\tPRIMARY KEY (workspace_id, name)\n   30\t);\n   31\tCREATE TABLE IF NOT EXISTS skill_toggles (\n   32\t\tworkspace_id TEXT NOT NULL,\n   33\t\tproject_id   INTEGER NOT NULL,\n   34\t\tname         TEXT NOT NULL,\n   35\t\tenabled      INTEGER NOT NULL,\n   36\t\tPRIMARY KEY (workspace_id, project_id, name)\n   37\t);`\n   38\t\n   39\tfunc Migrate(db *sql.DB) error { _, err := db.Exec(schema); return err }\n   40\t\n   41\t// Skill is a skill as the page and agents see it.\n   42\ttype Skill struct {\n   43\t\tName        string    `json:\"name\"`\n   44\t\tDescription string    `json:\"description\"`\n   45\t\tSource      string    `json:\"source\"` // workspace | project\n   46\t\tProjectID   int64     `json:\"projectId,omitempty\"`\n   47\t\tFolder      string    `json:\"folder,omitempty\"` // a project skill's folder, relative to the project\n   48\t\tEnabled     bool      `json:\"enabled\"`\n   49\t\tFiles       int       `json:\"files\"`\n   50\t\tSize        int64     `json:\"size\"`\n   51\t\tUpdatedAt   time.Time `json:\"updatedAt\"`\n   52\t}\n   53\t\n   54\t// ProjectSkills are one project's skills.\n   55\ttype ProjectSkills struct {\n   56\t\tProjectID int64   `json:\"projectId\"`\n   57\t\tProject   string  `json:\"project\"`\n   58\t\tSkills    []Skill `json:\"skills\"`\n   59\t}\n   60\t"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/attachment/attachment.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\treturn err\n    2\t}\n    3\t\n    4\t// Store keeps attachments in dir.\n    5\ttype Store struct {\n    6\t\tdb  *sql.DB\n    7\t\tdir string\n    8\t}\n    9\t\n   10\tfunc NewStore(db *sql.DB, dir string) (*Store, error) {\n   11\t\tif err := os.MkdirAll(dir, 0o700); err != nil {\n   12\t\t\treturn nil, err\n   13\t\t}\n   14\t\treturn &Store{db: db, dir: dir}, nil\n   15\t}\n   16\t\n   17\t// Kind classifies a file for the model: \"image\", \"pdf\", \"text\", or \"binary\".\n   18\tfunc Kind(f File) string {\n   19\t\tswitch {\n   20\t\tcase f.Type == \"image/png\" || f.Type == \"image/jpeg\" || f.Type == \"image/gif\" || f.Type == \"image/webp\":\n   21\t\t\treturn \"image\"\n   22\t\tcase f.Type == \"application/pdf\":\n   23\t\t\treturn \"pdf\"\n   24\t\tcase utf8.Valid(f.Data) && !strings.ContainsRune(string(f.Data), 0):\n   25\t\t\treturn \"text\"\n   26\t\t}\n   27\t\treturn \"binary\"\n   28\t}\n   29\t\n   30\tfunc newID() string {\n   31\t\tb := make([]byte, 16)\n   32\t\t_, _ = rand.Read(b)\n   33\t\treturn hex.EncodeToString(b)\n   34\t}\n   35\t\n   36\tfunc (s *Store) path(id string) string { return filepath.Join(s.dir, id) }\n   37\t\n   38\t// Save writes a new attachment and returns its metadata.\n   39\tfunc (s *Store) Save(workspaceID, name, typ string, data []byte) (Ref, error) {\n   40\t\tname = filepath.Base(strings.TrimSpace(name))\n   41\t\tif name == \"\" || name == \".\" || name == \"/\" {\n   42\t\t\tname = \"file\"\n   43\t\t}\n   44\t\tif len(data) == 0 {\n   45\t\t\treturn Ref{}, fmt.Errorf(\"%w: %s is empty\", apperr.Invalid, name)\n   46\t\t}\n   47\t\tif len(data) > MaxSize {\n   48\t\t\treturn Ref{}, fmt.Errorf(\"%w: %s is larger than %d MB\", apperr.Invalid, name, MaxSize>>20)\n   49\t\t}\n   50\t\tif typ == \"\" {\n   51\t\t\ttyp = mime.TypeByExtension(filepath.Ext(name))\n   52\t\t}\n   53\t\tif i := strings.IndexByte(typ, ';'); i >= 0 {\n   54\t\t\ttyp = typ[:i]\n   55\t\t}\n   56\t\tif typ == \"\" {\n   57\t\t\ttyp = \"application/octet-stream\"\n   58\t\t}\n   59\t\tref := Ref{ID: newID(), Name: name, Type: typ, Size: int64(len(data))}\n   60\t\t// The file first: a row never points at missing bytes."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "The in-flight stub results are covered by the fork test in app/run/fork_test.go.",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "go test ./run -run TestFork -v"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "=== RUN   TestForkSharesHistoryAndLeavesInFlightCallsToTheSource\n--- PASS: TestForkSharesHistoryAndLeavesInFlightCallsToTheSource (2.31s)\n=== RUN   TestForkPromptPointsToTheWorktreeConvention\n--- PASS: TestForkPromptPointsToTheWorktreeConvention (0.41s)\nPASS\nok  \tgithub.com/devark28/xhaos/app/run\t3.112s"
+     ],
+     "id": "l-forktest"
+    },
+    {
+     "from": "compaction",
+     "body": "Summary so far: fork core done (fork_of/fork_seq, lineage, stub results for calls in flight). Next: history search. Vector storage: a separate recall.db with its own connection, because the main database has a single connection and a full vector scan on it would hold up every event write. Vectors stored as int8 with one scale each.",
+     "id": "d-recalldb"
+    },
+    {
+     "from": "agent",
+     "body": "The embedding server is a flag, like the classifier.",
+     "calls": [
+      {
+       "name": "edit_file",
+       "input": {
+        "path": "cmd/xhaos/main.go",
+        "old_string": "\tshowVersion := flag.Bool(",
+        "new_string": "\trecallURL := flag.String(\"recall-url\", \"\", \"history search's embedding model\")\n\tshowVersion := flag.Bool("
+       }
+      }
+     ],
+     "id": "l-recallflag"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "Edited cmd/xhaos/main.go."
+     ]
+    },
+    {
+     "from": "owner",
+     "body": "Before you turn on backfill, re-measure on a quiet machine. The load was 30 when you measured.",
+     "id": "d-backfill"
+    },
+    {
+     "from": "agent",
+     "body": "The Tools panel lists tool groups by source; history gets its own.",
+     "calls": [
+      {
+       "name": "edit_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx",
+        "old_string": "  ['boards', 'Boards',",
+        "new_string": "  ['history', 'Conversation history', 'Agents search their own history freely.'],\n  ['boards', 'Boards',"
+       }
+      }
+     ],
+     "id": "l-panels"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "Edited frontend/src/ui/Panels.tsx."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Frontend tests again.",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "node --test frontend/src/*.test.ts"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "# tests 154\n# suites 31\n# pass 154\n# fail 0\n# cancelled 0\n# duration_ms 4120.5"
+     ],
+     "id": "l-nodetest"
+    }
+   ]
+  },
+  {
+   "key": "review",
+   "title": "Review PR #9 idempotent create",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Review the idempotent agent create change. Check what happens when a client retries."
+    },
+    {
+     "from": "agent",
+     "body": "The retry path:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/idempotency/idempotency.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// Run executes fn in a transaction guarded by key. fn fills *result. On a\n    2\t// retry (same op, key and request) Run fills *result from storage, skips fn,\n    3\t// and returns replayed=true. The same key with a different request is a\n    4\t// conflict.\n    5\tfunc Run(db *sql.DB, op, key string, req, result any, fn func(*sql.Tx) error) (replayed bool, err error) {\n    6\t\tif strings.TrimSpace(key) == \"\" {\n    7\t\t\treturn false, fmt.Errorf(\"%w: idempotencyKey is required\", apperr.Invalid)\n    8\t\t}\n    9\t\treqJSON, err := json.Marshal(req)\n   10\t\tif err != nil {\n   11\t\t\treturn false, err\n   12\t\t}\n   13\t\tsum := sha256.Sum256(reqJSON)\n   14\t\thash := hex.EncodeToString(sum[:])\n   15\t\n   16\t\ttx, err := db.Begin()\n   17\t\tif err != nil {\n   18\t\t\treturn false, err\n   19\t\t}\n   20\t\tdefer tx.Rollback()\n   21\t\n   22\t\tvar prevOp, prevHash, prevResult string\n   23\t\tswitch err := tx.QueryRow(`SELECT op, request_hash, result FROM idempotency WHERE key = ?`, key).Scan(&prevOp, &prevHash, &prevResult); {\n   24\t\tcase err == nil:\n   25\t\t\tif prevOp != op || prevHash != hash {\n   26\t\t\t\treturn false, fmt.Errorf(\"%w: idempotency key %q was used for a different request\", apperr.Conflict, key)\n   27\t\t\t}\n   28\t\t\treturn true, json.Unmarshal([]byte(prevResult), result)\n   29\t\tcase !errors.Is(err, sql.ErrNoRows):\n   30\t\t\treturn false, err\n   31\t\t}\n   32\t\n   33\t\tif err := fn(tx); err != nil {\n   34\t\t\treturn false, err\n   35\t\t}\n   36\t\tresJSON, err := json.Marshal(result)\n   37\t\tif err != nil {\n   38\t\t\treturn false, err\n   39\t\t}\n   40\t\tif _, err := tx.Exec(`INSERT INTO idempotency (key, op, request_hash, result, created_at) VALUES (?, ?, ?, ?, ?)`,\n   41\t\t\tkey, op, hash, string(resJSON), sqlitedb.Stamp(time.Now())); err != nil {\n   42\t\t\treturn false, err\n   43\t\t}\n   44\t\treturn false, tx.Commit()\n   45\t}"
+     ],
+     "id": "c-idempotency"
+    },
+    {
+     "from": "agent",
+     "body": "A retry with the same key and the same request replays the stored result inside the same transaction; the same key with a different request is a conflict. No second agent is created."
+    },
+    {
+     "from": "channel",
+     "body": "From #4: the PR looks right, but the idempotency key should be checked before the agent row is written, not after. Otherwise a crash between the two leaves an agent without a recorded result.",
+     "id": "d-review"
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/memory/memory.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\tCREATE TABLE IF NOT EXISTS memories (\n    2\t\tid           INTEGER PRIMARY KEY AUTOINCREMENT,\n    3\t\tworkspace_id TEXT NOT NULL REFERENCES workspaces(id),\n    4\t\tcontent      TEXT NOT NULL,\n    5\t\tsource       TEXT NOT NULL,\n    6\t\tcreated_at   TEXT NOT NULL,\n    7\t\tupdated_at   TEXT NOT NULL\n    8\t);`\n    9\t\n   10\tfunc Migrate(db *sql.DB) error {\n   11\t\t_, err := db.Exec(schema)\n   12\t\treturn err\n   13\t}\n   14\t\n   15\ttype Service struct {\n   16\t\tdb      *sql.DB\n   17\t\tpublish eventlog.Publisher\n   18\t\tnow     func() time.Time\n   19\t}\n   20\t\n   21\tfunc NewService(db *sql.DB, publish eventlog.Publisher) *Service {\n   22\t\tif publish == nil {\n   23\t\t\tpublish = func(eventlog.Event) {}\n   24\t\t}\n   25\t\treturn &Service{db: db, publish: publish, now: time.Now}\n   26\t}\n   27\t\n   28\tfunc scan(rows *sql.Rows) ([]Memory, error) {\n   29\t\tdefer rows.Close()\n   30\t\tout := []Memory{}\n   31\t\tfor rows.Next() {\n   32\t\t\tvar m Memory\n   33\t\t\tvar c, u string\n   34\t\t\tif err := rows.Scan(&m.ID, &m.WorkspaceID, &m.Content, &m.Source, &c, &u); err != nil {\n   35\t\t\t\treturn nil, err\n   36\t\t\t}\n   37\t\t\tm.CreatedAt, m.UpdatedAt = sqlitedb.ParseStamp(c), sqlitedb.ParseStamp(u)\n   38\t\t\tout = append(out, m)\n   39\t\t}\n   40\t\treturn out, rows.Err()\n   41\t}\n   42\t\n   43\tconst columns = `id, workspace_id, content, source, created_at, updated_at`\n   44\t\n   45\t// Memories lists a workspace's memories, newest first.\n   46\tfunc (s *Service) Memories(workspaceID string) ([]Memory, error) {\n   47\t\trows, err := s.db.Query(`SELECT `+columns+` FROM memories WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)\n   48\t\tif err != nil {\n   49\t\t\treturn nil, err\n   50\t\t}\n   51\t\treturn scan(rows)\n   52\t}\n   53\t\n   54\tfunc (s *Service) get(workspaceID string, id int64) (Memory, error) {\n   55\t\trows, err := s.db.Query(`SELECT `+columns+` FROM memories WHERE workspace_id = ? AND id = ?`, workspaceID, id)\n   56\t\tif err != nil {\n   57\t\t\treturn Memory{}, err\n   58\t\t}\n   59\t\tlist, err := scan(rows)\n   60\t\tif err != nil {"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/attachment/attachment.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t\"crypto/rand\"\n    2\t\t\"database/sql\"\n    3\t\t\"encoding/hex\"\n    4\t\t\"errors\"\n    5\t\t\"fmt\"\n    6\t\t\"mime\"\n    7\t\t\"os\"\n    8\t\t\"path/filepath\"\n    9\t\t\"strings\"\n   10\t\t\"time\"\n   11\t\t\"unicode/utf8\"\n   12\t\n   13\t\t\"github.com/devark28/xhaos/app/apperr\"\n   14\t\t\"github.com/devark28/xhaos/app/sqlitedb\"\n   15\t)\n   16\t\n   17\t// MaxSize is the largest file accepted (larger images and PDFs exceed what\n   18\t// providers take inline anyway).\n   19\tconst MaxSize = 20 << 20\n   20\t\n   21\t// Ref is an attachment's metadata, as messages carry it.\n   22\ttype Ref struct {\n   23\t\tID   string `json:\"id\"`\n   24\t\tName string `json:\"name\"`\n   25\t\tType string `json:\"type\"`\n   26\t\tSize int64  `json:\"size\"`\n   27\t}\n   28\t\n   29\t// File is an attachment with its bytes.\n   30\ttype File struct {\n   31\t\tRef\n   32\t\tData []byte `json:\"data\"`\n   33\t}\n   34\t\n   35\tconst schema = `\n   36\tCREATE TABLE IF NOT EXISTS attachments (\n   37\t\tid           TEXT PRIMARY KEY,\n   38\t\tworkspace_id TEXT NOT NULL REFERENCES workspaces(id),\n   39\t\tname         TEXT NOT NULL,\n   40\t\ttype         TEXT NOT NULL,\n   41\t\tsize         INTEGER NOT NULL,\n   42\t\tcreated_at   TEXT NOT NULL\n   43\t);`\n   44\t\n   45\tfunc Migrate(db *sql.DB) error {\n   46\t\t_, err := db.Exec(schema)\n   47\t\treturn err\n   48\t}\n   49\t\n   50\t// Store keeps attachments in dir.\n   51\ttype Store struct {\n   52\t\tdb  *sql.DB\n   53\t\tdir string\n   54\t}\n   55\t\n   56\tfunc NewStore(db *sql.DB, dir string) (*Store, error) {\n   57\t\tif err := os.MkdirAll(dir, 0o700); err != nil {\n   58\t\t\treturn nil, err\n   59\t\t}\n   60\t\treturn &Store{db: db, dir: dir}, nil"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Reading the surrounding code first.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/node/node.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\ts.hub.rename(req.NodeID, name)\n    2\t\ts.changed(req.WorkspaceID, req.NodeID)\n    3\t\treturn s.view(req.WorkspaceID, req.NodeID)\n    4\t}\n    5\t\n    6\ttype NodeRequest struct {\n    7\t\tWorkspaceID string `json:\"workspaceId\"`\n    8\t\tNodeID      int64  `json:\"nodeId\"`\n    9\t}\n   10\t\n   11\t// Remove forgets a node: its key, codes and grants. Its connection is\n   12\t// closed and any later one refused.\n   13\tfunc (s *Service) Remove(req NodeRequest) error {\n   14\t\tres, err := s.db.Exec(`DELETE FROM nodes WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.NodeID)\n   15\t\tif err != nil {\n   16\t\t\treturn err\n   17\t\t}\n   18\t\tif n, _ := res.RowsAffected(); n == 0 {\n   19\t\t\treturn fmt.Errorf(\"%w: node %d\", apperr.NotFound, req.NodeID)\n   20\t\t}\n   21\t\ts.hub.drop(req.NodeID, \"this node was removed from Xhaos\")\n   22\t\ts.changed(req.WorkspaceID, req.NodeID)\n   23\t\treturn nil\n   24\t}\n   25\t\n   26\ttype GrantRequest struct {\n   27\t\tWorkspaceID string `json:\"workspaceId\"`\n   28\t\tNodeID      int64  `json:\"nodeId\"`\n   29\t\tAgentID     int64  `json:\"agentId\"`\n   30\t\tGranted     bool   `json:\"granted\"`\n   31\t}\n   32\t\n   33\t// Grant lets an agent use a node, or stops it.\n   34\tfunc (s *Service) Grant(req GrantRequest) (View, error) {\n   35\t\tif _, err := s.view(req.WorkspaceID, req.NodeID); err != nil {\n   36\t\t\treturn View{}, err\n   37\t\t}\n   38\t\tif req.Granted {\n   39\t\t\tvar n int\n   40\t\t\tif err := s.db.QueryRow(`SELECT COUNT(*) FROM agents WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.AgentID).Scan(&n); err != nil || n == 0 {\n   41\t\t\t\treturn View{}, fmt.Errorf(\"%w: agent #%d\", apperr.NotFound, req.AgentID)\n   42\t\t\t}\n   43\t\t\tif _, err := s.db.Exec(`INSERT OR IGNORE INTO node_grants (node_id, agent_id) VALUES (?, ?)`, req.NodeID, req.AgentID); err != nil {\n   44\t\t\t\treturn View{}, err\n   45\t\t\t}\n   46\t\t} else if _, err := s.db.Exec(`DELETE FROM node_grants WHERE node_id = ? AND agent_id = ?`, req.NodeID, req.AgentID); err != nil {\n   47\t\t\treturn View{}, err\n   48\t\t}\n   49\t\ts.changed(req.WorkspaceID, req.NodeID)\n   50\t\treturn s.view(req.WorkspaceID, req.NodeID)\n   51\t}\n   52\t\n   53\ttype JobRequest struct {\n   54\t\tWorkspaceID string `json:\"workspaceId\"`\n   55\t\tNodeID      int64  `json:\"nodeId\"`\n   56\t\tJobID       string `json:\"jobId\"`\n   57\t}\n   58\t\n   59\t// StopJob stops a job on a node (the Stop on its card).\n   60\tfunc (s *Service) StopJob(req JobRequest) error {"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/types.ts"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t  board?: { id: number; name: string; added: string }; // a finished board write: \"added a note to\" the board, linked (board.ts boardAdded)\n    2\t  via?: string; // an owner message an MCP client sent for the owner: its token's name\n    3\t}\n    4\t\n    5\texport interface QuestionOption {\n    6\t  id: string;\n    7\t  label: string;\n    8\t  description?: string;\n    9\t}\n   10\texport interface Question {\n   11\t  id: string;\n   12\t  title: string;\n   13\t  prompt: string;\n   14\t  options: QuestionOption[];\n   15\t  required?: boolean;\n   16\t  multiple?: boolean;\n   17\t}\n   18\texport interface Answer {\n   19\t  choices: string[];\n   20\t  text: string;\n   21\t}\n   22\texport interface QuestionBatch {\n   23\t  id: string;\n   24\t  status: 'pending' | 'answered' | 'cancelled';\n   25\t  title: string;\n   26\t  questions: Question[];\n   27\t  answers?: Record<string, Answer>;\n   28\t  answeredAt?: string;\n   29\t  draft?: Record<string, Partial<Answer>>;\n   30\t}\n   31\t\n   32\t// A title the agent proposed for itself, waiting for the owner (app/agent/title.go).\n   33\texport interface TitleProposal { title: string; reason?: string; at: string }\n   34\t\n   35\t// An agent's policy (app/policy): what it may do without asking (policy.ts).\n   36\texport interface Policy { access: 'ro' | 'rw'; review: 'manual' | 'auto'; commit: 'blocked' | 'review' | 'allowed' }\n   37\t\n   38\t// Dangerously allow (package danger): until when, and the branch git is locked to.\n   39\texport interface Danger { until: string; branch?: string; calls?: number } // calls: 0 or absent = the normal limit, -1 = none\n   40\t\n   41\texport interface Agent {\n   42\t  id: number;\n   43\t  danger?: Danger;\n   44\t  parentId?: number;\n   45\t  projectId?: number;\n   46\t  forkOf?: number; // forked from this agent: its history up to the fork point is this one's start\n   47\t  title: string;\n   48\t  status: Status;\n   49\t  role?: string;\n   50\t  provider?: string;\n   51\t  model?: string;\n   52\t  modelId?: string;\n   53\t  modelLabel?: string;\n   54\t  agentType?: string;\n   55\t  policy?: Policy;\n   56\t  prompt?: string;\n   57\t  time?: string;\n   58\t  progress?: number;\n   59\t  message?: string;\n   60\t  activity?: Entry[];"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "And the database setup, to see the locking.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/sqlitedb/sqlitedb.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// Open opens (creating if needed) the database at path with WAL and foreign\n    2\t// keys enabled. It allows a single connection, so writes are serialized and\n    3\t// per-workspace sequence numbers are assigned without races.\n    4\tfunc Open(path string) (*sql.DB, error) {\n    5\t\tdsn := \"file:\" + (&url.URL{Path: path}).EscapedPath() + \"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)\"\n    6\t\tdb, err := sql.Open(\"sqlite\", dsn)\n    7\t\tif err != nil {\n    8\t\t\treturn nil, err\n    9\t\t}\n   10\t\tdb.SetMaxOpenConns(1)\n   11\t\tif err := db.Ping(); err != nil {\n   12\t\t\tdb.Close()\n   13\t\t\treturn nil, fmt.Errorf(\"open %s: %w\", path, err)\n   14\t\t}\n   15\t\treturn db, nil\n   16\t}"
+     ],
+     "id": "c-sqliteopen"
+    },
+    {
+     "from": "agent",
+     "body": "The pool is capped at one connection and has a busy timeout, so writes are serialized and two creates cannot race."
+    },
+    {
+     "from": "agent",
+     "body": "Where the installer wires the classifier socket:",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "grep -n \"classifier\" install.sh | head -5"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "563:    say \"  (that drops -classifier-url from Xhaos's service and stops xhaos-classifier).\"\n605:[ \"$CLASSIFIER\" = yes ] && flags=\"$flags -classifier-url unix:$CLS_SOCK\""
+     ],
+     "id": "l-installcls"
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t      ))}\n    2\t      <div {...stylex.props(list.command)}><Button id=\"help-status\" onClick={() => openPanel('status')}>/help status \u2014 status indicators</Button></div>\n    3\t    </Shell>\n    4\t  );\n    5\t}\n    6\t\n    7\t// Settings holds the configuration you rarely reach for, as sections that\n    8\t// expand in place (no sub-pages). /providers and /tools open their section.\n    9\ttype SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'appearance' | 'security' | 'developer';\n   10\tfunction Section({ id, title, summary, open, onToggle, children }: { id: string; title: string; summary: string; open: boolean; onToggle(): void; children: ReactNode }) {\n   11\t  return (\n   12\t    <section data-settings-section={id} {...stylex.props(settings.section)}>\n   13\t      <button type=\"button\" id={id === 'models' ? 'open-providers' : id === 'tools' ? 'integrations' : `settings-${id}`} aria-expanded={open} onClick={onToggle} {...stylex.props(settings.head)}>\n   14\t        <span {...stylex.props(settings.chevron, open && settings.chevronOpen)}><Icon name=\"arrow\" size={12} /></span>\n   15\t        <span {...stylex.props(settings.title)}>{title}</span>\n   16\t        <span {...stylex.props(settings.summary)}>{summary}</span>\n   17\t      </button>\n   18\t      {open && <div {...stylex.props(settings.body)}>{children}</div>}\n   19\t    </section>\n   20\t  );\n   21\t}\n   22\t\n   23\tfunction Settings({ focus, message, testing, request }: { focus?: SectionId; message?: string; testing?: string; request?: object }) {\n   24\t  const version = useApp(s => s.backendVersion);\n   25\t  const providers = useApp(s => s.providers.length);\n   26\t  const servers = useApp(s => s.mcpServers.length);\n   27\t  const catalogCount = useApp(s => (s.tools && 'tools' in s.tools ? s.tools.tools.length : 0));\n   28\t  const usageSummary = useApp(s => usageLine(s.usage));\n   29\t  const [open, setOpen] = useState<Set<SectionId>>(() => new Set(focus ? [focus] : []));\n   30\t  // Opening a section from elsewhere (/providers, /tools, a provider action)\n   31\t  // expands it and brings it into view.\n   32\t  useEffect(() => {\n   33\t    if (!focus) return;\n   34\t    setOpen(o => (o.has(focus) ? o : new Set([...o, focus])));\n   35\t    requestAnimationFrame(() => document.querySelector(`[data-settings-section=\"${focus}\"]`)?.scrollIntoView({ block: 'nearest' }));\n   36\t  }, [focus, request]); // each request to show a section expands it, even the one already in the link\n   37\t  // The tool list loads whenever Tools is open, however it was opened (a\n   38\t  // link or a reload included), not only when its header is clicked.\n   39\t  const toolsOpen = open.has('tools');\n   40\t  const catalogLoaded = useApp(s => s.tools !== null);\n   41\t  useEffect(() => { if (toolsOpen && !catalogLoaded && version) void showTools(false); }, [toolsOpen, catalogLoaded, version]);\n   42\t  const toggle = (id: SectionId) => {\n   43\t    const next = new Set(open);\n   44\t    if (next.has(id)) next.delete(id); else { next.add(id); if (id === 'tools') showTools(false); }\n   45\t    setOpen(next);\n   46\t    // The section opened last goes in the link (#panel=settings&section=\u2026).\n   47\t    if (next.has(id)) update(s => { if (s.panel.kind === 'settings') s.panel.section = id; });\n   48\t  };\n   49\t  return (\n   50\t    <Shell title=\"Settings\">\n   51\t      {version ? <>\n   52\t        <Section id=\"models\" title=\"Models\" summary={providers ? `${providers} provider${providers > 1 ? 's' : ''}` : 'none set up'} open={open.has('models')} onToggle={() => toggle('models')}>\n   53\t          <Providers message={message} testing={testing} />\n   54\t        </Section>\n   55\t        <Section id=\"agents\" title=\"Agents\" summary=\"what agents may do without asking\" open={open.has('agents')} onToggle={() => toggle('agents')}>\n   56\t          <AgentSettings />\n   57\t        </Section>\n   58\t        <Section id=\"usage\" title=\"Usage and cost\" summary={usageSummary} open={open.has('usage')} onToggle={() => toggle('usage')}>\n   59\t          <UsagePanel />\n   60\t        </Section>"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/memory/memory.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t)\n    2\t\n    3\tconst (\n    4\t\tEventSaved   = \"memory.saved\"\n    5\t\tEventDeleted = \"memory.deleted\"\n    6\t\n    7\t\t// The index shows at most indexEntries memories, each clipped to its\n    8\t\t// first line and indexWidth characters.\n    9\t\tindexEntries = 60\n   10\t\tindexWidth   = 120\n   11\t\tmaxBody      = 20_000\n   12\t)\n   13\t\n   14\ttype Memory struct {\n   15\t\tID          int64     `json:\"id\"`\n   16\t\tWorkspaceID string    `json:\"workspaceId\"`\n   17\t\tContent     string    `json:\"content\"`\n   18\t\tSource      string    `json:\"source\"` // \"user\", or \"agent #N\"\n   19\t\tCreatedAt   time.Time `json:\"createdAt\"`\n   20\t\tUpdatedAt   time.Time `json:\"updatedAt\"`\n   21\t}\n   22\t\n   23\tconst schema = `\n   24\tCREATE TABLE IF NOT EXISTS memories (\n   25\t\tid           INTEGER PRIMARY KEY AUTOINCREMENT,\n   26\t\tworkspace_id TEXT NOT NULL REFERENCES workspaces(id),\n   27\t\tcontent      TEXT NOT NULL,\n   28\t\tsource       TEXT NOT NULL,\n   29\t\tcreated_at   TEXT NOT NULL,\n   30\t\tupdated_at   TEXT NOT NULL\n   31\t);`\n   32\t\n   33\tfunc Migrate(db *sql.DB) error {\n   34\t\t_, err := db.Exec(schema)\n   35\t\treturn err\n   36\t}\n   37\t\n   38\ttype Service struct {\n   39\t\tdb      *sql.DB\n   40\t\tpublish eventlog.Publisher\n   41\t\tnow     func() time.Time\n   42\t}\n   43\t\n   44\tfunc NewService(db *sql.DB, publish eventlog.Publisher) *Service {\n   45\t\tif publish == nil {\n   46\t\t\tpublish = func(eventlog.Event) {}\n   47\t\t}\n   48\t\treturn &Service{db: db, publish: publish, now: time.Now}\n   49\t}\n   50\t\n   51\tfunc scan(rows *sql.Rows) ([]Memory, error) {\n   52\t\tdefer rows.Close()\n   53\t\tout := []Memory{}\n   54\t\tfor rows.Next() {\n   55\t\t\tvar m Memory\n   56\t\t\tvar c, u string\n   57\t\t\tif err := rows.Scan(&m.ID, &m.WorkspaceID, &m.Content, &m.Source, &c, &u); err != nil {\n   58\t\t\t\treturn nil, err\n   59\t\t\t}\n   60\t\t\tm.CreatedAt, m.UpdatedAt = sqlitedb.ParseStamp(c), sqlitedb.ParseStamp(u)"
+     ]
+    }
+   ]
+  },
+  {
+   "key": "sandbox",
+   "title": "Harden command sandbox",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Agents keep getting commands approved that write outside the project. Tighten it."
+    },
+    {
+     "from": "agent",
+     "body": "First, the PATH guard:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/sandbox/path.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// GuardPath removes from this process's own PATH every entry inside one of\n    2\t// the folders in writable (folders sandboxed commands can write: the cache,\n    3\t// projects, their temp folders). A program a command planted there would\n    4\t// otherwise be run by the server, outside the sandbox, the next time it\n    5\t// looks a name up on PATH (claude, git, an MCP server's command). It logs\n    6\t// and returns what it removed.\n    7\tfunc GuardPath(writable ...string) []string {\n    8\t\tnoteWritable(writable) // CheckProgram refuses programs in them too\n    9\t\tvar keep, dropped []string\n   10\t\tfor _, e := range filepath.SplitList(os.Getenv(\"PATH\")) {\n   11\t\t\tif e != \"\" && inAny(e, writable) {\n   12\t\t\t\tdropped = append(dropped, e)\n   13\t\t\t\tcontinue\n   14\t\t\t}\n   15\t\t\tkeep = append(keep, e)\n   16\t\t}\n   17\t\tif len(dropped) > 0 {\n   18\t\t\tos.Setenv(\"PATH\", strings.Join(keep, string(os.PathListSeparator)))\n   19\t\t\tfor _, e := range dropped {\n   20\t\t\t\tlog.Printf(\"sandbox: removed %s from the server's PATH: sandboxed commands can write there\", e)\n   21\t\t\t}\n   22\t\t}\n   23\t\treturn dropped\n   24\t}"
+     ],
+     "id": "c-guardpath"
+    },
+    {
+     "from": "agent",
+     "body": "GuardPath drops every PATH entry inside a folder commands can write, so a planted binary there is never run by the server."
+    },
+    {
+     "from": "agent",
+     "body": "How commits are detected:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/tool/tool.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// commitsOrPushes reports whether a command line commits or pushes. It reads\n    2\t// the shell words, so g'i't commit is a commit. The text check runs as well,\n    3\t// so the answer is never weaker than commitRE alone. A word with spaces is\n    4\t// read as a command line of its own (sh -c 'git commit \u2026'), up to three levels.\n    5\tfunc commitsOrPushes(line string, depth int) bool {\n    6\t\tline = JoinLines(line)\n    7\t\tif commitRE.MatchString(line) {\n    8\t\t\treturn true\n    9\t\t}\n   10\t\tcmds, ok := SimpleCommands(line)\n   11\t\tif !ok {\n   12\t\t\treturn commitRE.MatchString(strings.NewReplacer(`'`, \"\", `\"`, \"\", `\\`, \"\", `$`, \"\").Replace(line))\n   13\t\t}\n   14\t\tfor _, words := range cmds {\n   15\t\t\tfor i, w := range words {\n   16\t\t\t\tif w != \"git\" && !strings.HasSuffix(w, \"/git\") {\n   17\t\t\t\t\tcontinue\n   18\t\t\t\t}\n   19\t\t\t\tfor _, a := range words[i+1:] {\n   20\t\t\t\t\tif a == \"commit\" || a == \"push\" {\n   21\t\t\t\t\t\treturn true\n   22\t\t\t\t\t}\n   23\t\t\t\t}\n   24\t\t\t}\n   25\t\t\tif depth < 3 {\n   26\t\t\t\tfor _, w := range words {\n   27\t\t\t\t\tif strings.ContainsAny(w, \" \\t\") && commitsOrPushes(w, depth+1) {\n   28\t\t\t\t\t\treturn true\n   29\t\t\t\t\t}\n   30\t\t\t\t}\n   31\t\t\t}\n   32\t\t}\n   33\t\treturn false\n   34\t}"
+     ],
+     "id": "c-commits"
+    },
+    {
+     "from": "agent",
+     "body": "And which commands go to the model at all:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/classifier/classifier.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// Eligible reports whether the model may be asked about c: limits hold, the\n    2\t// command is at most ModelMaxChars long, and it runs no npx-style runner\n    3\t// (those are the list's job alone, see runner.go). Otherwise the policy's\n    4\t// verdict stands.\n    5\tfunc Eligible(c Call) bool {\n    6\t\treturn utf8.RuneCountInString(c.Command) <= ModelMaxChars && limits(c) && !hasRunner(c.Command)\n    7\t}"
+     ],
+     "id": "c-eligible"
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/mcp/mcp.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t}\n    2\t\treturn conn{status: \"disabled\"}\n    3\t}\n    4\t\n    5\t// ---- tools for agents ----------------------------------------------------------\n    6\t\n    7\tconst prefix = \"mcp__\"\n    8\t\n    9\tvar unsafeName = regexp.MustCompile(`[^a-zA-Z0-9_-]`)\n   10\t\n   11\t// AgentName is the tool name agents use: model APIs allow [a-zA-Z0-9_-]{1,64}.\n   12\tfunc AgentName(serverID, toolName string) string {\n   13\t\tname := prefix + serverID + \"__\" + unsafeName.ReplaceAllString(toolName, \"_\")\n   14\t\tif len(name) > 64 {\n   15\t\t\tname = name[:64]\n   16\t\t}\n   17\t\treturn name\n   18\t}\n   19\t\n   20\t// Owns reports whether a tool name belongs to an MCP server.\n   21\tfunc (m *Manager) Owns(name string) bool { return strings.HasPrefix(name, prefix) }\n   22\t\n   23\ttype entry struct {\n   24\t\tserver Server\n   25\t\ttool   *sdk.Tool\n   26\t\tconn   conn\n   27\t}\n   28\t\n   29\t// tools lists a workspace's connected tools by agent name.\n   30\tfunc (m *Manager) tools(ws string) map[string]entry {\n   31\t\trows, err := m.db.Query(selectServer+` WHERE workspace_id = ? AND enabled = 1 ORDER BY id`, ws)\n   32\t\tif err != nil {\n   33\t\t\treturn nil\n   34\t\t}\n   35\t\tvar servers []Server\n   36\t\tfor rows.Next() {\n   37\t\t\tif s, _, err := scan(rows); err == nil {\n   38\t\t\t\tservers = append(servers, s)\n   39\t\t\t}\n   40\t\t}\n   41\t\trows.Close()\n   42\t\tout := map[string]entry{}\n   43\t\tfor _, s := range servers {\n   44\t\t\tc := m.state(ws, s.ID)\n   45\t\t\tif c.status != \"connected\" {\n   46\t\t\t\tcontinue\n   47\t\t\t}\n   48\t\t\tfor _, t := range c.tools {\n   49\t\t\t\tout[AgentName(s.ID, t.Name)] = entry{server: s, tool: t, conn: c}\n   50\t\t\t}\n   51\t\t}\n   52\t\treturn out\n   53\t}\n   54\t\n   55\t// Specs lists the MCP tools agents in a workspace can call, sorted by name.\n   56\tfunc (m *Manager) Specs(ws string) []llm.Tool {\n   57\t\tall := m.tools(ws)\n   58\t\tnames := make([]string, 0, len(all))\n   59\t\tfor n := range all {\n   60\t\t\tnames = append(names, n)"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/mcp/mcp.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t\treturn Server{}, err\n    2\t\t}\n    3\t\tsec := old\n    4\t\tif req.Env != nil {\n    5\t\t\tsec.Env = req.Env\n    6\t\t}\n    7\t\tif req.Headers != nil {\n    8\t\t\tsec.Headers = req.Headers\n    9\t\t}\n   10\t\tsealed := \"\"\n   11\t\tif len(sec.Env) > 0 || len(sec.Headers) > 0 {\n   12\t\t\tplain, _ := json.Marshal(sec)\n   13\t\t\tif sealed, err = s.m.keys.Box(req.WorkspaceID).Seal(string(plain)); err != nil {\n   14\t\t\t\treturn Server{}, err\n   15\t\t\t}\n   16\t\t}\n   17\t\targs, _ := json.Marshal(nonNil(req.Args))\n   18\t\tenvKeys, _ := json.Marshal(keys(sec.Env))\n   19\t\theaderKeys, _ := json.Marshal(keys(sec.Headers))\n   20\t\tenabled := 0\n   21\t\tif req.Enabled {\n   22\t\t\tenabled = 1\n   23\t\t}\n   24\t\t_, err = s.m.db.Exec(`INSERT INTO mcp_servers (workspace_id, id, name, transport, command, args, url, secrets, env_keys, header_keys, trust, enabled, updated_at)\n   25\t\t\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n   26\t\t\tON CONFLICT(workspace_id, id) DO UPDATE SET name = excluded.name, transport = excluded.transport, command = excluded.command,\n   27\t\t\t\targs = excluded.args, url = excluded.url, secrets = excluded.secrets, env_keys = excluded.env_keys, header_keys = excluded.header_keys,\n   28\t\t\t\ttrust = excluded.trust, enabled = excluded.enabled, updated_at = excluded.updated_at`,\n   29\t\t\treq.WorkspaceID, req.ID, req.Name, req.Transport, req.Command, string(args), strings.TrimSpace(req.URL), sealed,\n   30\t\t\tstring(envKeys), string(headerKeys), req.Trust, enabled, sqlitedb.Stamp(time.Now()))\n   31\t\tif err != nil {\n   32\t\t\treturn Server{}, err\n   33\t\t}\n   34\t\ts.m.connect(req.WorkspaceID, req.ID)\n   35\t\tsrv, _, err := s.m.load(req.WorkspaceID, req.ID)\n   36\t\treturn s.withState(srv), err\n   37\t}\n   38\t\n   39\ttype ServerRef struct {\n   40\t\tWorkspaceID string `json:\"workspaceId\"`\n   41\t\tID          string `json:\"id\"`\n   42\t}\n   43\t\n   44\t// Reconnect restarts a server's session and returns its state.\n   45\tfunc (s *Service) Reconnect(ref ServerRef) (Server, error) {\n   46\t\tsrv, _, err := s.m.load(ref.WorkspaceID, ref.ID)\n   47\t\tif err != nil {\n   48\t\t\treturn Server{}, err\n   49\t\t}\n   50\t\ts.m.connect(ref.WorkspaceID, ref.ID)\n   51\t\treturn s.withState(srv), nil\n   52\t}\n   53\t\n   54\t// Delete stops and removes a server.\n   55\tfunc (s *Service) Delete(ref ServerRef) error {\n   56\t\ts.m.mu.Lock()\n   57\t\tif c := s.m.conns[key{ref.WorkspaceID, ref.ID}]; c != nil && c.session != nil {\n   58\t\t\tc.session.Close()\n   59\t\t}\n   60\t\tdelete(s.m.conns, key{ref.WorkspaceID, ref.ID})"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t              <Button data-test-provider={p.id} onClick={() => testProvider(p.id)}>{testing === p.id ? 'Testing\u2026' : 'Test'}</Button>\n    2\t              <Button data-remove-provider={p.id} onClick={() => removeProvider(p.id)}>Remove</Button>\n    3\t            </div>\n    4\t          </div>\n    5\t        )) : <P muted>No providers yet.</P>}\n    6\t      </div>\n    7\t      {/* Not a <form> with a password field: browsers would offer to store the\n    8\t          key in their password manager (and Chromium's prompt steals focus). */}\n    9\t      <div id=\"provider-form\" onKeyDown={onEnter} {...stylex.props(provider.form)}>\n   10\t        <div {...stylex.props(provider.formHead)}>\n   11\t          <span {...stylex.props(provider.label)}>{editing ? `Edit ${editing.name}` : 'Add a provider'}</span>\n   12\t          <select id=\"provider-preset\" aria-label=\"Provider preset\" value={preset} onChange={event => choose(event.target.value as PresetName | '')} {...stylex.props(provider.input)}>\n   13\t            <option value=\"\">Choose a provider\u2026</option>\n   14\t            <option value=\"anthropic\">Anthropic</option>\n   15\t            <option value=\"claude\">Claude subscription (Claude Code)</option>\n   16\t            <option value=\"codex\">Codex subscription (Codex CLI)</option>\n   17\t            <option value=\"openai\">OpenAI</option>\n   18\t            <option value=\"deepseek\">DeepSeek</option>\n   19\t            <option value=\"local\">Local (Ollama)</option>\n   20\t            <option value=\"other\">Other OpenAI-compatible</option>\n   21\t            {/* A testing aid: offered in Developer mode (an existing Simulated provider stays usable). */}\n   22\t            {(developerMode() || preset === 'sim') && <option value=\"sim\">Simulated (no model, no tokens)</option>}\n   23\t          </select>\n   24\t        </div>\n   25\t        {preset && <>\n   26\t        <div {...stylex.props(provider.grid)}>\n   27\t          <label htmlFor=\"provider-id\" {...stylex.props(provider.fieldLabel)}>ID</label>\n   28\t          <input id=\"provider-id\" value={form.id} onChange={set('id')} placeholder=\"e.g. groq\" autoComplete=\"off\" spellCheck=\"false\" {...stylex.props(provider.input)} />\n   29\t          <label htmlFor=\"provider-name\" {...stylex.props(provider.fieldLabel)}>Name</label>\n   30\t          <input id=\"provider-name\" value={form.name} onChange={set('name')} placeholder=\"Shown in the model picker\" autoComplete=\"off\" {...stylex.props(provider.input)} />\n   31\t          {openai && <>\n   32\t            <label htmlFor=\"provider-url\" {...stylex.props(provider.fieldLabel)}>Base URL</label>\n   33\t            <input id=\"provider-url\" value={form.baseUrl} onChange={set('baseUrl')} placeholder=\"https://\u2026/v1 (the part before /chat/completions)\" autoComplete=\"off\" spellCheck=\"false\" {...stylex.props(provider.input)} />\n   34\t          </>}\n   35\t          {!simulated && !codex && <>\n   36\t          <label htmlFor=\"provider-key\" {...stylex.props(provider.fieldLabel)}>{claude ? 'OAuth token' : 'API key'}</label>\n   37\t          <input id=\"provider-key\" type=\"text\" name=\"xhaos-provider-key\" value={form.apiKey} onChange={set('apiKey')} autoComplete=\"off\" autoCapitalize=\"off\" spellCheck=\"false\" data-1p-ignore=\"\" data-lpignore=\"true\" data-bwignore=\"\"\n   38\t            placeholder={editing?.hasKey ? `Leave empty to keep the saved ${claude ? 'token' : 'key'}` : presets[preset].key} {...stylex.props(provider.input, provider.key)} />\n   39\t          </>}\n   40\t          <label htmlFor=\"provider-models\" {...stylex.props(provider.fieldLabel)}>Models</label>\n   41\t          <input id=\"provider-models\" value={form.models} onChange={set('models')} autoComplete=\"off\" spellCheck=\"false\"\n   42\t            placeholder={openai ? 'Comma-separated; empty asks the endpoint for its list' : 'Comma-separated; empty uses the defaults'} {...stylex.props(provider.input)} />\n   43\t          <label htmlFor=\"provider-context\" {...stylex.props(provider.fieldLabel)}>Context</label>\n   44\t          <input id=\"provider-context\" value={form.context} onChange={set('context')} inputMode=\"numeric\" autoComplete=\"off\"\n   45\t            placeholder={`Tokens before older messages are compacted; empty: ${openai ? '128,000' : '200,000'}`} {...stylex.props(provider.input)} />\n   46\t        </div>\n   47\t        {form.kind === 'codex-cli' && <P muted>Runs the Codex program on the server's machine, signed in as the user the server runs as (`codex login`, ChatGPT plan). No API key is kept here; Test checks the login. Codex's own tools are switched off: Xhaos runs every tool.</P>}\n   48\t        {claude && <P muted>Runs the Claude Code program on the server's machine. With no token it uses the login of the user the server runs as (`claude auth login`). For another Claude subscription, run `claude setup-token` signed in to that account and paste the token here: this provider then keeps its own login and files. Test checks the login this provider uses. Plain model names get a 200,000-token window. For 1M, name the model with a [1m] suffix and set Context to 1000000.</P>}\n   49\t        {simulated && <P muted>A scripted stand-in for a model: agents list the project, read a file, and then act on words in the task. \"split\" or \"spawn\" starts two subagents, \"contact #N\" opens a channel with agent #N, \"ask\" asks you a question, \"write\" writes sim-notes.md, and \"run\" runs git status. Every approval and channel works as with a real model. No provider is called and nothing is billed. scripted-fast skips the typing delay.</P>}\n   50\t        {clash && <p {...stylex.props(provider.message)}>A provider with ID \u201c{form.id.trim()}\u201d exists: saving updates it (an empty key or model list keeps its own).</p>}\n   51\t        <div {...stylex.props(provider.formActions)}>\n   52\t          <Button id=\"provider-cancel\" onClick={() => choose('')}>Cancel</Button>\n   53\t          <Button id=\"provider-save\" onClick={save}>{editing || clash ? 'Save changes' : 'Add provider'}</Button>\n   54\t        </div>\n   55\t        </>}\n   56\t        <P muted>Keys are sent to the Xhaos server, encrypted at rest, and never shown again. Anyone who can open this page can use them. Local servers (Ollama, llama.cpp, vLLM) need no key: the Xhaos server talks to them, so the URL is as seen from the server.</P>\n   57\t      </div>\n   58\t      {message && <p id=\"provider-message\" {...stylex.props(provider.message)}>{message}</p>}\n   59\t    </>\n   60\t  );"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Let me look at how this is done today.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "install.sh"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t# Settings kept between runs (written back at the end).\n    2\tPROJECTS=\"\" PUBLIC_HOST=\"\" TRUSTED_PROXY=\"\" LISTEN=127.0.0.1 PORT=5180 NODE_URL=\"\"\n    3\tDEVTOOLS=no FLUTTER=no BROWSERS=no PODMAN=no DICTATION=no CLASSIFIER=no DICTATION_SERVICE=\"\"\n    4\t# SAVED_PARTS lists the optional parts whose setting the settings file holds\n    5\t# (\",classifier,\"): a saved choice, yes or no, wins over --yes and the prompts.\n    6\tSAVED_PARTS=\"\"\n    7\t# SAVED_OFF lists the parts a saved no left out in this run (for the summary).\n    8\tSAVED_OFF=\"\"\n    9\t# UNDECIDED lists the optional parts this run neither installed nor refused: an\n   10\t# unattended run skipped them, or the install failed. Their settings line is\n   11\t# written only when they are yes, or when a saved choice holds (conf_part).\n   12\tUNDECIDED=\"\"\n   13\tif [ -r \"$CONF\" ]; then\n   14\t  # shellcheck source=/dev/null\n   15\t  . \"$CONF\"\n   16\t  for p in devtools flutter browsers podman dictation classifier; do\n   17\t    if grep -q \"^$(printf '%s' \"$p\" | tr '[:lower:]' '[:upper:]')=\" \"$CONF\" 2>/dev/null; then\n   18\t      SAVED_PARTS=\"$SAVED_PARTS$p,\"\n   19\t    fi\n   20\t  done\n   21\t  if [ -n \"$SAVED_PARTS\" ]; then SAVED_PARTS=\",$SAVED_PARTS\"; fi\n   22\t  # Settings from before the warm service: installed dictation keeps it on (as\n   23\t  # the classifier does). Only --without dictation stores 'no', so dictation\n   24\t  # declined earlier and installed now still gets the service.\n   25\t  [ -n \"$DICTATION_SERVICE\" ] || [ \"$DICTATION\" != yes ] || DICTATION_SERVICE=yes\n   26\telse\n   27\t  # No settings yet (a first install, or a server set up by hand): what is\n   28\t  # already here counts as installed, so the service keeps using it.\n   29\t  [ -x /opt/rust/cargo/bin/rustup ] && DEVTOOLS=yes\n   30\t  xtest -d \"$DATA/sandbox/flutter/.git\" && FLUTTER=yes\n   31\t  has google-chrome && has firefox && BROWSERS=yes\n   32\t  has podman && has docker-compose && PODMAN=yes\n   33\t  xtest -x \"$DICT/venv/bin/python\" && xtest -f \"$MODEL_DIR/model.bin\" && DICTATION=yes && DICTATION_SERVICE=yes\n   34\t  xtest -x \"$LLAMA_DIR/llama-server\" && xtest -f \"$CLS_MODEL\" && CLASSIFIER=yes\n   35\tfi\n   36\t\n   37\t# ---- the release -----------------------------------------------------------\n   38\t\n   39\tstep \"Xhaos release\"\n   40\tif [ \"$VERSION\" = latest ]; then\n   41\t  # The API (retried: it can answer 5xx for a moment), else the redirect of\n   42\t  # the plain \"latest release\" page, which names the tag.\n   43\t  VERSION=$(dl -fsSL \"https://api.github.com/repos/$REPO/releases/latest\" 2>/dev/null | sed -n 's/.*\"tag_name\": *\"\\([^\"]*\\)\".*/\\1/p' | head -n 1 || true)\n   44\t  if [ -z \"$VERSION\" ]; then\n   45\t    VERSION=$(dl -fsSI -o /dev/null -w '%{redirect_url}' \"https://github.com/$REPO/releases/latest\" 2>/dev/null | sed -n 's#.*/releases/tag/##p' || true)\n   46\t  fi\n   47\t  [ -n \"$VERSION\" ] || die \"could not find the latest release on GitHub; try again, or pass --version vX.Y.Z\"\n   48\tfi\n   49\tNAME=\"xhaos-$VERSION-linux-$ARCH\"\n   50\tsay \"Downloading $NAME from $BASE_URL/$VERSION/\"\n   51\tdl -fsSL -o \"$TMP/$NAME.tar.gz\" \"$BASE_URL/$VERSION/$NAME.tar.gz\" || die \"download failed: $NAME.tar.gz\"\n   52\tdl -fsSL -o \"$TMP/SHA256SUMS\" \"$BASE_URL/$VERSION/SHA256SUMS\" || die \"download failed: SHA256SUMS\"\n   53\t(cd \"$TMP\" && grep \" \\(\\./\\)\\{0,1\\}$NAME.tar.gz\\$\" SHA256SUMS | sed \"s# \\./# #\" | sha256sum -c --status) || die \"checksum mismatch: $NAME.tar.gz does not match SHA256SUMS\"\n   54\tsay \"Checksum OK.\"\n   55\ttar -xzf \"$TMP/$NAME.tar.gz\" -C \"$TMP\"\n   56\tNEW=\"$TMP/$NAME\"\n   57\t[ -x \"$NEW/xhaos\" ] || die \"the archive has no xhaos binary\"\n   58\tOLD_VERSION=\"\"\n   59\t[ -x \"$BIN\" ] && OLD_VERSION=$(\"$BIN\" -version 2>/dev/null || echo unknown)\n   60\tNEW_VERSION=$(\"$NEW/xhaos\" -version)"
+     ]
+    },
+    {
+     "from": "owner",
+     "body": "Session cookies should last 30 days, and signing out on one device must not sign out the others.",
+     "id": "d-cookie"
+    },
+    {
+     "from": "agent",
+     "body": "CI fails on arm64 because the build there runs with CGO_ENABLED=1 and no C compiler; the pure-Go SQLite driver needs no cgo, so I set CGO_ENABLED=0 in the workflow.",
+     "id": "d-arm64"
+    },
+    {
+     "from": "agent",
+     "body": "Is the dictation service up?",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "systemctl status xhaos-dictation --no-pager | head -4"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "\u25cf xhaos-dictation.service - Xhaos dictation (Whisper)\n     Loaded: loaded (/etc/systemd/system/xhaos-dictation.service; enabled)\n     Active: active (running) since Tue 2026-12-03 09:12:44 UTC; 17 days ago\n   Main PID: 2043028 (python)"
+     ],
+     "id": "l-dictationunit"
+    }
+   ]
+  },
+  {
+   "key": "channels",
+   "title": "Channel rules for subagents",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "A subagent opened a channel to an agent in another project without asking. Find out why."
+    },
+    {
+     "from": "agent",
+     "body": "Who a channel may include:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/channel/channel.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// mayInclude reports whether creator may put member in a channel.\n    2\tfunc mayInclude(creator, member agent.Agent) bool {\n    3\t\tif member.Status == agent.StatusTerminated {\n    4\t\t\treturn false\n    5\t\t}\n    6\t\tif member.ParentID == creator.ID { // its own subagents\n    7\t\t\treturn true\n    8\t\t}\n    9\t\tif creator.ParentID == 0 {\n   10\t\t\treturn member.ParentID == 0\n   11\t\t}\n   12\t\treturn member.ID == creator.ParentID || member.ParentID == creator.ParentID\n   13\t}"
+     ],
+     "id": "c-mayinclude"
+    },
+    {
+     "from": "agent",
+     "body": "and the family test:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/channel/channel.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// family reports whether member is in a's own family: its subagents, its\n    2\t// parent, or its siblings. Channels within a family need no approval (the\n    3\t// spawn that made the family was approved); any other channel does.\n    4\tfunc family(a, member agent.Agent) bool {\n    5\t\treturn member.ParentID == a.ID || (a.ParentID != 0 && (member.ID == a.ParentID || member.ParentID == a.ParentID))\n    6\t}"
+     ],
+     "id": "c-family"
+    },
+    {
+     "from": "agent",
+     "body": "Found it: a subagent may reach only its parent and siblings; the bug was that the check used the creator's top-level ancestor. Fixed and tested."
+    },
+    {
+     "from": "agent",
+     "body": "Reading the surrounding code first.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t});\n    2\t\n    3\t// The latest /btw answer: a side question about the agents, answered from a\n    4\t// read-only digest. It is not part of any agent; closing it returns to the\n    5\t// panel shown before.\n    6\tfunction BtwPanel() {\n    7\t  const btw = useApp(s => s.btw);\n    8\t  if (!btw) return <Shell title=\"Side answer\"><P muted>No side question. Ask one with /btw, e.g. /btw what is #12 doing?</P></Shell>;\n    9\t  return (\n   10\t    <Shell title=\"Side answer\" action={<Button variant=\"icon\" id=\"close-btw\" aria-label=\"Close the side answer\" title=\"Close (Esc in the composer)\" onClick={closeBtw}><Icon name=\"close\" size={12} /></Button>}>\n   11\t      <div id=\"btw\" aria-live=\"polite\" aria-label=\"Side answer\">\n   12\t        <p data-btw-question {...stylex.props(btwStyle.question)}><span {...stylex.props(btwStyle.kind)}>/btw</span> {btw.question}</p>\n   13\t        {btw.pending ? <P muted>Reading the agents\u2026</P>\n   14\t          : btw.error ? <p {...stylex.props(btwStyle.error)}>Could not answer: {btw.error}</p>\n   15\t          : <div className=\"markdown-body\" data-answer dangerouslySetInnerHTML={html(markdown(btw.answer || ''))} />}\n   16\t      </div>\n   17\t    </Shell>\n   18\t  );\n   19\t}\n   20\t\n   21\tconst btwStyle = stylex.create({\n   22\t  question: { marginTop: 2, marginBottom: 10, marginInline: 0, paddingBottom: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, color: colors.textMuted, fontSize: 12 },\n   23\t  kind: { fontFamily: fonts.mono, fontSize: 10, color: colors.textFaint },\n   24\t  error: { color: colors.danger, margin: 0 },\n   25\t});\n   26\t\n   27\texport function Panel() {\n   28\t  const panel = useApp(s => s.panel);\n   29\t  let body: ReactNode = null;\n   30\t  if (panel.kind === 'supervisor') return <SupervisorChat />;\n   31\t  if (panel.kind === 'questions') body = <Shell title=\"Questions\"><div id=\"question-inbox\" {...stylex.props(shell.questions)}><QuestionInbox /></div></Shell>;\n   32\t  else if (panel.kind === 'files') body = <Shell title=\"Files\"><Files /></Shell>;\n   33\t  else if (panel.kind === 'memories') body = <Memories editId={panel.editId} />;\n   34\t  else if (panel.kind === 'channels') body = <Channels channelId={panel.channelId} />;\n   35\t  else if (panel.kind === 'boards') body = <Shell title=\"Boards\" action={<Button id=\"new-board\" onClick={() => void newBoard()}>New board</Button>}><BoardList /></Shell>;\n   36\t  else if (panel.kind === 'nodes') body = <Shell title=\"Nodes\" action={<AddNodeButton />}><Nodes adding={panel.editId === 'new'} /></Shell>;\n   37\t  else if (panel.kind === 'providers') body = <Settings focus=\"models\" message={panel.message} testing={panel.testing} />;\n   38\t  else if (panel.kind === 'history') body = <History />;\n   39\t  else if (panel.kind === 'status') body = <Status />;\n   40\t  else if (panel.kind === 'help') body = <Help />;\n   41\t  else if (panel.kind === 'btw') body = <BtwPanel />;\n   42\t  else if (panel.kind === 'settings') body = <Settings focus={panel.section as SectionId | undefined} request={panel} />;\n   43\t  else if (panel.kind === 'tools') body = <Settings focus=\"tools\" />;\n   44\t  else { const entry = simple()[panel.kind]; if (entry) body = <Shell title={entry[0]}>{entry[1]}</Shell>; }\n   45\t  return <section id=\"utility-panel\" aria-label=\"Panel\" {...stylex.props(shell.root)}>{body}</section>;\n   46\t}\n   47\t\n   48\tconst settings = stylex.create({\n   49\t  section: { borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint },\n   50\t  head: {\n   51\t    display: 'flex',\n   52\t    alignItems: 'center',\n   53\t    gap: 8,\n   54\t    width: '100%',\n   55\t    paddingBlock: 9,\n   56\t    paddingInline: 2,\n   57\t    borderWidth: 0,\n   58\t    backgroundColor: { default: 'transparent', ':hover': colors.hover },\n   59\t    color: 'inherit',\n   60\t    fontFamily: 'inherit',"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/workspace/workspace.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\t\"errors\"\n    2\t\t\"fmt\"\n    3\t\t\"time\"\n    4\t\n    5\t\t\"github.com/devark28/xhaos/app/apperr\"\n    6\t\t\"github.com/devark28/xhaos/app/sqlitedb\"\n    7\t)\n    8\t\n    9\t// DefaultID is created on first start so the UI has somewhere to begin.\n   10\tconst DefaultID = \"default\"\n   11\t\n   12\ttype Workspace struct {\n   13\t\tID        string    `json:\"id\"`\n   14\t\tName      string    `json:\"name\"`\n   15\t\tCreatedAt time.Time `json:\"createdAt\"`\n   16\t}\n   17\t\n   18\tconst schema = `\n   19\tCREATE TABLE IF NOT EXISTS workspaces (\n   20\t\tid         TEXT PRIMARY KEY,\n   21\t\tname       TEXT NOT NULL,\n   22\t\tcreated_at TEXT NOT NULL\n   23\t);`\n   24\t\n   25\t// Migrate creates the table and seeds the default workspace.\n   26\tfunc Migrate(db *sql.DB) error {\n   27\t\tif _, err := db.Exec(schema); err != nil {\n   28\t\t\treturn err\n   29\t\t}\n   30\t\t_, err := db.Exec(`INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)`,\n   31\t\t\tDefaultID, \"Default\", sqlitedb.Stamp(time.Now()))\n   32\t\treturn err\n   33\t}\n   34\t\n   35\t// Get loads one workspace, or returns apperr.NotFound.\n   36\tfunc Get(q sqlitedb.Querier, id string) (Workspace, error) {\n   37\t\tvar w Workspace\n   38\t\tvar at string\n   39\t\terr := q.QueryRow(`SELECT id, name, created_at FROM workspaces WHERE id = ?`, id).Scan(&w.ID, &w.Name, &at)\n   40\t\tif errors.Is(err, sql.ErrNoRows) {\n   41\t\t\treturn w, fmt.Errorf(\"%w: workspace %q\", apperr.NotFound, id)\n   42\t\t}\n   43\t\tw.CreatedAt = sqlitedb.ParseStamp(at)\n   44\t\treturn w, err\n   45\t}\n   46\t\n   47\t// Service exposes workspaces to clients.\n   48\ttype Service struct{ db *sql.DB }\n   49\t\n   50\tfunc NewService(db *sql.DB) *Service { return &Service{db: db} }\n   51\t\n   52\t// Workspaces lists all workspaces.\n   53\tfunc (s *Service) Workspaces() ([]Workspace, error) {\n   54\t\trows, err := s.db.Query(`SELECT id, name, created_at FROM workspaces ORDER BY created_at, id`)\n   55\t\tif err != nil {\n   56\t\t\treturn nil, err\n   57\t\t}\n   58\t\tdefer rows.Close()\n   59\t\tout := []Workspace{}\n   60\t\tfor rows.Next() {"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next, the caller.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "docs/guide.md"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\n    2\tModels come from providers you add in the Models section of Settings (or `/providers`). Two kinds are supported: Anthropic (an API key) and OpenAI-compatible, one adapter for any endpoint that speaks Chat Completions with streaming: OpenAI, DeepSeek, and local servers such as Ollama, llama.cpp, or vLLM. Presets fill in each one's base URL; add as many OpenAI-compatible providers as you like, each with its own ID. Their key is optional (local servers take none), and leaving the model list empty asks the endpoint which models it offers. Test lists the models to check the key or endpoint. A third kind, Simulated (the \"Simulated (no model, no tokens)\" preset), calls no provider at all: a scripted stand-in drives the real harness so you can try approvals, channels and subagents for free. Its agents list the project and read a file, then act on words in the task: \"split\" or \"spawn\" starts two subagents and summarizes their answers, \"contact #N\" opens a channel with agent #N, \"ask\" asks you a question, \"write\" writes `sim-notes.md`, and \"run\" runs `git status`. A message from another agent gets one reply. `scripted` types at reading speed; `scripted-fast` doesn't wait. Another kind, \"Claude subscription (Claude Code)\", uses your Claude Pro or Max plan instead of an API key by running the `claude` command on the server, one short-lived process per turn. Install Claude Code on the machine that runs Xhaos and sign in once as the user that runs the server: `claude auth login` (on a machine without a browser, run `claude setup-token` elsewhere and start Xhaos with `CLAUDE_CODE_OAUTH_TOKEN` set). Set `XHAOS_CLAUDE_COMMAND` if `claude` is not on the server's PATH. The provider has no URL field, and its key is optional; Test runs `claude auth status` and says which login it checked. To use a second Claude subscription alongside the first, add one more provider of this kind (a new ID, e.g. `claude-2`) with that subscription's own token as its key: on any machine with a browser, run `claude setup-token`, sign in to the other Claude account, and paste the `sk-ant-oat01-\u2026` token it prints into the provider's OAuth token field. A provider with a token runs `claude` with `CLAUDE_CODE_OAUTH_TOKEN` set to it and its own Claude Code config folder (under the server's data folder, `claude-cli/`, mode 700), so the two subscriptions never share a login, settings or resumed sessions; the server's own login and any `CLAUDE_CODE_OAUTH_TOKEN` or `CLAUDE_CONFIG_DIR` in its environment are not passed to it. A provider without a token uses the server user's login as before. The token is a key like any other: encrypted at rest, never shown again (the provider list says `own token` or `server login`), and kept out of logs and error messages. Usage is counted per provider, so each subscription's tokens show apart. A token from `claude setup-token` lasts one year; when it is revoked or expires, Test and turns say the provider's token was not accepted: make a new one and save it as the key. Xhaos stays in charge: Claude's own tools are off, the agent's tools are described to it through a stub MCP server (the hidden `xhaos claude-mcp` command) and every call is run, checked and approved by Xhaos as with any other provider. The models are a fixed list (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`); a model name may take Claude Code's `[1m]` suffix for the 1M-token window, and without it the context window is 200,000 tokens, so keep the provider's context setting at that. The subscription is flat-rate, so its use shows tokens but no cost. API keys in the server's environment are not passed to `claude`, so it cannot silently bill an API account. If `ANTHROPIC_BASE_URL` is set in the server's environment the provider refuses to run, since Claude Code would not be using the subscription. Your plan's usage limits apply, and a turn that hits one reports the error. Keys are encrypted at rest under the passphrase (see above) and never sent back to the page. The server makes the model calls, so a local endpoint's URL is as seen from the server.\n    3\t\n    4\t## Projects, agents and tools\n    5\t\n    6\tAgents work in projects: folders on the server that you register in the Files tab of the side panel (`-root DIR` registers a folder at startup; without it nothing is registered, and agents can be created once a project exists). Each agent belongs to one project and its tools only reach that folder; agents in different projects coordinate through channels. The Files tab lists the projects, expands each into its folder tree, adds projects by server path, and removes ones no agent uses (the folder itself is untouched). Double-click or Ctrl+click a project (or Alt+Enter) to attach it to the composer, like an agent: new agents then start in it; without one they start in the first project, and subagents always use their parent's. A message never moves an agent to another project: sending with a project attached to agents that work elsewhere is refused with a note naming the agent. Agents have these built-in tools: `list_dir`, `read_file`, `search`, `write_file`, `edit_file`, `bash`, `ask_user` (questions for you; see below), `read_attachment` (see Attachments), `secrets_list` (see Secrets), `skill_read` (see Skills), and `web_fetch` and `web_search` (see Web). File paths are confined to the agent's project, symlinks included, and the file tools cannot write inside `.git` (a hook there would run on commit). `bash` runs in the project but can reach anything the server user can, so each command line is classified first: read-only commands (`ls`, `cat`, `grep`, `rg`, `find` without `-exec`/`-delete`, `git status`/`log`/`diff`/`show`/`branch` listings, and pipes of these) run at once; local git changes (`git add`, `git commit`, `git switch`, `git switch -c`) run without asking under auto review; anything else, including `git push`, always asks. A line is only read or git when every command in it is on those lists and it has no redirection (except to `/dev/null` and between its own output streams, like `2>/dev/null` or `2>&1`), command substitution, background job, environment prefix, absolute or `..` path, or `git -C`/`-c`/`--output`. If a git repo under the project has config that names a program (a diff driver, filter, fsmonitor hook, alias or include), every git command in the project asks, since any git command can run one. The owner's global and system git config is not read. A project tree of more than 200,000 entries counts as risky.\n    7\t\n    8\t### Commands and the sandbox\n    9\t\n   10\tCommands also run in a sandbox (`-sandbox auto`, the default; `on` refuses to run commands without one; `off` disables it). The server starts itself again as a small helper that locks itself down with Landlock, the Linux kernel's access control for unprivileged processes (Linux 5.13+; no root, no user namespaces, works in containers), then runs `bash`. Inside, a command can read and write its project folder, a temp folder of its own under `/tmp/xhaos-<uid>/sandboxes/` (its `TMPDIR`, cleared by the system), and a cache folder of its own beside the database (its `HOME` and the Go, npm and other tool caches live there, one per project, so nothing a command leaves there runs in another project's commands; only the Flutter SDK the installer adds is shared), read and run system files and the toolchains on `PATH`, and read the git identity (`~/.gitconfig`). When the project is a git submodule or worktree, its `.git` is a file pointing into the parent repository (`gitdir: ../.git/modules/name`); the sandbox follows it and lets commands use that git folder (and a worktree's main repository), and nothing else of the parent. Because commands can rewrite that file, it is followed only to git's own folders that name this project back (a worktree folder whose `gitdir` is this project's `.git`, a submodule folder whose `core.worktree` is this project) or to folders inside the project; a `.git` that is a symlink, or that points anywhere else (the home folder, `~/.ssh`, a node's state folder), opens nothing. It cannot read the rest of the home folder (other projects, `~/.ssh`, Xhaos's database, transcripts, attachments and key file), cannot read other processes' environments, cannot signal processes outside the sandbox, and cannot open Unix sockets (a seccomp filter: Landlock before ABI 9 does not cover connecting to socket files, so otherwise a command could use your SSH agent, the keyring, D-Bus or the Docker socket by path; pipes and `socketpair` still work). Network access is not restricted for ordinary commands; commands given secrets can reach only those secrets' hosts (see Secrets). Settings \u2192 Tools shows whether commands are sandboxed. MCP servers are started by the server itself and are not sandboxed.\n   11\t\n   12\t### Approvals: what runs without asking\n   13\t\n   14\tHow much an agent may do without asking you is one setting, **Approvals**, in the agent's menu (the \u22ef at the end of its card's header). It is a ladder from least to most trust:\n   15\t\n   16\t- **Manual**: everything except reads asks you.\n   17\t- **Auto**: file changes and local git (`git add`, `git switch`, and `git commit` when commits are allowed) run; the command classifier decides other commands (they ask if the classifier is off). Web access runs too.\n   18\t- **Dangerously allow\u2026**: everything runs for a while (see [Dangerously allow](#dangerously-allow)). It is a timed override on top of Manual or Auto: when it ends, or you pick Manual or Auto, the agent is back on that mode.\n   19\t\n   20\tThe card shows one label for it: `manual`, `auto`, or `danger 42m` with the time left (`read-only` for an agent that can change nothing). The label is itself a button: click it (or press Enter or Space on it) to get the same Approvals choices right there, and Escape to close them. Reads always run, whatever the mode.\n   21\t\n   22\tBelow the ladder, in the same menu:\n   23\t\n   24\t- **Access.** Read-write agents can change files and run commands in their project. Read-only agents read and search; every change and command they try is refused, even under dangerously allow.\n   25\t- **Commits.** **Review**: commits and pushes ask you. **Blocked**: they are refused. **Allowed**: under Auto a commit runs without asking; a push still asks. Allowed is only ever set on one agent, by you: it cannot be the default, and an MCP client cannot ask for it.\n   26\t\n   27\tOnly you can change an agent's approvals, on the page; MCP clients and agents cannot. A change applies from the agent's next tool call: calls already waiting for you stay as they are, and you still decide them. The agent's history notes each change (\"Policy changed from \u2026 to \u2026 by you\", and dangerously allow turning on and off). You may set a subagent above its parent: the menu marks those choices with \u2191, but you decide.\n   28\t\n   29\tNew agents get the workspace's default, set in Settings \u2192 Agents \u2192 Policy for new agents: Manual or Auto (never dangerously allow), plus Access and Commits. On a fresh workspace it is read-write, Manual, commits Review. It applies to agents you start on the page and to agents an MCP client starts without naming a policy. Subagents always take their parent's (an agent can narrow its subagent's, never widen it). Changing the default leaves existing agents alone.\n   30\t\n   31\t**Letting the classifier decide.** The command classifier (the built-in list and the optional model, below) only decides for read-write agents on Auto. An agent on Manual asks you about every command even when the classifier is on, and the first such command on its card says so (\"the classifier only decides for agents on auto review \u2014 switch this agent to auto to let it decide\"). To let it decide, pick Auto in the agent's menu, or set Review to Auto in Settings \u2192 Agents for new agents (the setting suggests it when the classifier is on). Settings \u2192 Tools \u2192 Commands shows how many active agents are on Auto and on Manual.\n   32\t\n   33\t### What auto review runs without asking\n   34\t\n   35\tFor read-write agents on auto review, the project's own build, test and lint commands run without asking. A built-in list decides this with no model and nothing to install, and it is on by default; the switch in Settings \u2192 Tools \u2192 Commands turns it off, together with the model. The list covers `go build`, `go test`, `go vet` and `gofmt --check`, `npm test` and `npm run` of the `build`, `lint`, `typecheck` or `test` script, `make` with no target or with `build`, `test` or `lint`, `pytest`, `tsc --noEmit`, `eslint`, `prettier --check`, `vitest run`, `cargo build`, `test` and `clippy`, `ruff check`, `date` (printing only), `npm ls`, `pnpm ls` and `yarn list`, `make -n` (a dry run) of those targets, and a few more. A read-only command such as `echo` or `ls` may sit in the same line (`echo start && go test ./...`); git commands and globs may not.\n   36\t\n   37\t`npx`, `pnpx` and `bunx` are on the list only for a JavaScript tool that is already installed in the project's `node_modules/.bin` (`npx tsc --noEmit`, `npx vitest run`), with the flags the tool's own command takes. Anything else with them asks, since they would download a package. A tool that the command reaches through a symlink leading outside the project asks too. A read beside one of them also asks (`echo ok && npx tsc --noEmit`).\n   38\t\n   39\tThe project's installed tools are part of the project, and an agent can change them: a file it writes into `node_modules/.bin` is what `npx` then runs. Only the project owner can judge whether those tools can be trusted.\n   40\t\n   41\tThese commands run inside the sandbox as usual, and with four caveats:\n   42\t\n   43\t- `make` with no target runs the Makefile's default target, whatever that is.\n   44\t- `go test` and `cargo` may download dependencies from the network when they are missing.\n   45\t- `npm test` runs whatever script `package.json` names.\n   46\t- Sandboxed commands have network access: ordinary commands are not network-restricted yet (only commands given secrets are limited to those secrets' hosts).\n   47\t\n   48\tCommands with secrets, network tools, installs, publishes, deletes and anything outside the project still ask.\n   49\t\n   50\t**The floor is a best-effort filter, not a guarantee.** The rules that refuse commands before the list and the model (the floor) read the command text as the shell and git parse it, but they are a deny list over that reading, so they can miss a case. Known open classes: wrappers and interpreters that run a program named in their arguments and are not listed; paths that are only known when the command runs; writes through symbolic links; programs that write to a file named on the command line; and config files other than the ones named above. The sandbox is the boundary, not the floor. Its own known gaps are listed in the deployment guide. For every read-class command (one the gate runs without asking), the server also sets git's own settings for the run: the project's fsmonitor, hooks, filters, textconv and `ext::` remotes do not run, and the owner's global git config is still read. Git's options such as `--no-ext-diff` are not added to the command.\n   51\t\n   52\t### The optional classifier model\n   53\t\n   54\tA server can also run the optional classifier model (the installer's `classifier` part, on by default: see the deployment guide). It is a long-tail step for read-write agents on auto review: a small model on the server judges the commands the list does not match and the gate would otherwise ask about. It follows the same limits: the commands above still ask whatever the model says, and so does every command when the model is slow, down or unsure. It can only make a command run, never block one. Before any allow, a fixed floor refuses some commands outright, list allows included: a program named by a file or by code on the command line (`node build.mjs`, `python -c`, `go run`, `cargo run`, `lua -e`, `perl -e`), a shell or interpreter that reads its program from stdin or a heredoc, a redirect, `tee`, `cp`, `mv`, `install`, `ln` or `touch` that writes into `.git`, `node_modules`, or a tool config file (`.npmrc`, `.gitattributes`, `.gitconfig`, `Makefile`), any `git config` write, and a `sleep` longer than the bash tool's 2-minute limit. A command that the floor refuses asks. The model sees only commands the floor and the list leave open, and a command longer than 1,500 characters that the list does not allow asks without a model call. The 1,500-character limit applies to the model only: a list allow runs whatever its length. A command the model allows runs without network access (a list command keeps it). The model's yes or no decides at once; its reason for a yes comes a moment later and is added to the card (\"allowed by the local model\" if it does not come). The switch is on by default, so a server with a model runs it; turn the model and the built-in list on or off for the whole server in Settings \u2192 Tools \u2192 Commands. Developer \u2192 Keep classifier decisions (off by default) logs each of its decisions beside the database.\n   55\t\n   56\t### MCP servers\n   57\t\n   58\tMCP servers add more tools. In the Tools and MCP section of Settings (or `/tools`), add a local command (stdio; the Xhaos server starts it as its own user) or a remote URL (Streamable HTTP); env vars and headers are encrypted at rest and never sent back. The server keeps a session per enabled server, lists its tools there, and offers them to agents as `mcp__<server>__<tool>`. Their calls pass the same gate: each server's trust decides how. \"Ask every call\" (the default) always waits for you, \"Run under auto review\" behaves like a file write, and \"Read-only\" runs at once. A server's own read-only hints are shown but never trusted.\n   59\t\n   60\t### Approvals"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/run/run.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t}\n    2\t\n    3\t// rootFor is the folder an agent's tools work in.\n    4\tfunc (r *Runner) rootFor(a agent.Agent) (string, error) {\n    5\t\tif _, ok := r.profile(a); ok {\n    6\t\t\treturn \"\", nil // a role with its own tools works in no folder\n    7\t\t}\n    8\t\tif a.ProjectID == 0 || r.ProjectRoot == nil {\n    9\t\t\treturn \"\", errors.New(\"this agent has no project; its tools have no folder to work in\")\n   10\t\t}\n   11\t\treturn r.ProjectRoot(a.WorkspaceID, a.ProjectID)\n   12\t}\n   13\t\n   14\t// Resume continues agents left running by a previous server process.\n   15\t// Resume continues a workspace's agents left running by a previous server\n   16\t// process (once its key is available: they need its provider keys).\n   17\tfunc (r *Runner) Resume(ws string) {\n   18\t\tagents, err := r.agents.Running()\n   19\t\tif err != nil {\n   20\t\t\tslog.Error(\"run: resume\", \"err\", err)\n   21\t\t\treturn\n   22\t\t}\n   23\t\tfor _, a := range agents {\n   24\t\t\tif a.WorkspaceID == ws {\n   25\t\t\t\tr.Kick(a.WorkspaceID, a.ID)\n   26\t\t\t}\n   27\t\t}\n   28\t}\n   29\t\n   30\t// Kick schedules a turn for the agent. It never blocks.\n   31\tfunc (r *Runner) Kick(workspaceID string, agentID int64) {\n   32\t\tk := key{workspaceID, agentID}\n   33\t\tr.mu.Lock()\n   34\t\tdefer r.mu.Unlock()\n   35\t\tif r.ctx.Err() != nil {\n   36\t\t\treturn\n   37\t\t}\n   38\t\tif _, running := r.active[k]; running {\n   39\t\t\tr.active[k] = true\n   40\t\t\treturn\n   41\t\t}\n   42\t\tr.active[k] = false\n   43\t\tr.wg.Add(1)\n   44\t\tgo r.loop(k)\n   45\t}\n   46\t\n   47\t// Close cancels running turns and waits for them to stop.\n   48\tfunc (r *Runner) Close() {\n   49\t\tr.cancel()\n   50\t\tr.wg.Wait()\n   51\t\tr.mu.Lock()\n   52\t\tdefer r.mu.Unlock()\n   53\t\tfor k, session := range r.sessions {\n   54\t\t\t_ = session.Close()\n   55\t\t\tdelete(r.sessions, k)\n   56\t\t}\n   57\t}\n   58\t\n   59\t// Stop cancels the agent's running turn and drops a queued one. It reports\n   60\t// whether a turn was running."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "How sidecar addresses are dialled:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/localhttp/localhttp.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// New returns the base URL to put paths after and the client to send the\n    2\t// requests with, for a service at addr: unix:/path/to.sock, or an\n    3\t// http(s):// base URL used as it is.\n    4\tfunc New(addr string) (base string, client *http.Client) {\n    5\t\tsock := socketPath(addr)\n    6\t\tif sock == \"\" {\n    7\t\t\treturn strings.TrimRight(addr, \"/\"), &http.Client{}\n    8\t\t}\n    9\t\ttr := &http.Transport{\n   10\t\t\tDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {\n   11\t\t\t\tvar d net.Dialer\n   12\t\t\t\treturn d.DialContext(ctx, \"unix\", sock)\n   13\t\t\t},\n   14\t\t\tDisableCompression: true,\n   15\t\t}\n   16\t\treturn \"http://localhost\", &http.Client{Transport: tr}\n   17\t}"
+     ],
+     "id": "c-localhttp"
+    }
+   ]
+  },
+  {
+   "key": "sched",
+   "title": "Schedules and dictation timing",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Recurring schedules fire an hour late after the clocks change. And dictation times out on long takes."
+    },
+    {
+     "from": "agent",
+     "body": "The next-run computation:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/schedule/cron.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// Next returns the first matching minute strictly after after, in its zone.\n    2\t// Advancing real minutes also handles skipped and repeated DST hours.\n    3\tfunc (c Cron) Next(after time.Time) (time.Time, error) {\n    4\t\tend := after.AddDate(8, 0, 0) // includes a leap day even across a century\n    5\t\tfor t := after.Truncate(time.Minute).Add(time.Minute); t.Before(end); {\n    6\t\t\tif !c.fields[3][int(t.Month())] {\n    7\t\t\t\tt = t.Add(time.Minute)\n    8\t\t\t\tcontinue\n    9\t\t\t}\n   10\t\t\tdom, dow := c.fields[2][t.Day()], c.fields[4][int(t.Weekday())]\n   11\t\t\tday := dom && dow\n   12\t\t\tif !c.wild[2] && !c.wild[4] {\n   13\t\t\t\tday = dom || dow\n   14\t\t\t}\n   15\t\t\tif day && c.fields[1][t.Hour()] && c.fields[0][t.Minute()] {\n   16\t\t\t\treturn t, nil\n   17\t\t\t}\n   18\t\t\tt = t.Add(time.Minute)\n   19\t\t}\n   20\t\treturn time.Time{}, fmt.Errorf(\"cron has no occurrence in the next eight years\")\n   21\t}"
+     ],
+     "id": "c-cronnext"
+    },
+    {
+     "from": "agent",
+     "body": "The per-take time limit:",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/dictation/dictation.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// timeout is the sidecar's limit: the configured one, else timeoutBase plus\n    2\t// timeoutShare times the utterance's length.\n    3\tfunc (s *Service) timeout(n int) time.Duration {\n    4\t\tif s.cfg.Timeout > 0 {\n    5\t\t\treturn s.cfg.Timeout\n    6\t\t}\n    7\t\tseconds := float64(n) / float64(SampleRate*bytesPerSample)\n    8\t\treturn timeoutBase + time.Duration(timeoutShare*seconds*float64(time.Second))\n    9\t}"
+     ],
+     "id": "c-dicttimeout"
+    },
+    {
+     "from": "agent",
+     "body": "The schedule bug: Next walked in UTC; it now walks in the schedule's local zone. Dictation gets 60 s plus 1.5 times the length of the take."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "install.sh"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\tif [ \"$DICTATION\" = yes ]; then\n    2\t  case $WITH in *\",dictation,\"*) DICTATION_SERVICE=yes ;; esac\n    3\t  [ -n \"$DICTATION_SERVICE\" ] || DICTATION_SERVICE=yes  # a dictation part just installed\n    4\tfi\n    5\tWARM=no\n    6\tif [ \"$DICTATION\" = yes ] && [ \"$DICTATION_SERVICE\" = yes ]; then WARM=yes; fi\n    7\t# The classifier model is on by default, and --yes adds it too (2.1 GB, and\n    8\t# about 3.7 GB of RAM while it runs); --without classifier skips it.\n    9\tpart classifier \"$CLASSIFIER\" y \"Command classifier model (on by default; answer n or use --without classifier to skip it).\n   10\t  Xhaos's built-in list of build, test and lint commands already runs those without asking, with no model (on by default; Settings \u2192 Tools \u2192 Commands turns it off).\n   11\t  This adds a small model on this server for the long tail: commands the list does not match, for agents on auto review.\n   12\t  Dangerous commands still ask, and nothing leaves the server.\n   13\t  Downloads llama.cpp $LLAMA_TAG (GitHub, ~20 MB, MIT license) and Qwen2.5-Coder 3B Instruct Q4_K_M (Hugging Face, 2.1 GB, Apache-2.0),\n   14\t  both checked against pinned SHA-256 sums; runs as the service xhaos-classifier, on a socket only Xhaos can reach.\"\n   15\tcase $WITHOUT in *\",classifier,\"*)\n   16\t  if [ \"$CLASSIFIER\" = yes ]; then\n   17\t    say \"  It stays installed and on: $CLS ($(run du -sh \"$CLS\" 2>/dev/null | cut -f1)), service xhaos-classifier.\"\n   18\t    say \"  Turn it off: Settings \u2192 Tools \u2192 Commands (server-wide), or set CLASSIFIER='no' in $CONF and re-run this installer\"\n   19\t    say \"  (that drops -classifier-url from Xhaos's service and stops xhaos-classifier).\"\n   20\t    classifier_remove \"Delete it: turn it off with CLASSIFIER='no' and a re-run as above, then:\"\n   21\t  fi ;;\n   22\tesac\n   23\t# An installed sidecar follows the release it came with.\n   24\tif [ \"$DICTATION\" = yes ]; then sync_stt; fi\n   25\t\n   26\t# ---- the service ---------------------------------------------------------------\n   27\t\n   28\tstep \"The service\"\n   29\trun install -d -m 755 \"$CONF_DIR\"\n   30\t# conf_part PART VALUE NAME: the settings line of an optional part. An undecided\n   31\t# part gets no line unless it is yes, so the next run asks about it again.\n   32\tconf_part() {\n   33\t  case $UNDECIDED in *\" $1 \"*)\n   34\t    case $SAVED_PARTS in *\",$1,\"*) ;; *) [ \"$2\" = yes ] || return 0 ;; esac ;;\n   35\t  esac\n   36\t  printf \"%s='%s'\\n\" \"$3\" \"$2\"\n   37\t}\n   38\t{\n   39\t  printf '# Xhaos installer settings: edit, then re-run install.sh to apply.\\n'\n   40\t  printf \"PROJECTS='%s'\\nPUBLIC_HOST='%s'\\nTRUSTED_PROXY='%s'\\nLISTEN='%s'\\nPORT='%s'\\n\" \"$PROJECTS\" \"$PUBLIC_HOST\" \"$TRUSTED_PROXY\" \"$LISTEN\" \"$PORT\"\n   41\t  conf_part devtools \"$DEVTOOLS\" DEVTOOLS\n   42\t  conf_part flutter \"$FLUTTER\" FLUTTER\n   43\t  conf_part browsers \"$BROWSERS\" BROWSERS\n   44\t  conf_part podman \"$PODMAN\" PODMAN\n   45\t  conf_part dictation \"$DICTATION\" DICTATION\n   46\t  conf_part classifier \"$CLASSIFIER\" CLASSIFIER\n   47\t  printf \"DICTATION_SERVICE='%s'\\n\" \"$DICTATION_SERVICE\"\n   48\t  printf '# The public HTTPS address nodes connect to (docs/nodes.md); empty: https:// and PUBLIC_HOST.\\n'\n   49\t  printf \"NODE_URL='%s'\\n\" \"$NODE_URL\"\n   50\t} > \"$TMP/install.conf\"\n   51\trun install -m 644 \"$TMP/install.conf\" \"$CONF\"\n   52\t\n   53\tflags=\"-db $DATA/xhaos.db -sandbox on\"\n   54\t[ -n \"$PUBLIC_HOST\" ] && flags=\"$flags -public-host $PUBLIC_HOST\"\n   55\t[ -n \"$TRUSTED_PROXY\" ] && flags=\"$flags -trusted-proxy $TRUSTED_PROXY\"\n   56\t[ -n \"$NODE_URL\" ] && flags=\"$flags -node-url $NODE_URL\"\n   57\tif [ \"$DICTATION\" = yes ]; then\n   58\t  flags=\"$flags -dictation-cmd $DICT/venv/bin/python -dictation-model $MODEL_DIR -dictation-args \\\"$DICT/stt.py {wav} --model {model} --language={language} --prompt={prompt}\\\"\"\n   59\tfi\n   60\t[ \"$WARM\" = yes ] && flags=\"$flags -dictation-url unix:$DICT_SOCK\""
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/supervisor/supervisor.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t\n    2\t// Tools is the supervisor's toolset: the MCP tools, run in-process.\n    3\ttype Tools struct{ local *mcpserver.Local }\n    4\t\n    5\t// NewTools wraps an endpoint's in-process tools.\n    6\tfunc NewTools(local *mcpserver.Local) *Tools { return &Tools{local: local} }\n    7\t\n    8\t// Profile is the runner's profile for the supervisor role.\n    9\tfunc Profile(t *Tools) run.Profile {\n   10\t\treturn run.Profile{System: SystemPrompt, Tools: t, Keep: func(name string) bool { return kept[name] }}\n   11\t}\n   12\t\n   13\t// Effect is a tool's effect for the policy gate.\n   14\tfunc Effect(name string) string {\n   15\t\tif reads[name] {\n   16\t\t\treturn tool.Read\n   17\t\t}\n   18\t\treturn tool.Write\n   19\t}\n   20\t\n   21\tfunc (t *Tools) Specs(string) []llm.Tool {\n   22\t\tspecs, err := t.local.Specs()\n   23\t\tif err != nil {\n   24\t\t\treturn nil // never: the tools' own schemas are checked by a test\n   25\t\t}\n   26\t\treturn specs\n   27\t}\n   28\t\n   29\tfunc (t *Tools) Owns(name string) bool { return t.local.Owns(name) }\n   30\t\n   31\t// Prepare names the call for the owner: the tool and its arguments.\n   32\tfunc (t *Tools) Prepare(_ string, _ agent.Agent, c llm.ToolCall) (tool.Call, error) {\n   33\t\tcall := tool.Call{ID: c.ID, Name: c.Name, Effect: Effect(c.Name), Args: c.Input}\n   34\t\tvar args map[string]any\n   35\t\tif len(c.Input) > 0 {\n   36\t\t\tif err := json.Unmarshal(c.Input, &args); err != nil {\n   37\t\t\t\treturn call, fmt.Errorf(\"invalid input for %s: %v\", c.Name, err)\n   38\t\t\t}\n   39\t\t}\n   40\t\tcall.Summary = summary(c.Name, args)\n   41\t\tif call.Effect != tool.Read {\n   42\t\t\tpretty, _ := json.MarshalIndent(args, \"\", \"  \")\n   43\t\t\tcall.Preview = string(pretty)\n   44\t\t}\n   45\t\treturn call, nil\n   46\t}\n   47\t\n   48\tfunc (t *Tools) Execute(ctx context.Context, ws string, a agent.Agent, call tool.Call) (string, error) {\n   49\t\treturn t.local.CallFor(ctx, ws, a.ID, call.Name, call.Args)\n   50\t}\n   51\t\n   52\t// summary is one line for the call's row in the chat.\n   53\tfunc summary(name string, args map[string]any) string {\n   54\t\tpick := func(keys ...string) string {\n   55\t\t\tfor _, k := range keys {\n   56\t\t\t\tif v, ok := args[k]; ok {\n   57\t\t\t\t\tif n, isNum := v.(float64); isNum {\n   58\t\t\t\t\t\treturn fmt.Sprintf(\"#%d\", int64(n))\n   59\t\t\t\t\t}\n   60\t\t\t\t\tif s, isStr := v.(string); isStr && strings.TrimSpace(s) != \"\" {"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Checking the current shape of this file.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "frontend/src/ui/Panels.tsx"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t          <UsagePanel />\n    2\t        </Section>\n    3\t        <Section id=\"tools\" title=\"Tools and MCP\" summary={`${catalogCount ? `${catalogCount} tools` : 'tools'}${servers ? ` \u00b7 ${servers} MCP server${servers > 1 ? 's' : ''}` : ''}`} open={open.has('tools')} onToggle={() => toggle('tools')}>\n    4\t          <Tools />\n    5\t        </Section>\n    6\t        <Section id=\"skills\" title=\"Skills\" summary=\".skill files and project skills\" open={open.has('skills')} onToggle={() => toggle('skills')}>\n    7\t          <Skills />\n    8\t        </Section>\n    9\t        <Section id=\"secrets\" title=\"Secrets\" summary=\"tokens for agents' commands\" open={open.has('secrets')} onToggle={() => toggle('secrets')}>\n   10\t          <Secrets />\n   11\t        </Section>\n   12\t        <Section id=\"mcp-access\" title=\"MCP access\" summary=\"let Claude Code drive agents from elsewhere\" open={open.has('mcp-access')} onToggle={() => toggle('mcp-access')}>\n   13\t          <McpAccess />\n   14\t        </Section>\n   15\t        <Section id=\"dictation\" title=\"Dictation\" summary=\"hints for the speech model\" open={open.has('dictation')} onToggle={() => toggle('dictation')}>\n   16\t          <DictationSettings />\n   17\t        </Section>\n   18\t        <Section id=\"appearance\" title=\"Appearance\" summary=\"text size, theme, fonts\" open={open.has('appearance')} onToggle={() => toggle('appearance')}>\n   19\t          <AppearanceSettings />\n   20\t        </Section>\n   21\t        <Section id=\"security\" title=\"Passphrase\" summary=\"signs in and encrypts keys\" open={open.has('security')} onToggle={() => toggle('security')}>\n   22\t          <Security />\n   23\t        </Section>\n   24\t        <Section id=\"developer\" title=\"Developer\" summary={developerMode() ? 'on' : 'off'} open={open.has('developer')} onToggle={() => toggle('developer')}>\n   25\t          <DeveloperSettings />\n   26\t        </Section>\n   27\t      </> : null}\n   28\t      <P muted>{version ? `Connected to the Go backend ${version}. Agents and messages are stored on the server.` : 'Prototype mode: tasks are stored in this browser. Run scripts/server.sh to use the Go backend.'}</P>\n   29\t    </Shell>\n   30\t  );\n   31\t}\n   32\t\n   33\t// Security: change the passphrase (the same data key is rewrapped, so saved\n   34\t// keys stay readable) or sign this browser out.\n   35\tfunction Security() {\n   36\t  const [old, setOld] = useState(''), [next, setNext] = useState(''), [note, setNote] = useState('');\n   37\t  const change = async () => {\n   38\t    const failed = await authPost('change', { passphrase: old, next });\n   39\t    setNote(failed ? `Not changed: ${failed}.` : 'Passphrase changed. Other signed-in browsers stay signed in.');\n   40\t    if (!failed) { setOld(''); setNext(''); }\n   41\t  };\n   42\t  return <>\n   43\t    <P muted>This workspace's passphrase signs browsers in to it and wraps the key that encrypts its API keys, MCP secrets and secrets. After a server restart, its agents wait until someone signs in to it.</P>\n   44\t    <div {...stylex.props(provider.grid)}>\n   45\t      <label htmlFor=\"passphrase-old\" {...stylex.props(provider.fieldLabel)}>Current</label>\n   46\t      <input id=\"passphrase-old\" type=\"password\" autoComplete=\"current-password\" value={old} onChange={e => setOld(e.target.value)} {...stylex.props(provider.input)} />\n   47\t      <label htmlFor=\"passphrase-new\" {...stylex.props(provider.fieldLabel)}>New</label>\n   48\t      <input id=\"passphrase-new\" type=\"password\" autoComplete=\"new-password\" value={next} onChange={e => setNext(e.target.value)} {...stylex.props(provider.input)} />\n   49\t    </div>\n   50\t    <div {...stylex.props(provider.formActions)}>\n   51\t      <Button id=\"lock-workspace\" title=\"Forget this workspace's key and sign every browser out of it: its agents pause until someone signs in again\" onClick={async () => {\n   52\t        if (!confirm('Lock this workspace? Its agents stop until someone signs in to it again, and every browser is signed out of it.')) return;\n   53\t        await authPost('lock', {}); location.href = '/';\n   54\t      }}>Lock workspace</Button>\n   55\t      <Button id=\"sign-out\" title=\"Sign this browser out (the logo does the same)\" onClick={async () => { await authPost('signout', {}); location.href = '/'; }}>Sign out</Button>\n   56\t      <Button id=\"passphrase-change\" onClick={change}>Change passphrase</Button>\n   57\t    </div>\n   58\t    {note && <p id=\"passphrase-note\" {...stylex.props(provider.message)}>{note}</p>}\n   59\t  </>;\n   60\t}"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Reading the surrounding code first.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/prefs/prefs.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\t// Package prefs keeps the user's interface preferences (appearance) on the\n    2\t// server, so every browser that signs in gets the same ones. Values are\n    3\t// JSON documents under a short key; the page decides what is in them.\n    4\tpackage prefs\n    5\t\n    6\timport (\n    7\t\t\"database/sql\"\n    8\t\t\"encoding/json\"\n    9\t\t\"errors\"\n   10\t\t\"fmt\"\n   11\t\t\"time\"\n   12\t\n   13\t\t\"github.com/devark28/xhaos/app/apperr\"\n   14\t\t\"github.com/devark28/xhaos/app/sqlitedb\"\n   15\t)\n   16\t\n   17\tconst schema = `\n   18\tCREATE TABLE IF NOT EXISTS prefs (\n   19\t\tkey        TEXT PRIMARY KEY,\n   20\t\tvalue      TEXT NOT NULL,\n   21\t\tupdated_at TEXT NOT NULL\n   22\t);`\n   23\t\n   24\tfunc Migrate(db *sql.DB) error { _, err := db.Exec(schema); return err }\n   25\t\n   26\t// keys the page may store, and the largest value each may hold.\n   27\tvar keys = map[string]int{\"appearance\": 4096}\n   28\t\n   29\ttype Service struct{ db *sql.DB }\n   30\t\n   31\tfunc NewService(db *sql.DB) *Service { return &Service{db: db} }\n   32\t\n   33\t// Get returns the stored value, or null when none is stored.\n   34\tfunc (s *Service) Get(key string) (json.RawMessage, error) {\n   35\t\tif _, ok := keys[key]; !ok {\n   36\t\t\treturn nil, fmt.Errorf(\"%w: unknown preference %q\", apperr.Invalid, key)\n   37\t\t}\n   38\t\tvar v string\n   39\t\terr := s.db.QueryRow(`SELECT value FROM prefs WHERE key = ?`, key).Scan(&v)\n   40\t\tif errors.Is(err, sql.ErrNoRows) {\n   41\t\t\treturn json.RawMessage(\"null\"), nil\n   42\t\t}\n   43\t\treturn json.RawMessage(v), err\n   44\t}\n   45\t\n   46\t// Set stores a value (a JSON object).\n   47\tfunc (s *Service) Set(key string, value json.RawMessage) error {\n   48\t\tlimit, ok := keys[key]\n   49\t\tif !ok {\n   50\t\t\treturn fmt.Errorf(\"%w: unknown preference %q\", apperr.Invalid, key)\n   51\t\t}\n   52\t\tvar obj map[string]any\n   53\t\tif len(value) > limit || json.Unmarshal(value, &obj) != nil {\n   54\t\t\treturn fmt.Errorf(\"%w: %s must be a JSON object under %d bytes\", apperr.Invalid, key, limit)\n   55\t\t}\n   56\t\t_, err := s.db.Exec(`INSERT INTO prefs (key, value, updated_at) VALUES (?, ?, ?)\n   57\t\t\tON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, string(value), sqlitedb.Stamp(time.Now()))\n   58\t\treturn err\n   59\t}\n   60\t"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Secrets: how allowed hosts are checked.",
+     "calls": [
+      {
+       "name": "read_file",
+       "input": {
+        "path": "app/secret/secret.go"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "    1\tfunc cleanHosts(kind string, hosts []string) ([]string, error) {\n    2\t\tout := []string{}\n    3\t\tfor _, h := range hosts {\n    4\t\t\th = strings.ToLower(strings.TrimSpace(h))\n    5\t\t\tif h == \"\" {\n    6\t\t\t\tcontinue\n    7\t\t\t}\n    8\t\t\tif kind == KindSSH {\n    9\t\t\t\tif _, _, _, err := sshHost(h); err != nil {\n   10\t\t\t\t\treturn nil, fmt.Errorf(\"%w: %v (an SSH host is [user@]host[:port], like git@github.com or deploy@192.168.1.47)\", apperr.Invalid, err)\n   11\t\t\t\t}\n   12\t\t\t} else if !hostOrIP(h) {\n   13\t\t\t\treturn nil, fmt.Errorf(\"%w: %q is not a host name or IP address (like api.github.com, *.github.com for its subdomains, or 192.168.1.47)\", apperr.Invalid, h)\n   14\t\t\t}\n   15\t\t\tif !slices.Contains(out, h) {\n   16\t\t\t\tout = append(out, h)\n   17\t\t\t}\n   18\t\t}\n   19\t\treturn out, nil\n   20\t}"
+     ],
+     "id": "c-cleanhosts"
+    }
+   ]
+  },
+  {
+   "key": "other",
+   "title": "Receipt scanner app",
+   "project": "receipts",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Pick an OCR library for receipts and keep the database in SQLite with one connection."
+    },
+    {
+     "from": "agent",
+     "body": "I chose Tesseract over a cloud OCR: the receipts stay on the phone. The owner also asked never to copy API keys into a forked config."
+    },
+    {
+     "from": "agent",
+     "body": "Retrying a receipt upload with the same idempotency key returns the first upload, so no duplicate receipt is created."
+    },
+    {
+     "from": "agent",
+     "body": "For the session, the phone keeps a token for 7 days."
+    }
+   ]
+  }
+ ],
+ "queries": [
+  {
+   "q": "what did the owner say about permissions carrying over to a forked agent",
+   "kind": "decision",
+   "answers": [
+    "d-priority",
+    "d-grants"
+   ]
+  },
+  {
+   "q": "why is the search index kept apart from the main database",
+   "kind": "decision",
+   "answers": [
+    "d-recalldb"
+   ]
+  },
+  {
+   "q": "what CPU priority should the embedding model have",
+   "kind": "decision",
+   "answers": [
+    "d-priority"
+   ]
+  },
+  {
+   "q": "can we start embedding the old history right away",
+   "kind": "decision",
+   "answers": [
+    "d-backfill"
+   ]
+  },
+  {
+   "q": "rules for authoring commits in this task",
+   "kind": "decision",
+   "answers": [
+    "d-identity"
+   ]
+  },
+  {
+   "q": "what did the reviewer worry about in the retry change",
+   "kind": "decision",
+   "answers": [
+    "d-review"
+   ]
+  },
+  {
+   "q": "how long does a login stay valid in the browser",
+   "kind": "decision",
+   "answers": [
+    "d-cookie"
+   ]
+  },
+  {
+   "q": "why was the ARM build broken in CI",
+   "kind": "decision",
+   "answers": [
+    "d-arm64"
+   ]
+  },
+  {
+   "q": "how are a fork's messages assembled without copying the log",
+   "kind": "decision",
+   "answers": [
+    "l-lineage"
+   ]
+  },
+  {
+   "q": "what happens to a subagent reaching across projects, what was wrong",
+   "kind": "decision",
+   "answers": [
+    "c-mayinclude",
+    "c-family"
+   ]
+  },
+  {
+   "q": "which file got the new embedding server flag",
+   "kind": "lookup",
+   "answers": [
+    "l-recallflag"
+   ]
+  },
+  {
+   "q": "where was the bounded event read for forks added",
+   "kind": "lookup",
+   "answers": [
+    "l-listagentto"
+   ]
+  },
+  {
+   "q": "test that checks in-flight calls get stub results",
+   "kind": "lookup",
+   "answers": [
+    "l-forktest"
+   ]
+  },
+  {
+   "q": "ListAgentTo",
+   "kind": "lookup",
+   "answers": [
+    "l-listagentto"
+   ]
+  },
+  {
+   "q": "where are the tool groups of the Tools panel defined",
+   "kind": "lookup",
+   "answers": [
+    "l-panels"
+   ]
+  },
+  {
+   "q": "installer line that points the server at the classifier socket",
+   "kind": "lookup",
+   "answers": [
+    "l-installcls"
+   ]
+  },
+  {
+   "q": "migration that adds the fork columns to agents",
+   "kind": "lookup",
+   "answers": [
+    "l-forkcol"
+   ]
+  },
+  {
+   "q": "command used to run the frontend unit tests",
+   "kind": "lookup",
+   "answers": [
+    "l-nodetest"
+   ]
+  },
+  {
+   "q": "is the whisper speech service running",
+   "kind": "lookup",
+   "answers": [
+    "l-dictationunit"
+   ]
+  },
+  {
+   "q": "git command that created the feature worktree",
+   "kind": "lookup",
+   "answers": [
+    "l-worktree"
+   ]
+  },
+  {
+   "q": "code that replays a stored result when a request is retried with the same key",
+   "kind": "behaviour",
+   "answers": [
+    "c-idempotency"
+   ]
+  },
+  {
+   "q": "where the database is limited to a single connection with a busy timeout",
+   "kind": "behaviour",
+   "answers": [
+    "c-sqliteopen"
+   ]
+  },
+  {
+   "q": "remove writable folders from the server PATH so planted binaries never run",
+   "kind": "behaviour",
+   "answers": [
+    "c-guardpath"
+   ]
+  },
+  {
+   "q": "detect whether a shell line commits or pushes to git",
+   "kind": "behaviour",
+   "answers": [
+    "c-commits"
+   ]
+  },
+  {
+   "q": "which shell commands are sent to the local model for a verdict",
+   "kind": "behaviour",
+   "answers": [
+    "c-eligible"
+   ]
+  },
+  {
+   "q": "decide if an agent may be added to a channel",
+   "kind": "behaviour",
+   "answers": [
+    "c-mayinclude",
+    "c-family"
+   ]
+  },
+  {
+   "q": "turn a unix socket address into an http client",
+   "kind": "behaviour",
+   "answers": [
+    "c-localhttp"
+   ]
+  },
+  {
+   "q": "compute the next time a cron expression fires",
+   "kind": "behaviour",
+   "answers": [
+    "c-cronnext"
+   ]
+  },
+  {
+   "q": "how long a speech-to-text run may take before it is killed",
+   "kind": "behaviour",
+   "answers": [
+    "c-dicttimeout"
+   ]
+  },
+  {
+   "q": "validate the list of hosts a secret may be sent to",
+   "kind": "behaviour",
+   "answers": [
+    "c-cleanhosts"
+   ]
+  }
+ ]
+}
