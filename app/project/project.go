@@ -26,6 +26,11 @@ type Project struct {
 	Name        string    `json:"name"`
 	Path        string    `json:"path"`
 	CreatedAt   time.Time `json:"createdAt"`
+	// SharedCargoTarget: commands in this project build Rust into one shared
+	// target folder (CARGO_TARGET_DIR, in the project's cache) instead of one
+	// per worktree. Worktrees of a repository then reuse each other's builds,
+	// and removing a worktree frees no build output because there is none in it.
+	SharedCargoTarget bool `json:"sharedCargoTarget"`
 }
 
 const schema = `
@@ -40,8 +45,14 @@ CREATE TABLE IF NOT EXISTS projects (
 
 // Migrate creates the table. Workspaces must exist.
 func Migrate(db *sql.DB) error {
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// Added later; an older table gets it here.
+	if _, err := db.Exec(`ALTER TABLE projects ADD COLUMN shared_cargo_target INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	return nil
 }
 
 // Ensure registers path as a project of the workspace unless it already is.
@@ -58,13 +69,15 @@ func Ensure(db *sql.DB, workspaceID, path string) error {
 	return err
 }
 
-const selectProject = `SELECT id, workspace_id, name, path, created_at FROM projects`
+const selectProject = `SELECT id, workspace_id, name, path, created_at, shared_cargo_target FROM projects`
 
 func scan(r interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var at string
-	err := r.Scan(&p.ID, &p.WorkspaceID, &p.Name, &p.Path, &at)
+	var shared int
+	err := r.Scan(&p.ID, &p.WorkspaceID, &p.Name, &p.Path, &at, &shared)
 	p.CreatedAt = sqlitedb.ParseStamp(at)
+	p.SharedCargoTarget = shared != 0
 	return p, err
 }
 
@@ -194,6 +207,38 @@ func (s *Service) Remove(req RemoveRequest) error {
 	}
 	_, err := s.db.Exec(`DELETE FROM projects WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.ID)
 	return err
+}
+
+// SharedTargetRequest turns the project's shared Cargo target folder on or off.
+type SharedTargetRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	ID          int64  `json:"id"`
+	On          bool   `json:"on"`
+}
+
+// SetSharedCargoTarget sets Project.SharedCargoTarget. It applies to commands
+// started afterwards; builds already in a worktree's target folder stay there.
+func (s *Service) SetSharedCargoTarget(req SharedTargetRequest) (Project, error) {
+	p, err := Get(s.db, req.WorkspaceID, req.ID)
+	if err != nil {
+		return p, err
+	}
+	on := 0
+	if req.On {
+		on = 1
+	}
+	if _, err := s.db.Exec(`UPDATE projects SET shared_cargo_target = ? WHERE workspace_id = ? AND id = ?`, on, req.WorkspaceID, req.ID); err != nil {
+		return p, err
+	}
+	return Get(s.db, req.WorkspaceID, req.ID)
+}
+
+// SharesCargoTarget reports whether the project at path (in any workspace)
+// builds Rust into one shared target folder.
+func SharesCargoTarget(q sqlitedb.Querier, path string) bool {
+	var n int
+	err := q.QueryRow(`SELECT COUNT(*) FROM projects WHERE path = ? AND shared_cargo_target = 1`, path).Scan(&n)
+	return err == nil && n > 0
 }
 
 type FilesRequest struct {

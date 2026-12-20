@@ -67,6 +67,10 @@ type Config struct {
 	// Enforcer is what confines commands: Landlock (or "") or Bwrap
 	// (bubblewrap; xhaos-node on kernels without Landlock, see Pick).
 	Enforcer string
+	// ProjectEnv, when set, gives environment variables a project's commands
+	// get (the project at root), read when each command starts. Xhaos sets
+	// CARGO_TARGET_DIR through it for projects that share a Cargo target.
+	ProjectEnv func(root string) []string
 }
 
 // commonDevices are open to every command, even with LimitDevices.
@@ -178,10 +182,15 @@ func (c Config) Command(ctx context.Context, root, command string, extra ...Extr
 	plain := func() (*exec.Cmd, error) {
 		cmd := exec.CommandContext(ctx, "bash", "-c", command)
 		cmd.Dir = dir
+		var more []string
+		if c.ProjectEnv != nil {
+			more = append(more, c.ProjectEnv(root)...)
+		}
 		for _, x := range extra {
-			if len(x.Env) > 0 {
-				cmd.Env = append(os.Environ(), x.Env...)
-			}
+			more = append(more, x.Env...)
+		}
+		if len(more) > 0 {
+			cmd.Env = append(os.Environ(), more...)
 		}
 		return cmd, nil
 	}
@@ -434,6 +443,9 @@ func (c Config) prepare(root string) ([]string, policy, error) {
 		}
 	}
 	env = append(env, "GIT_CONFIG_GLOBAL="+global)
+	if c.ProjectEnv != nil {
+		env = append(env, c.ProjectEnv(root)...)
+	}
 	p.Read = slices.Compact(p.Read)
 	return env, p, nil
 }
@@ -448,6 +460,13 @@ func projectKey(root string) string {
 // caches of commands in root (Cache/projects/<project>-<hash>).
 func (c Config) ProjectCache(root string) string {
 	return filepath.Join(c.Cache, "projects", projectKey(root))
+}
+
+// CargoTarget is the shared Cargo target folder of commands in root, in the
+// project's cache: the one place every worktree of a project can build into
+// when the project shares its target.
+func (c Config) CargoTarget(root string) string {
+	return filepath.Join(c.ProjectCache(root), "cargo-target")
 }
 
 // TempDir is the private temp folder for commands in root.
