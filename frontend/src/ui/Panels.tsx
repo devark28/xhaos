@@ -28,7 +28,7 @@ import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
-import type { Channel as ChannelView } from '../types.ts';
+import type { Channel as ChannelView, ToolAudience } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
 import { McpAccess } from './McpAccess.tsx';
 import { useApp, workspaceOf, update, toast } from './state/store.ts';
@@ -541,8 +541,16 @@ const toolGroups: [string, string, string][] = [
   ['channels', 'Agents and channels', 'Opening a channel to agents outside its own family always waits for you, showing who they are and what they work on; within the family, and on channels already open, talking runs at once. Starting a subagent is gated like a write. Top-level agents reach each other across projects; subagents only their parent and siblings.'],
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
+  ['mcp', 'This server’s MCP endpoint', 'The tools your MCP tokens and the supervisor chat call (see Settings → MCP access); agents never call them. A token sees only the tools its scopes allow. A tool marked both is also one agents have for themselves.'],
 ];
+// Who calls a tool: shown as a badge on every tool.
+const audienceNotes: Record<ToolAudience, string> = {
+  internal: 'An agent calls it, gated by its policy.',
+  external: 'Your MCP tokens and the supervisor chat call it; agents do not.',
+  both: 'Both an agent (on itself, asking you first) and your MCP tokens call it.',
+};
 const effectNotes: Record<string, string> = {
+  model: 'always waits for you, whatever the policy, dangerously allow included',
   ask: 'waits for your answers in Questions',
   read: 'runs at once',
   write: 'asks under manual review; runs under auto',
@@ -577,7 +585,12 @@ function Tools() {
                 {list.map(t => (
                   <div key={t.name} data-tool={t.name} {...stylex.props(tools.row)}>
                     <code {...stylex.props(tools.name)}>{t.name}</code>
-                    <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>
+                    <span {...stylex.props(tools.meta)}>
+                      <span data-audience={t.audience} title={audienceNotes[t.audience]} {...stylex.props(tools.audience, t.audience === 'both' && tools.both)}>{t.audience}</span>
+                      {t.source === 'mcp'
+                        ? <span data-scopes {...stylex.props(tools.effect, tools.gated)}>{t.scopes?.length ? `token scope: ${t.scopes.join(' or ')}` : ''}</span>
+                        : <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>}
+                    </span>
                     <p {...stylex.props(tools.description)}>{t.description}</p>
                   </div>
                 ))}
@@ -776,6 +789,9 @@ const tools = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 2 },
   row: { display: 'grid', gridTemplateColumns: '110px 1fr', columnGap: 12, paddingBlock: 6, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.raised },
   name: { color: colors.text },
+  meta: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 },
+  audience: { fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.4, paddingInline: 5, paddingBlock: 1, borderRadius: 3, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, color: colors.textFaint },
+  both: { borderColor: colors.brandLine, color: colors.brand },
   effect: { fontSize: 10 },
   read: { color: colors.effectRead },
   gated: { color: colors.effectWrite },

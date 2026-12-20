@@ -80,8 +80,9 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
 - **History.** Each chat is a supervisor agent. The header has "New chat" and a History button that swaps
   the conversation for a list of earlier chats as cards (title, date, last words), each opening, renaming
   inline or deleting with a confirm. The newest open chat is the current one, and it is restored after a reload.
-- **Provider switching.** It is about the agents that already exist. Every agent card's 3-dots menu has a **Model**
-  section beside Approvals: every provider set up, as a group with its models, so a pick in another provider switches the
+- **Provider switching.** It is about the agents that already exist. Every agent card's 3-dots menu has one **Model: <current> ›**
+  line beside Approvals. It opens a compact picker (not a long list in the menu): every provider set up, as a group with its
+  models, the current one ticked, a search box above 8 models, keyboard support. A pick in another provider switches the
   provider too. Every agent has it (sample agents, subagents, agents made before it, agents whose provider is gone) except a
   terminated one; a sample agent's choice is kept on the page only. The composer keeps its old borderless model dropdown
   next to the attach button, as it was above the agents; with a chat open, choosing there also switches the chat's model.
@@ -90,7 +91,7 @@ stop, answer) waits for the owner as an approval in the chat. Under auto review 
   stages, oldest first, each request within the new budget (`app/run` `compact`), and saves one record.
   Changing the model keeps the transcript; replies from another provider are replayed without their thinking
   blocks, which the runner already does when the prompt prefix changes. The backend call is small:
-  `agent.Service.SetModel(workspaceId, agentId, provider, model)`.
+  `agent.Service.SetModel(workspaceId, agentId, provider, model)`. The `agent.model` event also carries what the agent ran on before, who switched it (an MCP client by its token, else the owner) and whether a turn was running; the MCP tool `set_model` calls the same method. See "Switching a running agent's model" in the guide.
 - **Starting an agent in a project.** The old composer was the only way to create agents. The path stays, three ways
   (a New agent button and form were tried and dropped: the owner did not want a box above the agents):
   1. In the chat, `/new <task>` still creates an agent, and `#12 ` still attaches an agent so that the message goes to it directly,

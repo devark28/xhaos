@@ -33,7 +33,7 @@ var str = map[string]any{"type": "string"}
 func (t titleTools) Catalog() []tool.Info {
 	var out []tool.Info
 	for _, s := range t.Specs("") {
-		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: tool.Read, Source: "built-in"})
+		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: tool.Read, Source: "built-in", Audience: tool.Internal})
 	}
 	return out
 }
