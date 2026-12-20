@@ -21,6 +21,10 @@ type ModelData struct {
 	// By names an MCP client (its token's name) that switched it for the
 	// owner. Empty: the owner, from the page.
 	By string `json:"by,omitempty"`
+	// ByAgent is the agent that asked to switch itself (the owner approved
+	// it); Reason is why it gave. Both empty for the owner and MCP.
+	ByAgent int64  `json:"byAgent,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 	// Running is true when a turn was running: it finishes on the model it
 	// started with, and the next turn uses the new one.
 	Running bool `json:"running,omitempty"`
@@ -35,6 +39,11 @@ type ModelRequest struct {
 	Model          string `json:"model"`
 	// Via: see MessageData.Via. Never read from a client call (json "-").
 	Via string `json:"-"`
+	// SelfBy is set when the agent asked to switch itself (and the owner
+	// approved): its number. SelfReason is the reason it gave. Never read
+	// from a client call.
+	SelfBy     int64  `json:"-"`
+	SelfReason string `json:"-"`
 }
 
 // SetModel switches an agent's provider and model; its next turn uses them.
@@ -69,15 +78,21 @@ func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 		at := s.now()
 		running := a.Status == StatusRunning
 		ev, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventModel, ModelData{Provider: req.Provider, Model: req.Model,
-			FromProvider: a.Provider, FromModel: a.Model, By: req.Via, Running: running}, at)
+			FromProvider: a.Provider, FromModel: a.Model, By: req.Via, ByAgent: req.SelfBy, Reason: req.SelfReason, Running: running}, at)
 		if err != nil {
 			return err
 		}
 		who := "you"
-		if req.Via != "" {
+		switch {
+		case req.SelfBy != 0:
+			who = fmt.Sprintf("agent #%d itself, with your approval", req.SelfBy)
+		case req.Via != "":
 			who = fmt.Sprintf("%q through MCP", req.Via)
 		}
 		body := fmt.Sprintf("Model changed from %s %s to %s %s by %s.", a.Provider, a.Model, req.Provider, req.Model, who)
+		if req.SelfReason != "" {
+			body += " Reason: " + req.SelfReason
+		}
 		if running {
 			body += fmt.Sprintf(" The turn in progress finishes on %s; the next turn uses %s.", a.Model, req.Model)
 		}

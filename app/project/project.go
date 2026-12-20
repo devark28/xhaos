@@ -6,6 +6,7 @@ package project
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +27,16 @@ type Project struct {
 	Name        string    `json:"name"`
 	Path        string    `json:"path"`
 	CreatedAt   time.Time `json:"createdAt"`
+	// SwitchModels is the models an agent here may switch itself to (with the
+	// owner's approval each time). Nil: every model of every configured
+	// provider, the default. Empty: none, so agents here cannot ask.
+	SwitchModels *[]ModelRef `json:"switchModels"`
+}
+
+// ModelRef names one model of one provider.
+type ModelRef struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 const schema = `
@@ -36,6 +47,10 @@ CREATE TABLE IF NOT EXISTS projects (
 	path         TEXT NOT NULL,
 	created_at   TEXT NOT NULL,
 	UNIQUE (workspace_id, path)
+);
+CREATE TABLE IF NOT EXISTS project_models (
+	project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+	models     TEXT NOT NULL -- JSON list of {provider, model}
 );`
 
 // Migrate creates the table. Workspaces must exist.
@@ -139,7 +154,86 @@ func (s *Service) Projects(workspaceID string) ([]Project, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		list, restricted, err := SwitchModels(s.db, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		if restricted {
+			out[i].SwitchModels = &list
+		}
+	}
+	return out, nil
+}
+
+// SwitchModels lists the models an agent in the project may switch itself to.
+// restricted is false when the owner never limited them: every configured
+// model is allowed. A project 0 (a supervisor chat has none) is unlimited.
+func SwitchModels(q sqlitedb.Querier, projectID int64) (list []ModelRef, restricted bool, err error) {
+	var raw string
+	err = q.QueryRow(`SELECT models FROM project_models WHERE project_id = ?`, projectID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	list = []ModelRef{}
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, false, fmt.Errorf("project %d: stored model list: %w", projectID, err)
+	}
+	return list, true, nil
+}
+
+type SwitchModelsRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	ProjectID   int64  `json:"projectId"`
+	// Models nil: lift the limit (every configured model). A list, even an
+	// empty one, limits agents in the project to exactly those.
+	Models *[]ModelRef `json:"models"`
+}
+
+// SetSwitchModels limits the models agents in a project may switch
+// themselves to. Their requests still wait for the owner each time.
+func (s *Service) SetSwitchModels(req SwitchModelsRequest) (Project, error) {
+	if _, err := Get(s.db, req.WorkspaceID, req.ProjectID); err != nil {
+		return Project{}, err
+	}
+	if req.Models == nil {
+		if _, err := s.db.Exec(`DELETE FROM project_models WHERE project_id = ?`, req.ProjectID); err != nil {
+			return Project{}, err
+		}
+	} else {
+		seen := map[ModelRef]bool{}
+		clean := []ModelRef{}
+		for _, m := range *req.Models {
+			m.Provider, m.Model = strings.TrimSpace(m.Provider), strings.TrimSpace(m.Model)
+			if m.Provider == "" || m.Model == "" {
+				return Project{}, fmt.Errorf("%w: each allowed model needs a provider and a model", apperr.Invalid)
+			}
+			if !seen[m] {
+				seen[m] = true
+				clean = append(clean, m)
+			}
+		}
+		raw, _ := json.Marshal(clean)
+		if _, err := s.db.Exec(`INSERT INTO project_models (project_id, models) VALUES (?, ?) ON CONFLICT (project_id) DO UPDATE SET models = excluded.models`, req.ProjectID, string(raw)); err != nil {
+			return Project{}, err
+		}
+	}
+	p, err := Get(s.db, req.WorkspaceID, req.ProjectID)
+	if err != nil {
+		return p, err
+	}
+	if list, restricted, err := SwitchModels(s.db, p.ID); err != nil {
+		return p, err
+	} else if restricted {
+		p.SwitchModels = &list
+	}
+	return p, nil
 }
 
 // AllPaths lists every project's folder, in every workspace.
@@ -191,6 +285,9 @@ func (s *Service) Remove(req RemoveRequest) error {
 	}
 	if n > 0 {
 		return fmt.Errorf("%w: %d agent(s) belong to this project", apperr.Conflict, n)
+	}
+	if _, err := s.db.Exec(`DELETE FROM project_models WHERE project_id = ?`, req.ID); err != nil {
+		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM projects WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, req.ID)
 	return err

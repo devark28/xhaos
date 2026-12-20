@@ -93,6 +93,9 @@ type Runner struct {
 	// whose network goes through the proxy (package secret, egress).
 	Secrets *secret.Sealer
 	Egress  *egress.Proxy
+	// ModelSwitch, when set, gives agents set_model: asking the owner to
+	// switch their own model (selfmodel.go).
+	ModelSwitch *ModelSwitch
 	// Usage, when set, counts the tokens of every model call.
 	Usage *usage.Recorder
 	// Classifier, when set, may allow an ordinary command the policy would
@@ -151,7 +154,7 @@ func (r *Runner) profile(a agent.Agent) (Profile, bool) {
 
 // specs lists every tool an agent in the workspace can call.
 func (r *Runner) specs(ws string, a agent.Agent) []llm.Tool {
-	specs := append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...)
+	specs := append(append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...), selfModel{r}.Specs(ws)...)
 	for _, x := range r.Extras {
 		specs = append(specs, x.Specs(ws)...)
 	}
@@ -176,6 +179,9 @@ func (r *Runner) extra(a agent.Agent, name string) ExternalTools {
 	}
 	if (titleTools{r}).Owns(name) {
 		return titleTools{r}
+	}
+	if (selfModel{r}).Owns(name) {
+		return selfModel{r}
 	}
 	for _, x := range r.Extras {
 		if x.Owns(name) {
@@ -416,9 +422,9 @@ func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call t
 }
 
 // Catalog lists the runner's own tools beyond tool.Specs (read_attachment,
-// propose_title), for the Tools panel.
+// propose_title, set_model), for the Tools panel.
 func (r *Runner) Catalog() []tool.Info {
-	return append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...)
+	return append(append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...), selfModel{r}.Catalog()...)
 }
 
 // rootFor is the folder an agent's tools work in.
@@ -817,11 +823,11 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 			verdict, reason := a.Policy.Gate(call.Effect, call.Commit)
 			by := "policy"
 			// Dangerously allow: what would ask runs, except secrets, channels outside
-			// the family, and deleting the owner's drawing; git stays on its locked branch.
+			// the family, deleting the owner's drawing, and switching its own model; git stays on its locked branch.
 			if a.DangerActive(time.Now()) {
 				if why := lockBreak(a, call); why != "" {
 					verdict, reason = policy.Deny, why
-				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete {
+				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete && call.Effect != policy.EffectModel {
 					verdict, reason, by = policy.Allow, "", "danger"
 				}
 			}
