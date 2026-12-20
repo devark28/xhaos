@@ -119,6 +119,7 @@ func (s *Server) tools() []toolDef {
 		def(s, "send_message", "Send a message (a new task, an answer in prose, an instruction) to an agent, as the owner does; it wakes the agent unless it is paused.", drive, s.sendMessage),
 		def(s, "start_agent", "Continue an agent: bring back a terminated one, then send it a message (default: continue where it left off). This also resumes a paused agent.", drive, s.startAgent),
 		def(s, "stop_agent", "Stop an agent's running turn (it pauses; send_message or start_agent continues it). terminate: end it and its subagents for good (start_agent can bring it back).", drive, s.stopAgent),
+		def(s, "set_model", "Switch an agent to another provider and model (list_models), keeping its history. A turn in progress finishes on the model it started with; the next turn uses the new one. If the history is longer than the new model's window it is compacted first. The change is noted in the agent's history under this token's name.", drive, s.setModel),
 		def(s, "post_channel", "Post a message into a channel under this token's name; its agents get it and wake.", drive, s.postChannel),
 		def(s, "open_channel", "Open a channel with one agent, for an exchange you both read (it replies there with channel_send), and optionally post the first message.", drive, s.openChannel),
 		def(s, "answer_question", "Answer a pending question by its id (from list_questions). For ask_user questions (scope answer): give answers per question (choices by option label or id, and/or text), or choice/text when there is one question, or dismiss. For a git commit or push (scope approve-feature-branch): decision allow or deny; allow only works for plain git commands on branches that are not protected (main, integration, release…, tags stay the owner's). For a rename an agent proposed for itself (kind rename, scope answer): decision rename or keep. Other approvals are the owner's.", answers, s.answerQuestion),
@@ -815,6 +816,39 @@ func (s *Server) stopAgent(_ context.Context, id identity, in stopIn) (any, erro
 	}
 	s.note(id, a.ID, "Stopped")
 	return map[string]any{"ok": true, "agent": a.ID, "agent_title": a.Title, "status": agent.StatusPaused}, nil
+}
+
+type setModelIn struct {
+	Agent    int64  `json:"agent" jsonschema:"the agent's number"`
+	Provider string `json:"provider" jsonschema:"provider id from list_models"`
+	Model    string `json:"model" jsonschema:"model name from list_models"`
+}
+
+func (s *Server) setModel(_ context.Context, id identity, in setModelIn) (any, error) {
+	a, err := s.agent(id.Workspace, in.Agent)
+	if err != nil {
+		return nil, err
+	}
+	if a.Status == agent.StatusTerminated {
+		return nil, fmt.Errorf("agent #%d is terminated: start_agent brings it back", a.ID)
+	}
+	if strings.TrimSpace(in.Provider) == "" || strings.TrimSpace(in.Model) == "" {
+		return nil, errors.New("give both provider and model (list_models)")
+	}
+	prov, model, err := s.resolveModel(id.Workspace, strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model))
+	if err != nil {
+		return nil, err
+	}
+	done, err := s.d.Agents.SetModel(agent.ModelRequest{IdempotencyKey: newKey(), WorkspaceID: id.Workspace, AgentID: a.ID, Provider: prov, Model: model, Via: id.Name})
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]any{"ok": true, "agent": a.ID, "agent_title": a.Title, "provider": done.Provider, "model": done.Model,
+		"was": map[string]string{"provider": a.Provider, "model": a.Model}}
+	if a.Status == agent.StatusRunning && (a.Provider != prov || a.Model != model) {
+		res["note"] = "a turn is running: it finishes on the old model; the next turn uses the new one"
+	}
+	return res, nil
 }
 
 // note records, for the owner, what the token did to an agent (a system

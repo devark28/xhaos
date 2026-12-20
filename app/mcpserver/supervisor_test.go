@@ -126,6 +126,7 @@ func TestSupervisorChatIsHiddenFromClients(t *testing.T) {
 		{"send_message", map[string]any{"agent": chat.ID, "body": "hi"}},
 		{"start_agent", map[string]any{"agent": chat.ID}},
 		{"stop_agent", map[string]any{"agent": chat.ID, "terminate": true}},
+		{"set_model", map[string]any{"agent": chat.ID, "provider": "sim", "model": "scripted-fast"}},
 		{"answer_question", map[string]any{"question_id": mustQID(chat.ID, "c1"), "decision": "allow"}},
 	} {
 		if text, isErr := call(t, cs, c.tool, c.args); !isErr || !strings.Contains(text, "not found") {
