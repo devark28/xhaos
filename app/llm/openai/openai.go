@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/llm/retry"
@@ -74,7 +75,13 @@ func (a Adapter) do(ctx context.Context, creds llm.Credentials, method, path str
 		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		// The status (and any Retry-After) tells the retry policy whether
 		// this is a busy server or a rejected request.
-		return nil, &retry.StatusError{Code: res.StatusCode, RetryAfter: retry.ParseRetryAfter(res.Header), Err: apiError(res.Status, data)}
+		apiErr := apiError(res.Status, data)
+		// An empty balance or a limit that will not pass in a minute is not retried.
+		if le := llm.ClassifyHTTP(res.StatusCode, res.Header, string(data), time.Now()); le != nil {
+			le.Detail = apiErr.Error()
+			return nil, le
+		}
+		return nil, &retry.StatusError{Code: res.StatusCode, RetryAfter: retry.ParseRetryAfter(res.Header), Err: apiErr}
 	}
 	return res, nil
 }
@@ -219,12 +226,17 @@ type chunk struct {
 		PromptTokens        int64 `json:"prompt_tokens"`
 		CompletionTokens    int64 `json:"completion_tokens"`
 		PromptTokensDetails struct {
-			CachedTokens int64 `json:"cached_tokens"`
+			CachedTokens     int64 `json:"cached_tokens"`
+			CacheWriteTokens int64 `json:"cache_write_tokens"` // OpenRouter's
 		} `json:"prompt_tokens_details"`
 		PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"` // DeepSeek's name for it
+		// Cost is what OpenRouter says the call cost, in credits (USD).
+		Cost *float64 `json:"cost"`
 	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
+		Code    any    `json:"code"`
+		Type    string `json:"type"`
 	} `json:"error"`
 }
 
@@ -248,6 +260,7 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 	defer res.Body.Close()
 
 	var out llm.Result
+	out.Limits = llm.HeaderLimits(res.Header, time.Now())
 	var reply strings.Builder
 	type pending struct {
 		id, name string
@@ -272,6 +285,11 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 			return llm.Result{}, fmt.Errorf("bad stream chunk: %w", err)
 		}
 		if c.Error != nil {
+			// An error inside the stream carries no status; its words and code say a limit.
+			if le := llm.ClassifyHTTP(0, nil, fmt.Sprintf("%v %s %s", c.Error.Code, c.Error.Type, c.Error.Message), time.Now()); le != nil {
+				le.Detail = c.Error.Message
+				return llm.Result{}, le
+			}
 			return llm.Result{}, errors.New(c.Error.Message)
 		}
 		if c.Usage != nil {
@@ -279,6 +297,8 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 			// on their own and report it.
 			out.InputTokens, out.OutputTokens = c.Usage.PromptTokens, c.Usage.CompletionTokens
 			out.CacheReadTokens = max(c.Usage.PromptTokensDetails.CachedTokens, c.Usage.PromptCacheHitTokens)
+			out.CacheWriteTokens = c.Usage.PromptTokensDetails.CacheWriteTokens
+			out.CostUSD = c.Usage.Cost
 		}
 		for _, choice := range c.Choices {
 			if choice.Delta.Content != "" {

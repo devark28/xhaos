@@ -144,6 +144,11 @@ func Transient(err error) (time.Duration, bool) {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0, false
 	}
+	// A used-up limit does not pass in a few seconds: waiting here would only
+	// hold the agent. The runner stops it with a message and the reset time.
+	if _, ok := llm.AsLimit(err); ok {
+		return 0, false
+	}
 	var se *StatusError
 	if errors.As(err, &se) {
 		if transientStatus[se.Code] {

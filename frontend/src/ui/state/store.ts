@@ -11,7 +11,7 @@ import { activeAgents, flatten, initialWorkspaces } from '../../model.ts';
 import { loadModelChoice } from '../../models.ts';
 import { hydrateDemoActivity } from '../../demo-activity.ts';
 import type { NodeList } from './nodes.ts';
-import type { Agent, BoardSummary, FileEntry, McpServer, Memory, Project, Provider, ToolCatalog, Workspace, UsageReport } from '../../types.ts';
+import type { Agent, BoardSummary, FileEntry, McpServer, Memory, Project, Provider, ToolCatalog, Workspace, UsageReport, ProviderLimit } from '../../types.ts';
 
 enableMapSet();
 
@@ -33,6 +33,7 @@ export interface State {
   tools: Tools; // loaded when the tools panel opens
   mcpServers: McpServer[];
   usage: UsageReport | null; // token use and cost, from the backend
+  limits: ProviderLimit[]; // what each provider said about its limits
   secretsVersion: number; // bumped by secret.changed, so the Secrets section reloads
   skillsVersion: number; // bumped by skill.changed
   dangerAgent: number | null; // the agent the dangerously-allow dialog is open for
@@ -99,6 +100,7 @@ function initial(): State {
     tools: null,
     mcpServers: [],
     usage: null,
+    limits: [],
     secretsVersion: 0,
     skillsVersion: 0,
     dangerAgent: null,

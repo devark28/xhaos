@@ -658,7 +658,7 @@ func TestEventsAreEmittedInOrder(t *testing.T) {
 	e.s.HookEngine.Subscribe(func(ev hook.Event) {
 		mu.Lock()
 		defer mu.Unlock()
-		if ev.AgentID != 0 {
+		if ev.AgentID != 0 && !strings.HasPrefix(ev.Kind, "provider.") { // the provider.* events are tested on their own
 			kinds = append(kinds, ev.Kind)
 			last = ev
 		}
@@ -676,6 +676,46 @@ func TestEventsAreEmittedInOrder(t *testing.T) {
 	}
 	if last.AgentID != a.ID || last.ProjectID != e.proj.ID || last.ProjectRoot != e.root || len(last.Paths.Worktrees) != 1 || last.Paths.Worktrees[0] != filepath.Join(e.root, ".worktrees/ev") {
 		t.Fatalf("terminated event = %+v", last)
+	}
+}
+
+// An event another package makes (the provider.* kinds) reaches subscribers
+// carrying the agent's title, and is in the same order as the rest.
+func TestEmittedProviderEventsReachSubscribers(t *testing.T) {
+	e := setup(t)
+	var mu sync.Mutex
+	var got []hook.Event
+	e.s.HookEngine.Subscribe(func(ev hook.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasPrefix(ev.Kind, "provider.") && ev.Data["marker"] == "emit" {
+			got = append(got, ev)
+		}
+	})
+	a := e.agentWith("provider events", auto)
+	e.flush()
+	for _, k := range []string{hook.ProviderUsage, hook.ProviderLimitWarning, hook.ProviderLimitReached, hook.ProviderLimitReset} {
+		e.s.HookEngine.Emit(hook.Event{Kind: k, WorkspaceID: ws, AgentID: a.ID, Data: map[string]any{"provider": "f", "marker": "emit"}})
+	}
+	e.flush()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 4 || got[0].Kind != hook.ProviderUsage || got[3].Kind != hook.ProviderLimitReset {
+		t.Fatalf("events = %+v", got)
+	}
+	if got[0].AgentTitle == "" || got[0].ID == "" || got[0].At.IsZero() || got[0].Data["provider"] != "f" {
+		t.Fatalf("first event not filled in: %+v", got[0])
+	}
+	for _, k := range []string{"provider.usage", "provider.limit_warning", "provider.limit_reached", "provider.limit_reset"} {
+		found := false
+		for _, kk := range hook.Kinds {
+			if kk.Kind == k {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s is not in Kinds", k)
+		}
 	}
 }
 

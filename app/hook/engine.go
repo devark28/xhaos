@@ -63,6 +63,7 @@ type agentKey struct {
 type input struct {
 	log  *eventlog.Event
 	idle *idlePayload
+	out  *Event // an event another package emitted (Emit)
 }
 
 type idlePayload struct {
@@ -246,6 +247,10 @@ func resting(status string) bool {
 
 // handle turns one log event or timer into hook Events.
 func (e *Engine) handle(in input) {
+	if in.out != nil {
+		e.deliver(*in.out)
+		return
+	}
 	if in.idle != nil {
 		e.fireIdle(*in.idle)
 		return
@@ -315,6 +320,55 @@ func (e *Engine) status(a agent.Agent, prev, now string) {
 	}
 	if resting(now) && !resting(prev) {
 		e.startIdle(a, e.Now())
+	}
+}
+
+// Emit tells the subscribers about an event another package made (the
+// provider.* kinds) and queues the hooks that match its kind. It fills in the
+// ID and time, and the agent's title, parent and project when ev.AgentID is
+// set. It returns at once; the event is delivered in order with the others.
+func (e *Engine) Emit(ev Event) {
+	if ev.ID == "" {
+		ev.ID = newID()
+	}
+	if ev.At.IsZero() {
+		ev.At = e.Now()
+	}
+	if ev.AgentID != 0 && e.agents != nil {
+		if a, err := e.agents.Get(ev.WorkspaceID, ev.AgentID); err == nil {
+			ev.ParentID, ev.AgentTitle, ev.ProjectID = a.ParentID, a.Title, a.ProjectID
+			if a.ProjectID != 0 && e.ProjectRoot != nil {
+				if root, err := e.ProjectRoot(a.WorkspaceID, a.ProjectID); err == nil {
+					ev.ProjectRoot = root
+				}
+			}
+		}
+	}
+	if ev.Paths.Worktrees == nil {
+		ev.Paths.Worktrees = []string{}
+	}
+	if ev.Paths.Touched == nil {
+		ev.Paths.Touched = []string{}
+	}
+	e.push(input{out: &ev})
+}
+
+// deliver logs, announces and matches an event made by Emit.
+func (e *Engine) deliver(ev Event) {
+	logEvent(e.db, ev)
+	e.mu.Lock()
+	subs := append([]func(Event){}, e.subs...)
+	e.mu.Unlock()
+	for _, f := range subs {
+		f(ev)
+	}
+	hooks, err := hooksFor(e.db, ev.WorkspaceID, ev.Kind, ev.ProjectID)
+	if err != nil {
+		slog.Warn("hook: find hooks", "err", err)
+		return
+	}
+	for _, h := range hooks {
+		e.pushJob(job{h, ev})
 	}
 }
 

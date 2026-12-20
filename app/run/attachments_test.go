@@ -80,7 +80,8 @@ func TestCompactionKeepsAttachmentIDs(t *testing.T) {
 	h.fake.mu.Lock()
 	intro = h.fake.turns[len(h.fake.turns)-1].Messages[0].Text
 	h.fake.mu.Unlock()
-	if strings.Count(intro, brief.ID) != 1 || strings.Contains(intro, pic.ID) { // images are not read with read_attachment
+	readable, shown, _ := strings.Cut(intro, "Images and PDFs shown earlier")
+	if strings.Count(intro, brief.ID) != 1 || strings.Count(intro, pic.ID) != 1 || strings.Contains(readable, pic.ID) || !strings.Contains(shown, pic.ID) { // images have their own note
 		t.Fatalf("after the second compaction: %q", intro)
 	}
 	send("m4", "reread")

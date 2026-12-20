@@ -319,6 +319,7 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Memories),
 		application.NewService(s.Boards),
 		application.NewService(s.Usage),
+		application.NewService(s.Limits.Owner()),
 		application.NewService(s.Prefs),
 		application.NewService(s.Secrets),
 		application.NewService(s.Danger),

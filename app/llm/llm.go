@@ -96,6 +96,12 @@ type Result struct {
 	CacheReadTokens  int64
 	CacheWriteTokens int64
 	OutputTokens     int64
+	// CostUSD is the cost the provider itself reported for this call (OpenRouter
+	// does); nil when it said nothing. It is the provider's figure, not ours.
+	CostUSD *float64
+	// Limits is what the call told about the provider's limits, when it did
+	// (response headers, a rate_limit_event, a rate-limit notification).
+	Limits *Limits
 	// ContextTokens is the size of the last request of the turn, when that
 	// differs from InputTokens: a turn that made several requests bills the
 	// sum of their inputs, yet the conversation only grew by one. Zero means

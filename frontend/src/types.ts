@@ -32,6 +32,7 @@ export interface Entry {
   stagedImage?: boolean; // a board_add_image waiting for approval: its card shows the image (board.Service.StagedImage)
   board?: { id: number; name: string; added: string }; // a finished board write: "added a note to" the board, linked (board.ts boardAdded)
   via?: string; // an owner message an MCP client sent for the owner: its token's name
+  at?: string; // when a status note (a system entry) was made, ISO time
 }
 
 export interface QuestionOption {
@@ -82,6 +83,7 @@ export interface Agent {
   model?: string;
   modelId?: string;
   modelLabel?: string;
+  turnModelLabel?: string; // the model a turn already running keeps until it ends, after a switch made during it (agent.model "running")
   agentType?: string;
   policy?: Policy;
   prompt?: string;
@@ -280,12 +282,27 @@ export interface UsageReport {
   agents: { agentId: number; tokens: UsageTokens }[];
 }
 
+// What each provider has said about its limits (limit.Owner.States), from the
+// answers of ordinary calls. A window is a share of an allowance (a 5-hour or
+// weekly subscription window, an API key's request or token rate); it resets
+// at resetsAt. block is set while a call is refused until a known time.
+export interface LimitWindow { name: string; utilization?: number; resetsAt?: string; status?: 'allowed' | 'allowed_warning' | 'rejected' }
+export interface LimitBlock { window: string; credit?: boolean; resetsAt?: string; message: string; at: string }
+export interface ProviderLimit {
+  provider: string; kind: string; name?: string; status?: string; plan?: string; source?: string; updated: string;
+  windows: LimitWindow[]; credits?: { balance?: string; hasCredits: boolean; unlimited?: boolean }; block?: LimitBlock;
+}
+
 export interface ToolInfo {
   name: string;
   description: string;
-  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact';
-  source: string; // built-in, channels, or memory
+  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | '';
+  source: string; // built-in, channels, memory, boards, or mcp (this server's own MCP endpoint)
+  // Who calls it: an agent (internal), a token or the supervisor chat through MCP (external), or both.
+  audience: ToolAudience;
+  scopes?: string[]; // external tools: the token scopes that reach it (any one)
 }
+export type ToolAudience = 'internal' | 'external' | 'both';
 export interface McpTool {
   name: string;
   agentName: string;

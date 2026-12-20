@@ -30,10 +30,16 @@ var ErrLocked = errors.New("server locked: the owner must sign in on the Xhaos p
 
 // toolDef is one tool and the scopes that reach it (any one of them).
 type toolDef struct {
-	name   string
-	desc   string
-	scopes []string
-	add    func(*sdk.Server)
+	name string
+	// audience is who calls the tool, declared by every entry: External is
+	// this endpoint's alone (the owner's tokens and the supervisor chat);
+	// Both is a tool agents also have for themselves, in the runner's
+	// registry under the same name (set_model: package run). A test keeps
+	// the two registries in agreement.
+	audience tool.Audience
+	desc     string
+	scopes   []string
+	add      func(*sdk.Server)
 	// schema and run serve in-process callers (local.go): the same handler
 	// the MCP endpoint runs, called with raw JSON input.
 	schema func() (*jsonschema.Schema, error)
@@ -49,8 +55,8 @@ func (t toolDef) allowed(id identity) bool {
 
 // def declares a tool: fn runs with the caller's identity once its scope
 // and the workspace's lock are checked; its result goes back as JSON text.
-func def[In any](s *Server, name, desc string, scopes []string, fn func(ctx context.Context, id identity, in In) (any, error)) toolDef {
-	return toolDef{name: name, desc: desc, scopes: scopes, schema: func() (*jsonschema.Schema, error) { return jsonschema.For[In](nil) }, run: func(ctx context.Context, id identity, raw json.RawMessage) (any, error) {
+func def[In any](s *Server, name string, audience tool.Audience, desc string, scopes []string, fn func(ctx context.Context, id identity, in In) (any, error)) toolDef {
+	return toolDef{name: name, audience: audience, desc: desc, scopes: scopes, schema: func() (*jsonschema.Schema, error) { return jsonschema.For[In](nil) }, run: func(ctx context.Context, id identity, raw json.RawMessage) (any, error) {
 		var in In
 		if len(raw) > 0 {
 			dec := json.NewDecoder(bytes.NewReader(raw))
@@ -104,24 +110,25 @@ var (
 // tools lists every tool, in the order clients see them.
 func (s *Server) tools() []toolDef {
 	return []toolDef{
-		def(s, "schedule_create", "Schedule a prompt for this supervisor chat. Five-field local-time cron; recurring jobs expire after 30 days. Supervisor only.", drive, s.scheduleCreate),
-		def(s, "schedule_list", "List this supervisor chat’s schedules. Supervisor only.", read, s.scheduleList),
-		def(s, "schedule_delete", "Delete one of this supervisor chat’s schedules. Supervisor only.", drive, s.scheduleDelete),
-		def(s, "list_agents", "List the agents: number (#N), title, status (idle, running, attention = waiting for the owner, paused, complete, terminated), parent, project, model, and how many questions or approvals each is waiting on.", read, s.listAgents),
-		def(s, "get_agent", "One agent in detail: its status, its pending questions and approvals (with every option), its channels, and its recent messages and tool calls, oldest first.", read, s.getAgent),
-		def(s, "list_questions", "Every pending question (ask_user), approval, and rename an agent proposed for itself (kind rename: proposed_title and reason; the agent does not wait for it) across all agents, each with its agent's number and title, its id for answer_question, and whether this token may answer it.", read, s.listQuestions),
-		def(s, "wait_for_events", "Wait (up to timeout_seconds) until something happens: an agent replies, changes status, asks a question or waits for an approval, or a channel gets a message. Call it first without since to get the current seq, then pass the seq it returns each time. Returns at once when there is something new.", read, s.waitForEvents),
-		def(s, "list_projects", "The workspace's projects (the folders agents work in), for create_agent.", read, s.listProjects),
-		def(s, "list_models", "The model providers set up in the workspace and their models, for create_agent, and the default.", read, s.listModels),
-		def(s, "list_channels", "The workspace's channels: id, subject, members (agent numbers and titles), message count and last message id.", read, s.listChannels),
-		def(s, "read_channel", "Read a channel's messages after a message id (0: the latest ones). wait_seconds holds the call until a new message arrives.", read, s.readChannel),
-		def(s, "create_agent", "Start a new top-level agent on a task. Choose a project and a model (list_projects, list_models) or take the defaults. Its first message (the task) is shown as coming from this token.", drive, s.createAgent),
-		def(s, "send_message", "Send a message (a new task, an answer in prose, an instruction) to an agent, as the owner does; it wakes the agent unless it is paused.", drive, s.sendMessage),
-		def(s, "start_agent", "Continue an agent: bring back a terminated one, then send it a message (default: continue where it left off). This also resumes a paused agent.", drive, s.startAgent),
-		def(s, "stop_agent", "Stop an agent's running turn (it pauses; send_message or start_agent continues it). terminate: end it and its subagents for good (start_agent can bring it back).", drive, s.stopAgent),
-		def(s, "post_channel", "Post a message into a channel under this token's name; its agents get it and wake.", drive, s.postChannel),
-		def(s, "open_channel", "Open a channel with one agent, for an exchange you both read (it replies there with channel_send), and optionally post the first message.", drive, s.openChannel),
-		def(s, "answer_question", "Answer a pending question by its id (from list_questions). For ask_user questions (scope answer): give answers per question (choices by option label or id, and/or text), or choice/text when there is one question, or dismiss. For a git commit or push (scope approve-feature-branch): decision allow or deny; allow only works for plain git commands on branches that are not protected (main, integration, release…, tags stay the owner's). For a rename an agent proposed for itself (kind rename, scope answer): decision rename or keep. Other approvals are the owner's.", answers, s.answerQuestion),
+		def(s, "schedule_create", tool.External, "Schedule a prompt for this supervisor chat. Five-field local-time cron; recurring jobs expire after 30 days. Supervisor only.", drive, s.scheduleCreate),
+		def(s, "schedule_list", tool.External, "List this supervisor chat’s schedules. Supervisor only.", read, s.scheduleList),
+		def(s, "schedule_delete", tool.External, "Delete one of this supervisor chat’s schedules. Supervisor only.", drive, s.scheduleDelete),
+		def(s, "list_agents", tool.External, "List the agents: number (#N), title, status (idle, running, attention = waiting for the owner, paused, complete, terminated), parent, project, model, and how many questions or approvals each is waiting on.", read, s.listAgents),
+		def(s, "get_agent", tool.External, "One agent in detail: its status, its pending questions and approvals (with every option), its channels, and its recent messages and tool calls, oldest first.", read, s.getAgent),
+		def(s, "list_questions", tool.External, "Every pending question (ask_user), approval, and rename an agent proposed for itself (kind rename: proposed_title and reason; the agent does not wait for it) across all agents, each with its agent's number and title, its id for answer_question, and whether this token may answer it.", read, s.listQuestions),
+		def(s, "wait_for_events", tool.External, "Wait (up to timeout_seconds) until something happens: an agent replies, changes status, asks a question or waits for an approval, or a channel gets a message. Call it first without since to get the current seq, then pass the seq it returns each time. Returns at once when there is something new.", read, s.waitForEvents),
+		def(s, "list_projects", tool.External, "The workspace's projects (the folders agents work in), for create_agent.", read, s.listProjects),
+		def(s, "list_models", tool.External, "The model providers set up in the workspace and their models, for create_agent, and the default.", read, s.listModels),
+		def(s, "list_channels", tool.External, "The workspace's channels: id, subject, members (agent numbers and titles), message count and last message id.", read, s.listChannels),
+		def(s, "read_channel", tool.External, "Read a channel's messages after a message id (0: the latest ones). wait_seconds holds the call until a new message arrives.", read, s.readChannel),
+		def(s, "create_agent", tool.External, "Start a new top-level agent on a task. Choose a project and a model (list_projects, list_models) or take the defaults. Its first message (the task) is shown as coming from this token.", drive, s.createAgent),
+		def(s, "send_message", tool.External, "Send a message (a new task, an answer in prose, an instruction) to an agent, as the owner does; it wakes the agent unless it is paused.", drive, s.sendMessage),
+		def(s, "start_agent", tool.External, "Continue an agent: bring back a terminated one, then send it a message (default: continue where it left off). This also resumes a paused agent.", drive, s.startAgent),
+		def(s, "stop_agent", tool.External, "Stop an agent's running turn (it pauses; send_message or start_agent continues it). terminate: end it and its subagents for good (start_agent can bring it back).", drive, s.stopAgent),
+		def(s, "set_model", tool.Both, "Switch an agent to another provider and model (list_models), keeping its history. A turn in progress finishes on the model it started with; the next turn uses the new one. If the history is longer than the new model's window it is compacted first. The change is noted in the agent's history under this token's name.", drive, s.setModel),
+		def(s, "post_channel", tool.External, "Post a message into a channel under this token's name; its agents get it and wake.", drive, s.postChannel),
+		def(s, "open_channel", tool.External, "Open a channel with one agent, for an exchange you both read (it replies there with channel_send), and optionally post the first message.", drive, s.openChannel),
+		def(s, "answer_question", tool.External, "Answer a pending question by its id (from list_questions). For ask_user questions (scope answer): give answers per question (choices by option label or id, and/or text), or choice/text when there is one question, or dismiss. For a git commit or push (scope approve-feature-branch): decision allow or deny; allow only works for plain git commands on branches that are not protected (main, integration, release…, tags stay the owner's). For a rename an agent proposed for itself (kind rename, scope answer): decision rename or keep. Other approvals are the owner's.", answers, s.answerQuestion),
 	}
 }
 
@@ -817,6 +824,39 @@ func (s *Server) stopAgent(_ context.Context, id identity, in stopIn) (any, erro
 	return map[string]any{"ok": true, "agent": a.ID, "agent_title": a.Title, "status": agent.StatusPaused}, nil
 }
 
+type setModelIn struct {
+	Agent    int64  `json:"agent" jsonschema:"the agent's number"`
+	Provider string `json:"provider" jsonschema:"provider id from list_models"`
+	Model    string `json:"model" jsonschema:"model name from list_models"`
+}
+
+func (s *Server) setModel(_ context.Context, id identity, in setModelIn) (any, error) {
+	a, err := s.agent(id.Workspace, in.Agent)
+	if err != nil {
+		return nil, err
+	}
+	if a.Status == agent.StatusTerminated {
+		return nil, fmt.Errorf("agent #%d is terminated: start_agent brings it back", a.ID)
+	}
+	if strings.TrimSpace(in.Provider) == "" || strings.TrimSpace(in.Model) == "" {
+		return nil, errors.New("give both provider and model (list_models)")
+	}
+	prov, model, err := s.resolveModel(id.Workspace, strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model))
+	if err != nil {
+		return nil, err
+	}
+	done, err := s.d.Agents.SetModel(agent.ModelRequest{IdempotencyKey: newKey(), WorkspaceID: id.Workspace, AgentID: a.ID, Provider: prov, Model: model, Via: id.Name})
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]any{"ok": true, "agent": a.ID, "agent_title": a.Title, "provider": done.Provider, "model": done.Model,
+		"was": map[string]string{"provider": a.Provider, "model": a.Model}}
+	if a.Status == agent.StatusRunning && (a.Provider != prov || a.Model != model) {
+		res["note"] = "a turn is running: it finishes on the old model; the next turn uses the new one"
+	}
+	return res, nil
+}
+
 // note records, for the owner, what the token did to an agent (a system
 // note: the model does not see it).
 func (s *Server) note(id identity, agentID int64, what string) {
@@ -1207,4 +1247,14 @@ func (s *Server) agent(ws string, n int64) (agent.Agent, error) {
 		return agent.Agent{}, fmt.Errorf("%w: agent #%d in workspace %q", apperr.NotFound, n, ws)
 	}
 	return a, err
+}
+
+// Catalog lists the endpoint's tools for the Tools panel, each with its
+// audience and the token scopes that reach it.
+func (s *Server) Catalog() []tool.Info {
+	var out []tool.Info
+	for _, t := range s.tools() {
+		out = append(out, tool.Info{Name: t.name, Description: t.desc, Source: "mcp", Audience: t.audience, Scopes: slices.Clone(t.scopes)})
+	}
+	return out
 }

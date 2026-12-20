@@ -6,6 +6,7 @@ import { markdown } from '../markdown.ts';
 import { flatten } from '../model.ts';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
+import { Clamp, MoreList } from './lists.tsx';
 import { useNow } from './Danger.tsx';
 import { PublishLinkDialog, type Issued } from './PublishLink.tsx';
 import { linkTag, expiryNote } from '../channel-link.ts';
@@ -15,7 +16,7 @@ import { AttachedFiles } from './Transcript.tsx';
 import { QuestionInbox } from './QuestionInbox.tsx';
 import { SupervisorChat } from './SupervisorChat.tsx';
 import { authPost } from './SignIn.tsx';
-import { UsagePanel, usageLine } from './Usage.tsx';
+import { ProviderLimits, UsagePanel, usageLine } from './Usage.tsx';
 import { AppearanceSettings, DeveloperSettings } from './AppearanceSettings.tsx';
 import { DictationSettings } from './DictationSettings.tsx';
 import { Secrets } from './Secrets.tsx';
@@ -29,7 +30,7 @@ import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
-import type { Channel as ChannelView } from '../types.ts';
+import type { Channel as ChannelView, Provider, ToolAudience } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
 import { McpAccess } from './McpAccess.tsx';
 import { useApp, workspaceOf, update, toast } from './state/store.ts';
@@ -105,17 +106,20 @@ function Memories({ editId }: { editId?: string }) {
     <Shell title="Workspace memories" action={add}>
       <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>
       {editId === 'new' && form}
-      <div {...stylex.props(memory.list)}>
-        {visible.length ? visible.map(item => item.id === editId ? <div key={item.id}>{form}</div> : (
-          <article key={item.id} data-memory={item.id} {...stylex.props(memory.row)}>
-            <div {...stylex.props(memory.content)}><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} />{/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}</div>
+      <MoreList items={visible} keyOf={item => item.id} noun="memories" text={item => item.content} always={item => item.id === editId} listSx={memory.list}
+        empty={editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
+        render={item => item.id === editId ? <div>{form}</div> : (
+          <article data-memory={item.id} {...stylex.props(memory.row)}>
+            <div {...stylex.props(memory.content)}>
+              <Clamp lines={5} name="memory"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp>
+              {/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}
+            </div>
             <div {...stylex.props(memory.actions)}>
               <Button data-edit-memory={item.id} onClick={() => openPanel('memories', { editId: item.id })} sx={memory.small}>Edit</Button>
               <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
             </div>
           </article>
-        )) : editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
-      </div>
+        )} />
       {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}
     </Shell>
   );
@@ -164,28 +168,35 @@ function Channels({ channelId }: { channelId?: string }) {
   };
   return (
     <Shell title="Agent channels">
-      <div data-channel-list onKeyDown={onKeyDown} {...stylex.props(channel.list)}>
-        {channels.map(c => {
-          const isOpen = c.id === openId, last = c.messages.at(-1);
-          const unread = !isOpen && (c.count ?? c.messages.length) > (seen[c.id] ?? 0);
-          return (
-            <section key={c.id} data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
-              <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
-                onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
-                <span {...stylex.props(channel.line)}>
-                  <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
-                  <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
-                  <span {...stylex.props(channel.subject)}>{c.subject}</span>
-                  {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
-                  {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
-                  <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
-                </span>
-                <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 140)}</span></>}</span>
-              </button>
-              {isOpen && <ChannelBody c={c} title={title} name={name} />}
-            </section>
-          );
-        })}
+      <div data-channel-list onKeyDown={onKeyDown}>
+        <MoreList items={channels} keyOf={c => c.id} noun="channels" listSx={channel.list} always={c => c.id === openId}
+          text={c => `#${c.id} ${c.subject} ${c.participants.map(id => `#${id} ${title(id)}`).join(' ')} ${c.messages.at(-1)?.text ?? ''}`}
+          render={c => {
+            const isOpen = c.id === openId, last = c.messages.at(-1), count = c.count ?? c.messages.length;
+            const unread = !isOpen && count > (seen[c.id] ?? 0);
+            return (
+              <section data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
+                <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
+                  onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
+                  <span {...stylex.props(channel.line)}>
+                    <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
+                    <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
+                    <span {...stylex.props(channel.subject)}>{c.subject}</span>
+                    {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
+                    {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
+                    <span data-channel-count title={`${count} message${count === 1 ? '' : 's'} in this channel`} {...stylex.props(channel.count)}>{count} msg{count === 1 ? '' : 's'}</span>
+                    <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
+                  </span>
+                </button>
+                <div data-channel-detail {...stylex.props(channel.detail)}>
+                  <Clamp lines={2} lineHeight={1.4} name="channel summary">
+                    <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 1200)}</span></>}</span>
+                  </Clamp>
+                </div>
+                {isOpen && <ChannelBody c={c} title={title} name={name} />}
+              </section>
+            );
+          }} />
       </div>
     </Shell>
   );
@@ -237,7 +248,7 @@ function ChannelBody({ c, title, name }: { c: ChannelView; title(id: number | st
               <span title={title(message.writer)}>{name(message.writer)}</span>
               <time dateTime={message.timestamp} title={message.timestamp} {...stylex.props(channel.time)}>{formatTime(message.timestamp)}</time>
             </div>
-            <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} />
+            <Clamp lines={10} name="message"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} /></Clamp>
             <AttachedFiles files={message.attachments} />
           </article>
         )) : <P muted>No messages yet.</P>}
@@ -283,9 +294,13 @@ const presets = {
 type PresetName = keyof typeof presets;
 const blank = (preset: PresetName): ProviderForm => ({ id: presets[preset].id, kind: presets[preset].kind, name: presets[preset].name, baseUrl: presets[preset].baseUrl, apiKey: '', models: '', context: '' });
 
+// What a provider is, its address and key: one line of text, also its tooltip.
+const providerMeta = (p: Provider) => `${p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}${p.baseUrl ? ` · ${p.baseUrl}` : ''}${p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}${p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}`;
+
 function Providers({ message, testing }: { message?: string; testing?: string }) {
   const backend = useApp(s => s.backendVersion !== null);
   const providers = useApp(s => s.providers);
+  const limits = useApp(s => s.limits);
   // The form starts empty: a preset fills only its own defaults, and Edit
   // is the one way to load a saved provider into it.
   const [preset, setPreset] = useState<PresetName | ''>('');
@@ -309,12 +324,12 @@ function Providers({ message, testing }: { message?: string; testing?: string })
   return (
     <>
       <P muted>Providers give agents their models. Each new agent uses the model picked next to the composer.</P>
-      <div>
-        {providers.length ? providers.map(p => (
-          <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
-            <div>
-              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
-              <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+      <MoreList items={providers} keyOf={p => p.id} noun="providers" text={p => `${p.name} ${p.kind} ${p.models.join(' ')}`} empty={<P muted>No providers yet.</P>} render={p => (
+          <div data-provider={p.id} {...stylex.props(provider.row)}>
+            <div {...stylex.props(provider.info)}>
+              <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
+              <Clamp lines={2} lineHeight={1.4} name="models"><div title={p.models.join(', ')} {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div></Clamp>
+              <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
               <Button data-edit-provider={p.id} onClick={() => edit(p.id)}>Edit</Button>
@@ -322,8 +337,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
               <Button data-remove-provider={p.id} onClick={() => removeProvider(p.id)}>Remove</Button>
             </div>
           </div>
-        )) : <P muted>No providers yet.</P>}
-      </div>
+        )} />
       {/* Not a <form> with a password field: browsers would offer to store the
           key in their password manager (and Chromium's prompt steals focus). */}
       <div id="provider-form" onKeyDown={onEnter} {...stylex.props(provider.form)}>
@@ -540,8 +554,16 @@ const toolGroups: [string, string, string][] = [
   ['channels', 'Agents and channels', 'Opening a channel to agents outside its own family always waits for you, showing who they are and what they work on; within the family, and on channels already open, talking runs at once. Starting a subagent is gated like a write. Top-level agents reach each other across projects; subagents only their parent and siblings.'],
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
+  ['mcp', 'This server’s MCP endpoint', 'The tools your MCP tokens and the supervisor chat call (see Settings → MCP access); agents never call them. A token sees only the tools its scopes allow. A tool marked both is also one agents have for themselves.'],
 ];
+// Who calls a tool: shown as a badge on every tool.
+const audienceNotes: Record<ToolAudience, string> = {
+  internal: 'An agent calls it, gated by its policy.',
+  external: 'Your MCP tokens and the supervisor chat call it; agents do not.',
+  both: 'Both an agent (on itself, asking you first) and your MCP tokens call it.',
+};
 const effectNotes: Record<string, string> = {
+  model: 'always waits for you, whatever the policy, dangerously allow included',
   ask: 'waits for your answers in Questions',
   read: 'runs at once',
   write: 'asks under manual review; runs under auto',
@@ -576,7 +598,12 @@ function Tools() {
                 {list.map(t => (
                   <div key={t.name} data-tool={t.name} {...stylex.props(tools.row)}>
                     <code {...stylex.props(tools.name)}>{t.name}</code>
-                    <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>
+                    <span {...stylex.props(tools.meta)}>
+                      <span data-audience={t.audience} title={audienceNotes[t.audience]} {...stylex.props(tools.audience, t.audience === 'both' && tools.both)}>{t.audience}</span>
+                      {t.source === 'mcp'
+                        ? <span data-scopes {...stylex.props(tools.effect, tools.gated)}>{t.scopes?.length ? `token scope: ${t.scopes.join(' or ')}` : ''}</span>
+                        : <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>}
+                    </span>
                     <p {...stylex.props(tools.description)}>{t.description}</p>
                   </div>
                 ))}
@@ -713,18 +740,20 @@ const channel = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 4 },
   row: { borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, borderRadius: 5, backgroundColor: colors.sunken },
   rowOpen: { borderColor: colors.line, backgroundColor: 'transparent' },
-  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
+  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingTop: 6, paddingBottom: 2, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
   line: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 },
   chevron: { width: 8, flexShrink: 0, color: colors.textGhost, transitionProperty: 'transform', transitionDuration: '.12s' },
   chevronOpen: { transform: 'rotate(90deg)' },
-  num: { flexShrink: 0, fontSize: 10, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
+  num: { flexShrink: 0, fontSize: 11, fontWeight: 600, color: colors.textSub, fontVariantNumeric: 'tabular-nums' },
   subject: { flexGrow: 1, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontSize: 11.5, fontWeight: 500, color: colors.textStrong },
   dot: { width: 6, height: 6, flexShrink: 0, borderRadius: '50%', backgroundColor: colors.brand },
   tag: { flexShrink: 0, fontSize: 9, paddingInline: 5, paddingBlock: 1, borderRadius: 3, color: colors.textFaint, backgroundColor: colors.card },
   tagOn: { color: colors.brand, backgroundColor: colors.brandSoft },
   tagExpired: { color: colors.warn, backgroundColor: colors.card },
   when: { flexShrink: 0, fontSize: 9, color: colors.textGhost },
-  sub: { paddingLeft: 15, fontSize: 10, color: colors.textFaint, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  detail: { paddingInline: 8, paddingBottom: 6, paddingLeft: 23, fontSize: 10, color: colors.textFaint },
+  sub: { fontSize: 10, color: colors.textFaint, overflowWrap: 'anywhere' },
+  count: { flexShrink: 0, fontSize: 9, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
   preview: { color: colors.textGhost },
   body: { paddingInline: 8, paddingBottom: 6 },
   bar: { display: 'flex', alignItems: 'center', gap: 10, paddingBlock: 4, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint },
@@ -742,9 +771,12 @@ const channel = stylex.create({
 });
 
 const provider = stylex.create({
-  row: { display: 'flex', justifyContent: 'space-between', gap: 12, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  // The actions never shrink or leave the row: when the details (a provider's
+  // limit bars) need the room, the buttons wrap under them instead.
+  row: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  info: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' },
   models: { fontSize: 10, marginTop: 3 },
-  actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
+  actions: { display: 'flex', gap: 10, alignItems: 'flex-start', flexShrink: 0, marginLeft: 'auto' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },
   formHead: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 },
@@ -773,6 +805,9 @@ const tools = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 2 },
   row: { display: 'grid', gridTemplateColumns: '110px 1fr', columnGap: 12, paddingBlock: 6, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.raised },
   name: { color: colors.text },
+  meta: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 },
+  audience: { fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.4, paddingInline: 5, paddingBlock: 1, borderRadius: 3, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, color: colors.textFaint },
+  both: { borderColor: colors.brandLine, color: colors.brand },
   effect: { fontSize: 10 },
   read: { color: colors.effectRead },
   gated: { color: colors.effectWrite },

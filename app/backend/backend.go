@@ -36,6 +36,7 @@ import (
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/idempotency"
+	"github.com/devark28/xhaos/app/limit"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/llm/anthropic"
 	"github.com/devark28/xhaos/app/llm/claudecli"
@@ -83,6 +84,10 @@ type Options struct {
 	HookLive hook.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
 	Classifier classifier.Config
+	// Limits reports each provider's quota state to agents asking to switch
+	// models (provider.LimitSource); nil: unknown for every provider. This is
+	// where provider usage and limit events plug in.
+	Limits provider.LimitSource
 }
 
 // Services are the client-facing feature services plus server internals.
@@ -105,6 +110,7 @@ type Services struct {
 	Memories       *memory.Service
 	Boards         *board.Service
 	Usage          *usage.Service
+	Limits         *limit.Service
 	Prefs          *prefs.Service
 	Secrets        *secret.Service
 	Danger         *danger.Service
@@ -169,6 +175,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"mcpserver", mcpserver.Migrate},
 		{"timer", timer.Migrate},
 		{"hook", hook.Migrate},
+		{"limit", limit.Migrate},
 	}
 	for _, step := range steps {
 		if err := step.migrate(db); err != nil {
@@ -262,6 +269,21 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	runner.Files = files
 	counter := usage.NewRecorder(db)
 	runner.Usage = counter
+	limits := limit.New(db, timers, hooks.Emit)
+	limits.Name = func(ws, id string) string {
+		list, err := providers.List(ws)
+		if err != nil {
+			return ""
+		}
+		for _, p := range list {
+			if p.ID == id {
+				return p.Name
+			}
+		}
+		return ""
+	}
+	counter.Observer = limits
+	runner.Limits = limits
 	runner.Classifier = classifier.New(db, opts.Classifier)
 	if opts.Classifier.URL != "" {
 		go func() { // in the background: the model may take a while to load
@@ -363,6 +385,20 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		}
 		return nil, fmt.Errorf("provider %q not found", id)
 	}
+	// An agent switches its own model only with the owner's approval, among
+	// the configured models. Limits is the hook for provider usage
+	// and limit events (provider.LimitSource): nothing sets it yet, so every
+	// provider's limit state reads as unknown.
+	runner.ModelSwitch = &run.ModelSwitch{
+		Apply: agents.SetModel,
+		Price: func(model string) (float64, float64, bool) {
+			if p := spend.PriceOf(model); p != nil {
+				return p.Input, p.Output, true
+			}
+			return 0, 0, false
+		},
+		Limits: opts.Limits,
+	}
 	channels.Price = func(model string) (float64, float64, bool) {
 		if p := spend.PriceOf(model); p != nil {
 			return p.Input, p.Output, true
@@ -390,6 +426,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		mcpDeps.State = vault.State
 	}
 	mcpEndpoint := mcpserver.NewServer(mcpTokens, mcpDeps)
+	listed := catalog.More
+	catalog.More = func() []tool.Info { return append(listed(), mcpEndpoint.Catalog()...) }
 	runner.Profiles = map[string]run.Profile{agent.RoleSupervisor: supervisor.Profile(supervisor.NewTools(mcpEndpoint.Local()))}
 	// Both need a workspace's secrets: with passphrases, each workspace
 	// starts when someone first signs in to it.
@@ -432,6 +470,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Memories:    memories,
 		Boards:      boards,
 		Usage:       spend,
+		Limits:      limits,
 		Prefs:       prefs.NewService(db),
 		Secrets:     secrets,
 		Danger:      risky,
