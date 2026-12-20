@@ -33,16 +33,22 @@ A project holds many repositories, and worktrees live at
 `<repo>/.worktrees/…`, so the cleaner follows the worktrees the agent made,
 never "the project root".
 
-Nothing is installed for you: with no hooks, nothing is cleaned. *Add the
-cache-cleaning hooks* (an opt-in button in the *Clean build caches* section)
-creates the two suggested hooks, which you can then switch off, edit or
-delete like any other:
+Nothing is installed for you: a fresh workspace has no hooks, so nothing is
+cleaned until you add one. *Clean build caches* is a built-in action next to
+*Run a command* because it carries the safety rules above (only the agent's
+own worktrees, only git-ignored cache folders); the *Cache folders* list under
+the hooks is the one setting it reads. To keep disks from filling, add two
+hooks by hand with **Add a hook…** (Action: *Clean build caches*):
 
-1. **When an agent is terminated**, clean its worktrees.
-2. **When an agent has been idle for a day** (you choose the hours), clean
-   them. An agent that has completed is *not* cleaned when it completes,
-   because you often send it a follow-up; it is cleaned only after it has
-   rested that long without one. New activity starts the count again.
+1. **When: Agent terminated**, In: every project (or one). Cleans the agent's
+   worktrees when you end it.
+2. **When: Agent idle**, *Idle for* `24h` (any `90m`, `24h`, `2d`). Cleans
+   them once a completed, paused or idle agent has rested that long. An agent
+   that has completed is *not* cleaned when it completes, because you often
+   send it a follow-up; it is cleaned only after it has rested that long
+   without one. New activity starts the count again.
+
+They can be switched off, edited or deleted like any other hook.
 
 **Run a command.** A shell command, run in the agent's project inside the
 sandbox, with the agent's own access: a read-only agent's hook cannot write,
@@ -51,7 +57,32 @@ command hook whose current command is not approved is **off**. Turning it on
 opens a confirm that shows the exact command and the sandbox note; confirming
 approves that text and switches it on. Editing the command turns the hook off
 and takes the approval away, so you confirm again. Renaming it, or changing
-its event, keeps both. What happened reaches the command **only as environment
+its event, keeps both.
+
+**Scripts are approved by content.** `bash scripts/clean.sh` is the same text
+after someone edits `clean.sh`, so approving also fingerprints (SHA-256) every
+file the command names as a script, if it exists in the project: a program run
+by path (`./x.sh`, `tools/x`), the file given to an interpreter (`bash x.sh`,
+`python3 x.py`, `node x.js`, also `sh`, `zsh`, `perl`, `ruby`, `deno`, `bun`),
+and a sourced file (`. x.sh`), following a literal `cd`. The confirm lists
+them. Before each run they are hashed again. If one was edited, replaced,
+removed, or is a new file the command now reaches, the hook does **not** run:
+the run log says `blocked: Script changed since approval: x.sh (edited)`, and
+the hook is switched off and unapproved until you approve it again (the
+confirm lists the scripts as they are now). While a hook is still on, the
+page shows which script differs and offers *Approve again…*; turning a hook on
+after its script changed also needs that approval. A hook with no script in
+its command is unaffected. The sandbox stays as it was, with no allow-list of
+programs.
+
+What this does not cover: it reads the command text, it does not run the
+shell. Words only the shell can resolve (`$DIR/x.sh`, globs, `$(…)`) are not
+followed; files outside the project (`/usr/bin/…`) are ignored; and what a
+script runs itself (another script, a `Makefile`, `npm run`) is not
+fingerprinted unless the command names it. A script changed in the instant
+between the check and the run is not caught. A hook approved before this
+existed has no fingerprints, so one that names a script is blocked once and
+approved again. What happened reaches the command **only as environment
 variables**, never inside the command text, so an agent's title or a path
 cannot become code:
 
