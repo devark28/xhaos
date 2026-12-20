@@ -106,6 +106,8 @@ export function HooksSettings() {
 
       {draft ? (
         <div data-hook-form {...stylex.props(s.form)}>
+          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Name</span>
+            <input data-hook-name value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Named after what it does and when" {...stylex.props(s.input)} /></label>
           <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>When</span>
             <select data-hook-event value={draft.event} onChange={e => setDraft({ ...draft, event: e.target.value })} {...stylex.props(s.input)}>
               {over.kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
@@ -131,8 +133,6 @@ export function HooksSettings() {
               <span>I have read this command and approve it. It will run by itself, in the sandbox, with the agent’s own access.</span>
             </label>
           </>}
-          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Name</span>
-            <input data-hook-name value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="(optional)" {...stylex.props(s.input)} /></label>
           {error && <p data-hook-error {...stylex.props(s.warn)}>{error}</p>}
           <div {...stylex.props(s.actions)}>
             <Button data-hook-cancel onClick={() => setDraft(null)}>Cancel</Button>
