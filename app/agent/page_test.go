@@ -307,3 +307,19 @@ func TestSlimKeepsToolResults(t *testing.T) {
 	}
 	check("older page", page.Events)
 }
+
+// Roster lists the agents like a snapshot does, without reading any log.
+func TestRosterHasAgentsWithoutTranscripts(t *testing.T) {
+	s, _, _ := open(t)
+	a := mustCreate(t, s, agent.CreateRequest{IdempotencyKey: "a", Prompt: "Task"})
+	snap, err := s.Agents.Roster(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Agents) != 1 || snap.Agents[0].ID != a.ID || snap.Seq == 0 {
+		t.Errorf("roster = %+v, want the agent and the sequence", snap)
+	}
+	if len(snap.Transcript) != 0 || len(snap.Older) != 0 {
+		t.Errorf("roster carried transcripts: %+v", snap)
+	}
+}
