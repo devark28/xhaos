@@ -334,36 +334,76 @@ func (s *Service) Delete(req DeleteRequest) error {
 	return nil
 }
 
-// RunsRequest asks for the log.
+// RunsRequest asks for a page of the run log, newest first.
 type RunsRequest struct {
 	WorkspaceID string `json:"workspaceId"`
-	Limit       int    `json:"limit,omitempty"` // 0: 100
+	// Status and HookID, when set, show only those runs.
+	Status string `json:"status,omitempty"`
+	HookID int64  `json:"hookId,omitempty"`
+	// BeforeID, when set, returns only runs older than that id (the page after
+	// the one whose last id it is); AfterID only newer ones.
+	BeforeID int64 `json:"beforeId,omitempty"`
+	AfterID  int64 `json:"afterId,omitempty"`
+	Limit    int   `json:"limit,omitempty"` // 0: DefaultRunsPage
 }
 
-// RunLog is the log and what it adds up to.
+// DefaultRunsPage is how many runs a page holds; MaxRunsPage the most one may.
+const (
+	DefaultRunsPage = 10
+	MaxRunsPage     = 100
+)
+
+// RunHook is a hook that has runs in the log (its name as logged).
+type RunHook struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// RunLog is a page of the log and what the log adds up to.
 type RunLog struct {
 	Runs []Run `json:"runs"`
-	// BytesFreed is the total the logged runs freed.
+	// BytesFreed is the total every logged run freed.
 	BytesFreed int64 `json:"bytesFreed"`
+	Total      int   `json:"total"`    // every logged run of the workspace
+	Matches    int   `json:"matching"` // those that pass Status and HookID
+	// More: older runs pass the filter beyond this page.
+	More bool `json:"more"`
+	// Statuses and Hooks are what the filter can choose from.
+	Statuses []string  `json:"statuses"`
+	Hooks    []RunHook `json:"hooks"`
 }
 
-// Runs returns the latest runs, newest first.
+// Runs returns a page of the run log, newest first.
 func (s *Service) Runs(req RunsRequest) (RunLog, error) {
-	limit := req.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	out := RunLog{Runs: []Run{}}
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(bytes_freed), 0) FROM hook_runs WHERE workspace_id = ?`, req.WorkspaceID).Scan(&out.BytesFreed); err != nil {
+	out := RunLog{Runs: []Run{}, Statuses: []string{}, Hooks: []RunHook{}}
+	if _, err := workspace.Get(s.db, req.WorkspaceID); err != nil {
 		return out, err
 	}
+	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(bytes_freed), 0) FROM hook_runs WHERE workspace_id = ?`, req.WorkspaceID).Scan(&out.Total, &out.BytesFreed); err != nil {
+		return out, err
+	}
+	const match = `workspace_id = ? AND (? = '' OR status = ?) AND (? = 0 OR hook_id = ?)`
+	args := []any{req.WorkspaceID, req.Status, req.Status, req.HookID, req.HookID}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM hook_runs WHERE `+match, args...).Scan(&out.Matches); err != nil {
+		return out, err
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultRunsPage
+	}
+	limit = min(limit, MaxRunsPage)
 	rows, err := s.db.Query(`SELECT id, workspace_id, hook_id, hook_name, event, agent_id, project_id, action, status, message, bytes_freed, at, millis
-		FROM hook_runs WHERE workspace_id = ? ORDER BY id DESC LIMIT ?`, req.WorkspaceID, limit)
+		FROM hook_runs WHERE `+match+` AND (? = 0 OR id < ?) AND (? = 0 OR id > ?) ORDER BY id DESC LIMIT ?`,
+		append(args, req.BeforeID, req.BeforeID, req.AfterID, req.AfterID, limit+1)...)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if len(out.Runs) == limit {
+			out.More = true
+			break
+		}
 		var r Run
 		var at string
 		if err := rows.Scan(&r.ID, &r.WorkspaceID, &r.HookID, &r.HookName, &r.Event, &r.AgentID, &r.ProjectID, &r.Action, &r.Status, &r.Message, &r.BytesFreed, &at, &r.Millis); err != nil {
@@ -372,7 +412,65 @@ func (s *Service) Runs(req RunsRequest) (RunLog, error) {
 		r.At = sqlitedb.ParseStamp(at)
 		out.Runs = append(out.Runs, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	// What the filter offers: the statuses in the log, and each hook that ran
+	// (by its latest name).
+	st, err := s.db.Query(`SELECT DISTINCT status FROM hook_runs WHERE workspace_id = ? ORDER BY status`, req.WorkspaceID)
+	if err != nil {
+		return out, err
+	}
+	defer st.Close()
+	for st.Next() {
+		var v string
+		if err := st.Scan(&v); err != nil {
+			return out, err
+		}
+		out.Statuses = append(out.Statuses, v)
+	}
+	hk, err := s.db.Query(`SELECT hook_id, hook_name FROM hook_runs WHERE id IN (SELECT MAX(id) FROM hook_runs WHERE workspace_id = ? GROUP BY hook_id) ORDER BY hook_name LIMIT 100`, req.WorkspaceID)
+	if err != nil {
+		return out, err
+	}
+	defer hk.Close()
+	for hk.Next() {
+		var h RunHook
+		if err := hk.Scan(&h.ID, &h.Name); err != nil {
+			return out, err
+		}
+		out.Hooks = append(out.Hooks, h)
+	}
+	return out, hk.Err()
+}
+
+// BuildCachesRequest sets the workspace's build cache settings.
+type BuildCachesRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	// ShareRustTarget and TargetCapGB: see Settings. A cap below 0 is
+	// refused; 0 means no cap.
+	ShareRustTarget bool `json:"shareRustTarget"`
+	TargetCapGB     int  `json:"targetCapGB"`
+}
+
+// MaxTargetCapGB bounds the cap the owner may type (a petabyte is a typo).
+const MaxTargetCapGB = 100000
+
+// SetBuildCaches sets whether Rust builds into one target per project, and how large that target may grow.
+func (s *Service) SetBuildCaches(req BuildCachesRequest) (Settings, error) {
+	if _, err := workspace.Get(s.db, req.WorkspaceID); err != nil {
+		return Settings{}, err
+	}
+	if req.TargetCapGB < 0 || req.TargetCapGB > MaxTargetCapGB {
+		return Settings{}, fmt.Errorf("%w: the cap is between 0 (none) and %d GB", apperr.Invalid, MaxTargetCapGB)
+	}
+	if _, err := s.db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', ?, ?)
+		ON CONFLICT (workspace_id) DO UPDATE SET share_target = excluded.share_target, target_cap_gb = excluded.target_cap_gb`,
+		req.WorkspaceID, b2i(req.ShareRustTarget), req.TargetCapGB); err != nil {
+		return Settings{}, err
+	}
+	return settingsOf(s.db, req.WorkspaceID)
 }
 
 // CachesRequest sets the cache folders the cleaner may remove.

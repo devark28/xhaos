@@ -40,6 +40,9 @@ type Engine struct {
 	ProjectRoot func(workspaceID string, projectID int64) (string, error)
 	// Now is the clock (tests).
 	Now func() time.Time
+	// Live, when set, is told whenever a run is logged or an event stored
+	// (see Notice: the page reloads its first page, only while it is shown).
+	Live Notifier
 
 	mu      sync.Mutex
 	subs    []func(Event)
@@ -334,7 +337,9 @@ func (e *Engine) build(a agent.Agent, kind string, data map[string]any) Event {
 // (only those in only, when given: a timer event belongs to one hook).
 func (e *Engine) emit(a agent.Agent, kind string, data map[string]any, only *Hook) {
 	ev := e.build(a, kind, data)
-	logEvent(e.db, ev)
+	if id := logEvent(e.db, ev); id != 0 && e.Live != nil {
+		e.Live(Notice{WorkspaceID: ev.WorkspaceID, Kind: NoticeEvents, ID: id})
+	}
 	e.mu.Lock()
 	subs := append([]func(Event){}, e.subs...)
 	e.mu.Unlock()
@@ -505,8 +510,13 @@ func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
 	}
 	r := Run{WorkspaceID: h.WorkspaceID, HookID: h.ID, HookName: h.Name, Event: ev.Kind, AgentID: ev.AgentID, ProjectID: ev.ProjectID,
 		Action: h.Action, Status: status, Message: msg, BytesFreed: freed, At: start, Millis: e.Now().Sub(start).Milliseconds()}
-	if err := logRun(e.db, r); err != nil {
+	id, err := logRun(e.db, r)
+	if err != nil {
 		slog.Warn("hook: log run", "err", err)
+		return
+	}
+	if e.Live != nil {
+		e.Live(Notice{WorkspaceID: h.WorkspaceID, Kind: NoticeRuns, ID: id})
 	}
 }
 
@@ -514,12 +524,21 @@ func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg
 	if ev.ProjectRoot == "" {
 		return RunSkipped, "The agent has no project folder.", 0
 	}
-	if len(ev.Paths.Worktrees) == 0 {
-		return RunSkipped, "This agent created no worktrees.", 0
-	}
 	set, err := settingsOf(e.db, h.WorkspaceID)
 	if err != nil {
 		return RunFailed, err.Error(), 0
+	}
+	// The project's shared Rust target is held to the cap whether or not this
+	// agent made worktrees: nothing else ever shrinks it.
+	var capped []string
+	if set.TargetCapGB > 0 {
+		freed, capped = TrimTarget(e.Sandbox.CargoTarget(ev.ProjectRoot), int64(set.TargetCapGB)<<30)
+	}
+	if len(ev.Paths.Worktrees) == 0 {
+		if freed == 0 && len(capped) == 0 {
+			return RunSkipped, "This agent created no worktrees.", 0
+		}
+		return RunOK, targetSummary(freed, capped), freed
 	}
 	// Reload: the worktrees may have grown since the event was made.
 	wts := ev.Paths.Worktrees
@@ -536,5 +555,18 @@ func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg
 		}
 		return ""
 	})
-	return RunOK, res.Summary(), res.Freed
+	msg = res.Summary()
+	if freed > 0 || len(capped) > 0 {
+		msg += "\n" + targetSummary(freed, capped)
+	}
+	return RunOK, msg, res.Freed + freed
+}
+
+// targetSummary is the part of a run's message about the shared target cap.
+func targetSummary(freed int64, lines []string) string {
+	head := "Shared Rust target over its cap"
+	if freed > 0 {
+		head += ", freed " + FormatBytes(freed)
+	}
+	return head + ":\n" + strings.Join(lines, "\n")
 }

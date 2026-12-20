@@ -210,6 +210,12 @@ func (e *env) runs() []hook.Run {
 	return l.Runs
 }
 
+// agentTerminated runs the hook's event once, for a fresh agent.
+func (e *env) agentTerminated(n int) {
+	e.t.Helper()
+	e.terminate(e.agentWith(fmt.Sprintf("run %d", n), auto))
+}
+
 func (e *env) terminate(a agent.Agent) {
 	e.t.Helper()
 	if _, err := e.s.Agents.Terminate(agent.ControlRequest{IdempotencyKey: "t" + a.Title, WorkspaceID: ws, AgentID: a.ID}); err != nil {
@@ -478,25 +484,169 @@ func TestCommandHookRunsInTheSandbox(t *testing.T) {
 	}
 }
 
-func TestSharedCargoTargetReachesCommands(t *testing.T) {
+func TestRustTargetIsSharedByDefaultAndCanBeTurnedOff(t *testing.T) {
+	t.Setenv("CARGO_TARGET_DIR", "") // the server's own value must not decide the test
 	e := setup(t)
-	a := e.agentWith("cargo agent", auto)
-	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR]" > cargo.txt`)
-	if _, err := e.s.Projects.SetSharedCargoTarget(project.SharedTargetRequest{WorkspaceID: ws, ID: e.proj.ID, On: true}); err != nil {
+	set, err := e.s.Hooks.Hooks(ws)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if !set.Settings.ShareRustTarget || set.Settings.TargetCapGB != hook.DefaultTargetCapGB {
+		t.Fatalf("defaults = %+v", set.Settings)
+	}
+	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR]" >> cargo.txt`)
+	a := e.agentWith("cargo agent", auto)
 	e.terminate(a)
 	got, _ := os.ReadFile(filepath.Join(e.root, "cargo.txt"))
 	if s := strings.TrimSpace(string(got)); !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "/cargo-target]") || s == "[]" {
 		t.Fatalf("CARGO_TARGET_DIR = %q", s)
 	}
-	// Off again: not set (the server's own value, if any, is not passed to commands in the sandbox; here the sandbox is off).
-	if _, err := e.s.Projects.SetSharedCargoTarget(project.SharedTargetRequest{WorkspaceID: ws, ID: e.proj.ID, On: false}); err != nil {
+	// Off for the workspace: not set for any project.
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: false, TargetCapGB: 20}); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := project.Get(e.s.DB(), ws, e.proj.ID)
-	if p.SharedCargoTarget {
-		t.Fatal("still shared")
+	b := e.agentWith("cargo agent two", auto)
+	e.terminate(b)
+	got, _ = os.ReadFile(filepath.Join(e.root, "cargo.txt"))
+	if lines := strings.Fields(string(got)); len(lines) != 2 || lines[1] != "[]" {
+		t.Fatalf("after turning it off: %q", got)
+	}
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: true, TargetCapGB: -1}); err == nil {
+		t.Fatal("a negative cap was accepted")
+	}
+	// Saving the cache list or the event log does not undo the choice.
+	if _, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true}); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareRustTarget {
+		t.Fatal("the switch came back on")
+	}
+}
+
+func TestCleanupHoldsTheSharedTargetToItsCap(t *testing.T) {
+	e := setup(t)
+	var dbFile string
+	e.s.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile)
+	target := sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.CargoTarget(e.root)
+	// Sparse files: 0.8 GB each, no disk used. debug is the older.
+	big := func(rel string, at time.Time) {
+		p := filepath.Join(target, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Truncate(800 << 20)
+		f.Close()
+		os.Chtimes(p, at, at)
+		os.Chtimes(filepath.Dir(p), at, at)
+	}
+	big("debug/deps/a.rlib", time.Now().Add(-48*time.Hour))
+	big("release/deps/b.rlib", time.Now().Add(-time.Hour))
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: true, TargetCapGB: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	a := e.agentWith("cap agent", auto) // made no worktree
+	e.terminate(a)
+	if exists(filepath.Join(target, "debug")) || !exists(filepath.Join(target, "release/deps/b.rlib")) {
+		t.Fatalf("the oldest build folder should go, the newer stay: %+v", e.runs())
+	}
+	runs := e.runs()
+	if len(runs) != 1 || runs[0].Status != hook.RunOK || runs[0].BytesFreed != 800<<20 || !strings.Contains(runs[0].Message, "debug") {
+		t.Fatalf("log = %+v", runs)
+	}
+}
+
+func TestRunLogPagesAndFilters(t *testing.T) {
+	e := setup(t)
+	h1, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Name: "one", Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 35; i++ {
+		e.agentTerminated(i)
+	}
+	log, err := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Runs) != hook.DefaultRunsPage || hook.DefaultRunsPage != 10 || !log.More || log.Total != 35 || log.Matches != 35 {
+		t.Fatalf("first page: %d runs, more %v, total %d", len(log.Runs), log.More, log.Total)
+	}
+	seen := map[int64]bool{}
+	cur := log
+	for {
+		for _, r := range cur.Runs {
+			if seen[r.ID] {
+				t.Fatalf("run %d came twice", r.ID)
+			}
+			seen[r.ID] = true
+		}
+		if !cur.More {
+			break
+		}
+		cur, err = e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, BeforeID: cur.Runs[len(cur.Runs)-1].ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 35 {
+		t.Fatalf("paged through %d of 35", len(seen))
+	}
+	// Newer than what the page holds.
+	news, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, AfterID: log.Runs[2].ID})
+	if len(news.Runs) != 2 {
+		t.Fatalf("after: %d runs", len(news.Runs))
+	}
+	// Filters: by status and by hook.
+	skipped, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, Status: hook.RunSkipped})
+	none, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, Status: hook.RunFailed})
+	other, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, HookID: h1.ID + 99})
+	if skipped.Matches != 35 || none.Matches != 0 || len(none.Runs) != 0 || other.Matches != 0 {
+		t.Fatalf("filters: %d %d %d", skipped.Matches, none.Matches, other.Matches)
+	}
+	if len(log.Statuses) != 1 || log.Statuses[0] != hook.RunSkipped || len(log.Hooks) != 1 || log.Hooks[0].Name != "one" {
+		t.Fatalf("facets: %+v %+v", log.Statuses, log.Hooks)
+	}
+	if all, _ := e.s.Hooks.Runs(hook.RunsRequest{WorkspaceID: ws, Limit: 25}); len(all.Runs) != 25 || !all.More {
+		t.Fatalf("limit 25: %d runs", len(all.Runs))
+	}
+}
+
+func TestEngineTellsTheLogWhenARunIsLogged(t *testing.T) {
+	e := setup(t)
+	var mu sync.Mutex
+	var told []hook.Notice
+	e.s.HookEngine.Live = func(n hook.Notice) { mu.Lock(); told = append(told, n); mu.Unlock() }
+	if _, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.terminate(e.agentWith("live", auto))
+	e.flush()
+	mu.Lock()
+	defer mu.Unlock()
+	runs, events := 0, 0
+	for _, n := range told {
+		if n.WorkspaceID != ws || n.ID == 0 {
+			t.Fatalf("notice = %+v", n)
+		}
+		switch n.Kind {
+		case hook.NoticeRuns:
+			runs++
+		case hook.NoticeEvents:
+			events++
+		}
+	}
+	if runs != 1 || events == 0 {
+		t.Fatalf("told = %+v", told)
 	}
 }
 
