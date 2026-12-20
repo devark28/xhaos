@@ -230,3 +230,24 @@ func TestSelfSwitchLimitStates(t *testing.T) {
 		t.Fatalf("moved to %s", now.Provider)
 	}
 }
+
+// Two agents may use the same call id; each one's switch still goes through.
+func TestSelfSwitchOfTwoAgentsWithTheSameCallID(t *testing.T) {
+	h, _, a := selfSetup(t, []llm.ToolCall{switchCall("s", "g", "claude-opus-5-5", "stronger")})
+	auto := policy.Policy{Access: "rw", Review: "auto", Commit: "allowed"}
+	b, err := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "b", WorkspaceID: ws, Title: "Second", Provider: "f", Model: "claude-sonnet-5-5", Policy: &auto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ag := range []agent.Agent{a, b} {
+		h.ask(t, ag, "m"+strconv.Itoa(i))
+		h.waitStatus(t, ag.ID, agent.StatusAttention)
+		if _, err := h.s.Agents.Decide(agent.DecideRequest{IdempotencyKey: "d" + strconv.Itoa(i), WorkspaceID: ws, AgentID: ag.ID, CallID: "s", Allow: true}); err != nil {
+			t.Fatal(err)
+		}
+		h.waitStatus(t, ag.ID, agent.StatusComplete)
+		if now := h.agentNow(t, ag.ID); now.Provider != "g" || now.Model != "claude-opus-5-5" {
+			t.Fatalf("agent #%d is on %s %s", ag.ID, now.Provider, now.Model)
+		}
+	}
+}

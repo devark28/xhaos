@@ -264,7 +264,7 @@ func (t selfModel) Execute(_ context.Context, ws string, a agent.Agent, call too
 	if err != nil {
 		return "", err
 	}
-	if _, err := t.r.ModelSwitch.Apply(agent.ModelRequest{IdempotencyKey: "selfswitch-" + call.ID, WorkspaceID: ws, AgentID: a.ID,
+	if _, err := t.r.ModelSwitch.Apply(agent.ModelRequest{IdempotencyKey: fmt.Sprintf("selfswitch-%d-%s", a.ID, call.ID), WorkspaceID: ws, AgentID: a.ID,
 		Provider: ch.in.Provider, Model: ch.in.Model, SelfBy: a.ID, SelfReason: ch.in.Reason}); err != nil {
 		return "", err
 	}
