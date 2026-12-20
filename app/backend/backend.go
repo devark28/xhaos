@@ -36,6 +36,7 @@ import (
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/idempotency"
+	"github.com/devark28/xhaos/app/limit"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/llm/anthropic"
 	"github.com/devark28/xhaos/app/llm/claudecli"
@@ -103,6 +104,7 @@ type Services struct {
 	Memories       *memory.Service
 	Boards         *board.Service
 	Usage          *usage.Service
+	Limits         *limit.Service
 	Prefs          *prefs.Service
 	Secrets        *secret.Service
 	Danger         *danger.Service
@@ -167,6 +169,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"mcpserver", mcpserver.Migrate},
 		{"timer", timer.Migrate},
 		{"hook", hook.Migrate},
+		{"limit", limit.Migrate},
 	}
 	for _, step := range steps {
 		if err := step.migrate(db); err != nil {
@@ -260,6 +263,21 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	runner.Files = files
 	counter := usage.NewRecorder(db)
 	runner.Usage = counter
+	limits := limit.New(db, timers, hooks.Emit)
+	limits.Name = func(ws, id string) string {
+		list, err := providers.List(ws)
+		if err != nil {
+			return ""
+		}
+		for _, p := range list {
+			if p.ID == id {
+				return p.Name
+			}
+		}
+		return ""
+	}
+	counter.Observer = limits
+	runner.Limits = limits
 	runner.Classifier = classifier.New(db, opts.Classifier)
 	if opts.Classifier.URL != "" {
 		go func() { // in the background: the model may take a while to load
@@ -428,6 +446,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Memories:    memories,
 		Boards:      boards,
 		Usage:       spend,
+		Limits:      limits,
 		Prefs:       prefs.NewService(db),
 		Secrets:     secrets,
 		Danger:      risky,

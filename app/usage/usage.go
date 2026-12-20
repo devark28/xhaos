@@ -8,6 +8,7 @@ package usage
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS usage (
 	cache_write  INTEGER NOT NULL DEFAULT 0,
 	output       INTEGER NOT NULL DEFAULT 0,
 	updated_at   TEXT NOT NULL,
+	reported_usd   REAL NOT NULL DEFAULT 0, -- cost the provider itself reported (OpenRouter)
+	reported_calls INTEGER NOT NULL DEFAULT 0, -- how many of the calls reported one
 	PRIMARY KEY (workspace_id, agent_id, provider, model, purpose)
 );
 CREATE TABLE IF NOT EXISTS prices (
@@ -49,7 +52,17 @@ CREATE TABLE IF NOT EXISTS prices (
 	cache_write REAL NOT NULL
 );`
 
-func Migrate(db *sql.DB) error { _, err := db.Exec(schema); return err }
+func Migrate(db *sql.DB) error {
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	for _, col := range []string{`reported_usd REAL NOT NULL DEFAULT 0`, `reported_calls INTEGER NOT NULL DEFAULT 0`} {
+		if _, err := db.Exec(`ALTER TABLE usage ADD COLUMN ` + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	return nil
+}
 
 // Price is USD per million tokens. Above LongAfter prompt tokens (when set),
 // the Long prices apply instead.
@@ -81,9 +94,50 @@ var builtIn = map[string]Price{
 type Recorder struct {
 	db  *sql.DB
 	now func() time.Time
+	svc *Service
+	// Observer, when set, is told of every call, with its cost and its
+	// error (package limit turns them into events and limit state).
+	Observer Observer
 }
 
-func NewRecorder(db *sql.DB) *Recorder { return &Recorder{db: db, now: time.Now} }
+func NewRecorder(db *sql.DB) *Recorder { return &Recorder{db: db, now: time.Now, svc: NewService(db)} }
+
+// Call is one finished model call, as the observer sees it.
+type Call struct {
+	WorkspaceID  string
+	AgentID      int64  // 0: not an agent's (/btw)
+	Provider     string // provider config ID
+	ProviderName string
+	Kind         string // provider kind
+	Model        string
+	Purpose      string
+	Result       llm.Result
+	// Err is how the call failed, nil when it did not.
+	Err error
+	// Cost is what the call cost in USD; nil when it cannot be priced.
+	// CostSource says whose figure it is: "provider" (it reported it),
+	// "yours" (the price you set) or "built-in".
+	Cost       *float64
+	CostSource string
+}
+
+// Observer is told about every model call after its tokens are counted.
+type Observer interface{ Observe(Call) }
+
+// Call counts a call like Record and then tells the observer, also when the
+// call failed (a refusal for a used-up limit has no tokens but matters).
+func (r *Recorder) Call(c Call) {
+	if r == nil {
+		return
+	}
+	if err := r.Record(c.WorkspaceID, c.AgentID, c.Provider, c.Kind, c.Model, c.Purpose, c.Result); err != nil {
+		slog.Warn("usage: record", "agent", c.AgentID, "err", err)
+	}
+	if r.Observer != nil {
+		c.Cost, c.CostSource = r.svc.CostOf(c.Kind, c.Model, c.Result)
+		r.Observer.Observe(c)
+	}
+}
 
 // Record adds one call's tokens. Errors are returned for logging only: a
 // failed count must never fail the call it counts.
@@ -91,12 +145,18 @@ func (r *Recorder) Record(workspaceID string, agentID int64, provider, kind, mod
 	if r == nil || res.InputTokens+res.OutputTokens == 0 {
 		return nil
 	}
-	_, err := r.db.Exec(`INSERT INTO usage (workspace_id, agent_id, provider, kind, model, purpose, calls, input, cache_read, cache_write, output, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+	var reported float64
+	var reportedCalls int64
+	if res.CostUSD != nil {
+		reported, reportedCalls = *res.CostUSD, 1
+	}
+	_, err := r.db.Exec(`INSERT INTO usage (workspace_id, agent_id, provider, kind, model, purpose, calls, input, cache_read, cache_write, output, updated_at, reported_usd, reported_calls)
+		VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (workspace_id, agent_id, provider, model, purpose) DO UPDATE SET
 			calls = calls + 1, input = input + excluded.input, cache_read = cache_read + excluded.cache_read,
-			cache_write = cache_write + excluded.cache_write, output = output + excluded.output, updated_at = excluded.updated_at`,
-		workspaceID, agentID, provider, kind, model, purpose, res.InputTokens, res.CacheReadTokens, res.CacheWriteTokens, res.OutputTokens, sqlitedb.Stamp(r.now()))
+			cache_write = cache_write + excluded.cache_write, output = output + excluded.output, updated_at = excluded.updated_at,
+			reported_usd = reported_usd + excluded.reported_usd, reported_calls = reported_calls + excluded.reported_calls`,
+		workspaceID, agentID, provider, kind, model, purpose, res.InputTokens, res.CacheReadTokens, res.CacheWriteTokens, res.OutputTokens, sqlitedb.Stamp(r.now()), reported, reportedCalls)
 	return err
 }
 
@@ -140,12 +200,20 @@ type AgentUsage struct {
 	Tokens  Tokens `json:"tokens"`
 }
 
-// Report is a workspace's usage: the total, per model, and per agent.
+// ProviderUsage is one provider config's use, over all its models and agents.
+type ProviderUsage struct {
+	Provider string `json:"provider"`
+	Kind     string `json:"kind"`
+	Tokens   Tokens `json:"tokens"`
+}
+
+// Report is a workspace's usage: the total, per provider, per model, and per agent.
 type Report struct {
-	Total    Tokens       `json:"total"`
-	Unpriced int64        `json:"unpriced"` // tokens of models without a price
-	Models   []ModelUsage `json:"models"`
-	Agents   []AgentUsage `json:"agents"`
+	Total     Tokens          `json:"total"`
+	Unpriced  int64           `json:"unpriced"` // tokens of models without a price
+	Providers []ProviderUsage `json:"providers"`
+	Models    []ModelUsage    `json:"models"`
+	Agents    []AgentUsage    `json:"agents"`
 }
 
 // cost prices counts. Cached tokens are part of Input; the rest of the
@@ -183,9 +251,36 @@ func (s *Service) price(model string) *Price {
 	return nil
 }
 
+// CostOf prices one call: the price you set wins, then the cost the provider
+// reported with the call, then the built-in price. nil when none applies
+// (a model with no price, or a subscription, which is flat-rate).
+func (s *Service) CostOf(kind, model string, res llm.Result) (*float64, string) {
+	if kind == "claude-cli" || kind == "codex-cli" || kind == "sim" {
+		return nil, ""
+	}
+	p := s.price(model)
+	if p != nil && p.Source == "yours" {
+		c := cost(*p, tokensOf(res))
+		return &c, "yours"
+	}
+	if res.CostUSD != nil {
+		c := *res.CostUSD
+		return &c, "provider"
+	}
+	if p != nil {
+		c := cost(*p, tokensOf(res))
+		return &c, "built-in"
+	}
+	return nil, ""
+}
+
+func tokensOf(res llm.Result) Tokens {
+	return Tokens{Calls: 1, Input: res.InputTokens, CacheRead: res.CacheReadTokens, CacheWrite: res.CacheWriteTokens, Output: res.OutputTokens}
+}
+
 // Usage reports the workspace's token use and cost.
 func (s *Service) Usage(workspaceID string) (Report, error) {
-	rows, err := s.db.Query(`SELECT agent_id, provider, kind, model, purpose, calls, input, cache_read, cache_write, output FROM usage WHERE workspace_id = ?`, workspaceID)
+	rows, err := s.db.Query(`SELECT agent_id, provider, kind, model, purpose, calls, input, cache_read, cache_write, output, reported_usd, reported_calls FROM usage WHERE workspace_id = ?`, workspaceID)
 	if err != nil {
 		return Report{}, err
 	}
@@ -194,18 +289,21 @@ func (s *Service) Usage(workspaceID string) (Report, error) {
 		provider, kind, model string
 		purpose               string
 		t                     Tokens
+		reported              float64
+		reportedCalls         int64
 	}
 	var all []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.agent, &r.provider, &r.kind, &r.model, &r.purpose, &r.t.Calls, &r.t.Input, &r.t.CacheRead, &r.t.CacheWrite, &r.t.Output); err != nil {
+		if err := rows.Scan(&r.agent, &r.provider, &r.kind, &r.model, &r.purpose, &r.t.Calls, &r.t.Input, &r.t.CacheRead, &r.t.CacheWrite, &r.t.Output, &r.reported, &r.reportedCalls); err != nil {
 			rows.Close()
 			return Report{}, err
 		}
 		all = append(all, r)
 	}
 	rows.Close()
-	rep := Report{Models: []ModelUsage{}, Agents: []AgentUsage{}}
+	rep := Report{Providers: []ProviderUsage{}, Models: []ModelUsage{}, Agents: []AgentUsage{}}
+	provs := map[string]*ProviderUsage{}
 	models := map[string]*ModelUsage{}
 	agents := map[int64]*AgentUsage{}
 	prices := map[string]*Price{}
@@ -219,10 +317,20 @@ func (s *Service) Usage(workspaceID string) (Report, error) {
 			p = nil // a subscription is flat-rate: API prices would show money that is never charged
 		}
 		t := r.t
-		if p != nil {
+		subscription := r.kind == "claude-cli" || r.kind == "codex-cli"
+		switch {
+		case subscription:
+		case p != nil && p.Source == "yours":
 			c := cost(*p, t)
 			t.Cost = &c
-		} else if r.kind != "sim" && r.kind != "claude-cli" && r.kind != "codex-cli" {
+		case r.reportedCalls > 0 && r.reportedCalls == t.Calls:
+			c := r.reported // the provider's own figure for every one of these calls
+			t.Cost = &c
+		case p != nil:
+			c := cost(*p, t)
+			t.Cost = &c
+		}
+		if t.Cost == nil && r.kind != "sim" && r.kind != "claude-cli" && r.kind != "codex-cli" {
 			rep.Unpriced += t.Input + t.Output
 		}
 		key := r.provider + "/" + r.model
@@ -231,6 +339,12 @@ func (s *Service) Usage(workspaceID string) (Report, error) {
 			m = &ModelUsage{Provider: r.provider, Kind: r.kind, Model: r.model, Price: p, Purposes: map[string]int64{}}
 			models[key] = m
 		}
+		pu := provs[r.provider]
+		if pu == nil {
+			pu = &ProviderUsage{Provider: r.provider, Kind: r.kind}
+			provs[r.provider] = pu
+		}
+		pu.Tokens.add(t)
 		m.Tokens.add(t)
 		m.Purposes[r.purpose] += t.Calls
 		if r.agent != 0 {
@@ -243,6 +357,10 @@ func (s *Service) Usage(workspaceID string) (Report, error) {
 		}
 		rep.Total.add(t)
 	}
+	for _, pu := range provs {
+		rep.Providers = append(rep.Providers, *pu)
+	}
+	sort.Slice(rep.Providers, func(i, j int) bool { return rep.Providers[i].Provider < rep.Providers[j].Provider })
 	for _, m := range models {
 		rep.Models = append(rep.Models, *m)
 	}

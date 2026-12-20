@@ -23,6 +23,21 @@
 //	agent.idle               it has rested (completed, paused or idle) for
 //	                         Data.after seconds; a timer event, see below
 //
+// The provider kinds come from package limit through Engine.Emit; the
+// agent fields are set when the call was an agent's:
+//
+//	provider.usage          a model call finished (Data: provider, kind, model,
+//	                        purpose, inputTokens, cacheReadTokens,
+//	                        cacheWriteTokens, outputTokens, cost, costSource)
+//	provider.limit_warning  a window crossed its threshold, or the provider
+//	                        said allowed_warning (Data: provider, window,
+//	                        utilization, resetsAt, status)
+//	provider.limit_reached  a call was refused for a used-up limit or an
+//	                        empty balance (Data: provider, window, credit,
+//	                        resetsAt, message)
+//	provider.limit_reset    a limit's reset time passed; a timer event
+//	                        (Data: provider, window)
+//
 // An agent that is completed is not finished: the owner may send a follow-up.
 // Cleaning on agent.completed would throw a cache away just before it is
 // needed again, so the suggested hooks clean on agent.terminated and on
@@ -73,6 +88,12 @@ const (
 	AgentTerminated       = "agent.terminated"
 	AgentQuestionAnswered = "agent.question_answered"
 	AgentIdle             = "agent.idle"
+
+	// Provider kinds: what model providers report (package limit).
+	ProviderUsage        = "provider.usage"
+	ProviderLimitWarning = "provider.limit_warning"
+	ProviderLimitReached = "provider.limit_reached"
+	ProviderLimitReset   = "provider.limit_reset"
 )
 
 // KindInfo describes an event kind for the page.
@@ -94,6 +115,10 @@ var Kinds = []KindInfo{
 	{AgentCreated, "An agent is created", false},
 	{AgentCompacted, "An agent's conversation is compacted", false},
 	{AgentQuestionAnswered, "You answer an agent's question", false},
+	{ProviderLimitReached, "A provider's usage limit is reached", false},
+	{ProviderLimitWarning, "A provider's usage limit is nearly reached", false},
+	{ProviderLimitReset, "A provider's usage limit resets", false},
+	{ProviderUsage, "A model call finishes (tokens and cost)", false},
 }
 
 func kindInfo(kind string) (KindInfo, bool) {
