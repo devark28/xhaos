@@ -26,6 +26,7 @@ import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
+import { ArtifactList, ShowAll } from './Artifacts.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
 import type { Channel as ChannelView } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
@@ -528,6 +529,7 @@ const toolGroups: [string, string, string][] = [
   ['built-in', 'Files and commands', "Part of Xhaos itself, no MCP server needed. Every agent can call them inside its project's folder (see Files); each call passes the agent's policy first."],
   ['channels', 'Agents and channels', 'Opening a channel to agents outside its own family always waits for you, showing who they are and what they work on; within the family, and on channels already open, talking runs at once. Starting a subagent is gated like a write. Top-level agents reach each other across projects; subagents only their parent and siblings.'],
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
+  ['artifacts', 'Artifact tray', "Agents save files for you here (reports, exports, images, zips) with artifact_write. It runs at once for every agent, read-only ones too, because the tray is outside the project. An agent can only add: it can never edit or delete an entry, and the tray is not storage for its own working files. Entries stay when the agent ends; you download and delete them in the Artifacts tab."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
 ];
 const effectNotes: Record<string, string> = {
@@ -535,6 +537,7 @@ const effectNotes: Record<string, string> = {
   read: 'runs at once',
   write: 'asks under manual review; runs under auto',
   exec: 'read-only commands run at once; git add, commit and switch run under auto; anything else always asks',
+  artifact: 'saves a file in the agent\'s own tray, outside the project: runs at once, read-only agents too',
   net: 'reaches the web: asks under manual review; runs under auto, read-only agents too',
 };
 function Tools() {
@@ -616,6 +619,7 @@ export function Panel() {
   else if (panel.kind === 'memories') body = <Memories editId={panel.editId} />;
   else if (panel.kind === 'channels') body = <Channels channelId={panel.channelId} />;
   else if (panel.kind === 'boards') body = <Shell title="Boards" action={<Button id="new-board" onClick={() => void newBoard()}>New board</Button>}><BoardList /></Shell>;
+  else if (panel.kind === 'artifacts') body = <Shell title={panel.agentId === undefined ? 'Artifacts' : `Artifacts · #${panel.agentId}`} action={panel.agentId === undefined ? undefined : <ShowAll />}><ArtifactList agentId={panel.agentId} /></Shell>;
   else if (panel.kind === 'nodes') body = <Shell title="Nodes" action={<AddNodeButton />}><Nodes adding={panel.editId === 'new'} /></Shell>;
   else if (panel.kind === 'providers') body = <Settings focus="models" message={panel.message} testing={panel.testing} />;
   else if (panel.kind === 'history') body = <History />;

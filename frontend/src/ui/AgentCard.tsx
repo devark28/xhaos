@@ -16,6 +16,7 @@ import { useApp, findAgentIn } from './state/store.ts';
 import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent, setAgentModel } from './state/agents.ts';
 import { modelOptions } from './state/composer.ts';
 import { showQuestions } from './state/panels.ts';
+import { showArtifacts } from './state/artifacts.ts';
 import type { Agent } from '../types.ts';
 import { ConfirmDialog } from './Confirm.tsx';
 import { terminatePrompt } from '../terminate-confirm.ts';
@@ -142,6 +143,18 @@ export function TerminateDialog() {
     onConfirm={terminateAsk.confirm} onCancel={terminateAsk.cancel} />;
 }
 
+// How many files the agent saved for the owner; opens the Artifacts tab on them.
+function ArtifactChip({ agent }: { agent: Agent }) {
+  const count = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
+  if (!count) return null;
+  return (
+    <button type="button" data-artifacts-chip={agent.id} title={`${count} artifact${count === 1 ? '' : 's'} saved by #${agent.id}: open them`} aria-label={`${count} artifact${count === 1 ? '' : 's'} by agent ${agent.id}`}
+      onClick={() => showArtifacts(agent.id)} {...stylex.props(header.chip, header.artifacts)}>
+      <Icon name="tray" size={11} />{count}
+    </button>
+  );
+}
+
 function QuestionSummary({ agent }: { agent: Agent }) {
   if (!hasPendingQuestions(agent)) return null;
   return (
@@ -168,6 +181,7 @@ function Header({ agent, closed, nested }: { agent: Agent; closed: boolean; nest
       <HeaderButton agent={agent} closed={closed} nested={nested} attached={attached} />
       <SubagentChips agent={agent} />
       <StartedBy agent={agent} />
+      <ArtifactChip agent={agent} />
       <PolicyLabel agent={agent} />
       {!['idle', 'paused', 'terminated'].includes(agent.status) && <span {...stylex.props(header.status, nested && header.statusNested)}><Badge agent={agent} /></span>}
       <Disclosure agent={agent} closed={closed} />
@@ -282,6 +296,7 @@ const header = stylex.create({
   roleNested: { display: { default: null, [breakpoints.tiny]: 'none' } },
   title: { fontSize: { default: 12, [breakpoints.tiny]: 11 }, fontWeight: 450, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 },
   titleNested: { fontSize: 11, fontWeight: 400, color: colors.textSoft },
+  artifacts: { flexShrink: 0 },
   chips: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: { default: '32%', [breakpoints.narrow]: '25%' }, overflowX: 'auto', scrollbarWidth: 'none', flexShrink: 0 },
   chip: {
     display: 'flex',
