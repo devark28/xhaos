@@ -261,6 +261,9 @@ export interface Project {
   workspaceId: string;
   name: string;
   path: string; // a folder on the server
+  // The models an agent here may switch itself to (with your approval each
+  // time); null: every configured model.
+  switchModels?: { provider: string; model: string }[] | null;
 }
 export interface FileEntry {
   name: string;
@@ -283,9 +286,13 @@ export interface UsageReport {
 export interface ToolInfo {
   name: string;
   description: string;
-  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact';
-  source: string; // built-in, channels, or memory
+  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | '';
+  source: string; // built-in, channels, memory, boards, or mcp (this server's own MCP endpoint)
+  // Who calls it: an agent (internal), a token or the supervisor chat through MCP (external), or both.
+  audience: ToolAudience;
+  scopes?: string[]; // external tools: the token scopes that reach it (any one)
 }
+export type ToolAudience = 'internal' | 'external' | 'both';
 export interface McpTool {
   name: string;
   agentName: string;

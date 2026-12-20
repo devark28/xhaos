@@ -49,6 +49,7 @@ function toolEntry(data: ToolData, seq: number): Entry {
     // A channel to agents outside the caller's family: who, and what they do.
     return { kind: 'approval', callId: data.callId, state: data.state, text: `Open channel ${data.summary}?`, command: data.preview || '', language: 'text', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
   }
+  if (data.effect === 'model') return selfModelEntry(data, seq);
   if (data.name.startsWith('board_')) return boardEntry(data, seq);
   const write = data.effect === 'write';
   const verb = toolVerbs[data.name] || data.name;
@@ -69,6 +70,17 @@ function toolEntry(data: ToolData, seq: number): Entry {
     output: write && data.preview && data.state !== 'failed' ? data.preview : output,
     seq,
   };
+}
+
+// An agent switching its own model: always waits for the owner. The card shows
+// from and to, the agent's reason, the cost and the provider's limits (the
+// server writes them as lines, see app/run/selfmodel.go).
+function selfModelEntry(data: ToolData, seq: number): Entry {
+  if (data.state === 'pending') {
+    return { kind: 'approval', callId: data.callId, state: data.state, text: 'Switch this agent’s model?', command: data.preview || data.summary, language: 'text', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
+  }
+  const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `Switch own model${note ? ` · ${note}` : ''}`, command: data.preview || data.summary || '', output: data.state === 'denied' ? '' : data.output || '', seq };
 }
 
 // Board calls: the approval shows what will be added, as text (with the image
