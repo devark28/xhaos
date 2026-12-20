@@ -61,3 +61,4 @@ Every method the page can call names its workspace, as an argument or a `workspa
 - [design-notes.md](design-notes.md): the reasoning Xhaos was designed from.
 - [permissions.md](permissions.md): the policy and approval rules.
 - [skills.md](skills.md): the skills format.
+- [hooks.md](hooks.md): hooks, the event model they react to, and persistent timers.

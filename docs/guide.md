@@ -181,6 +181,10 @@ Agents read pages with `web_fetch(url)` (HTML becomes readable text: headings, l
 
 Settings → Skills holds skills in Claude Code's format (a `SKILL.md` with a name and description, plus files): workspace skills uploaded as `.skill` files, and project skills found in each project's `.claude/skills/` or `.xhaos/skills/`, each with an on/off switch. Agents see the enabled ones by name and description, load one with `skill_read`, and run its scripts by naming it in a `bash` call (`$SKILL_<NAME>` is its folder, read-only). See [docs/skills.md](skills.md).
 
+## Hooks
+
+Settings → Hooks runs an action when an agent is created, completes, waits, is terminated or has been idle a while: a command you approve once, or the built-in cleaner of build caches in the worktrees the agent created. See [docs/hooks.md](hooks.md).
+
 ## Dangerously allow
 
 The top step of an agent's **Approvals** (its menu), **Dangerously allow…**, lets that agent run, for the time you choose (15m, 1h, 4h, 1d, or your own like 10s or 1h30m; 10 seconds to 7 days), every call that would wait for you: writes, any command, commits and pushes, MCP tools. It takes your passphrase, is per agent (its subagents do not get it), shows `danger` and the time left as the card's label (in red), is recorded in the agent's history, and ends on its own, with **Turn off dangerously allow** (in the same place while it is on), or when you pick **Manual** or **Auto**; either way the agent is back on its stored mode (the one you pick, if you pick one). Every agent normally stops after 40 model calls in a row until you write to it; under **Call limit** (folded away in the dialog) a session can raise that number, or switch the limit off. It lasts only for that session: when it ends, the agent is back to 40.
