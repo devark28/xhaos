@@ -1,7 +1,7 @@
 // The composer: its text, model choice, attachments, slash commands, and what
 // submitting does. The text lives in the <xhaos-input> element itself (it
 // owns its content); `draft` mirrors it so it survives remounts.
-import { takeMention } from '../../composer-target.ts';
+import { takeMention, parseFork } from '../../composer-target.ts';
 import { resolveChatSubmit } from '../../supervisor.ts';
 import { loadAppearance } from '../appearance.ts';
 import { pickerChoices } from '../../backend-view.ts';
@@ -11,7 +11,7 @@ import { storeFiles, uploadFiles } from '../../attachments.ts';
 import { applyAgentCommand } from '../../agent-actions.ts';
 import { update, get, workspaceOf, findAgent, focusLater, toast, errorText, save, type Btw, type Panel, type SlashCommand } from './store.ts';
 import { call, connected, isSample, applySamples } from './backend.ts';
-import { newAgent, sendMessage, focusNewAgent, terminateAgent, restore, stopAgent, decide } from './agents.ts';
+import { newAgent, sendMessage, focusNewAgent, terminateAgent, restore, stopAgent, decide, forkAgent } from './agents.ts';
 import { sendChat } from './supervisor.ts';
 import { openPanel, showProviders, showTools } from './panels.ts';
 import type { XhaosInput } from '../../rich-input.ts';
@@ -95,6 +95,7 @@ export const slashCommands: SlashCommand[] = [
   ['terminate', 'Terminate an agent and its subagents', '/terminate [agent ID]'],
   ['history', 'Terminated agents and retained history', '/history'],
   ['restore', 'Restore a removed agent', '/restore 11'],
+  ['fork', 'Fork an agent: a new one with its conversation', '/fork 11 [task]'],
   ['channels', 'Agent communication channels', '/channels'],
   ['memory', 'View and edit saved memories', '/memory'],
   ['samples', 'Show or hide sample agents on the backend page', '/samples off'],
@@ -194,6 +195,12 @@ function runSlashCommand(value: string, attachments: Attachment[] = []) {
       const candidates = activeAgents(workspaceOf(s).agents).filter(agent => (explicit ? agent.id === idArg(explicit) : s.selected.has(agent.id)));
       if (candidates.length !== 1) { toast('Attach one active agent, or specify its ID.'); return; }
       done(); terminateAgent(candidates[0].id); return;
+    }
+    case 'fork': {
+      const fork = parseFork(args);
+      if (!fork) { toast('Use /fork followed by an agent ID, and optionally a task.'); return; }
+      if (!findAgent(fork.id)) { toast('Agent not found.'); return; }
+      done(); void forkAgent(fork.id, fork.task); return;
     }
     case 'remove': case 'restore': {
       if (connected() && !isSample(idArg(args))) { notWired(`/${name}`); return; }

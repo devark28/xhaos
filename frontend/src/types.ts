@@ -74,6 +74,7 @@ export interface Agent {
   danger?: Danger;
   parentId?: number;
   projectId?: number;
+  forkOf?: number; // forked from this agent: its history up to the fork point is this one's start
   title: string;
   status: Status;
   role?: string;
@@ -189,6 +190,7 @@ export interface BackendAgent {
   createdAt: string;
   danger?: Danger;
   titleProposal?: TitleProposal;
+  forkOf?: number; // forked from this agent (app/agent/fork.go)
 }
 
 export interface BackendEvent {

@@ -138,3 +138,21 @@ test('an attached project names where new agents go and must match messaged agen
   assert.equal(projectConflict(agents, 2).id, 3);
   assert.equal(projectConflict([{ id: 9 }], 2).id, 9); // no project is not "the same project"
 });
+
+test('/fork takes an agent ID and an optional task', async () => {
+  const { parseFork } = await import('./composer-target.ts');
+  assert.deepEqual(parseFork('12'), { id: 12, task: '' });
+  assert.deepEqual(parseFork(' #12  try the other fix\nand test it '), { id: 12, task: 'try the other fix\nand test it' });
+  assert.equal(parseFork(''), null);
+  assert.equal(parseFork('twelve'), null);
+});
+
+test('a fork keeps its source in the view', () => {
+  const view = viewFromSnapshot({ workspace: { id: 'default', name: 'Default' }, seq: 2, agents: [
+    { id: 1, workspaceId: 'default', title: 'a', status: 'idle', policy: { access: 'rw', review: 'auto', commit: 'allowed' }, createdAt: '' },
+    { id: 2, workspaceId: 'default', title: 'Fork of #1: a', status: 'idle', policy: { access: 'rw', review: 'auto', commit: 'allowed' }, createdAt: '', forkOf: 1 },
+  ], transcript: [] } as never);
+  const fork = view.agents.find(a => a.id === 2);
+  assert.equal(fork?.forkOf, 1);
+  assert.equal(view.agents.find(a => a.id === 1)?.forkOf, undefined);
+});

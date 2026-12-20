@@ -12,6 +12,7 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
     id: agent.id,
     parentId: agent.parentId || 0,
     projectId: agent.projectId || 0,
+    forkOf: agent.forkOf || undefined,
     title: agent.title,
     role: agent.role || '',
     status: statuses[agent.status] || 'idle',
