@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,5 +74,42 @@ func TestA200kWindowKeepsTheToolsOwnLimit(t *testing.T) {
 	}
 	if strings.Contains(got, "output cut at") || !strings.Contains(got, "call read_file with offset=") {
 		t.Fatalf("the tool's own note was not replaced:\n%s", got[len(got)-300:])
+	}
+}
+
+// A model whose every reply reports the window as nearly full, and which keeps
+// asking for the same read: the compaction loop. After three compactions the
+// agent stops and says why, instead of summarizing for ever.
+func TestAnAgentThatRefillsItsContextStopsAfterThreeCompactions(t *testing.T) {
+	root := t.TempDir()
+	writeLines(t, root, "big.txt", 400)
+	compacted := 0
+	h := setupIn(t, root, func(turn llm.Turn) (llm.Result, error) {
+		if strings.HasPrefix(turn.System, "You compact") {
+			compacted++
+			return llm.Result{Text: fmt.Sprintf("SUMMARY %d", compacted), StopReason: "end_turn"}, nil
+		}
+		return llm.Result{Calls: []llm.ToolCall{tc(fmt.Sprintf("c%d", len(turn.Messages)), "read_file", map[string]any{"path": "big.txt"})},
+			StopReason: "tool_use", InputTokens: 900}, nil
+	})
+	if _, err := h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}, ContextTokens: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	auto := policy.Policy{Access: "rw", Review: "auto", Commit: "review"}
+	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Prompt: "read it", Provider: "f", Model: "m1", Policy: &auto})
+	h.waitStatus(t, a.ID, agent.StatusAttention)
+	if compacted != 3 {
+		t.Fatalf("compacted %d times, want 3", compacted)
+	}
+	var stop string
+	for _, raw := range transcript(t, h) {
+		var m agent.MessageData
+		json.Unmarshal([]byte(raw), &m)
+		if m.From == agent.FromSystem {
+			stop = m.Body
+		}
+	}
+	if !strings.Contains(stop, "context filled up 3 times") || !strings.Contains(stop, "from read_file") {
+		t.Fatalf("system note = %q", stop)
 	}
 }

@@ -647,6 +647,10 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		if overflow || estimate(conv, last) > int64(float64(budget)*compactAt) {
 			forced := overflow
 			overflow = false
+			if why := compactionStorm(history, conv); why != "" {
+				fail(why)
+				return
+			}
 			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
 				_ = session.Reset()
