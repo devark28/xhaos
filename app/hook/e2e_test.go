@@ -669,3 +669,74 @@ func TestEventLogDoesNotTouchTheRunLog(t *testing.T) {
 		t.Fatalf("settings = %+v err=%v", st, err)
 	}
 }
+
+func TestEventLogPagesAndFilters(t *testing.T) {
+	e := setup(t)
+	e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true})
+	a := e.agentWith("page one", auto)
+	b := e.agentWith("page two", auto)
+	e.flush()
+	e.terminate(a)
+	all, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, Limit: hook.MaxEventsPage})
+	if all.Total < 8 || all.More || len(all.Events) != all.Total || all.Matches != all.Total {
+		t.Fatalf("all = total %d matching %d more %v shown %d", all.Total, all.Matches, all.More, len(all.Events))
+	}
+	// The default page is 20; pages of 3 walk the log newest first without a gap or repeat.
+	if d, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws}); len(d.Events) != min(all.Total, hook.DefaultEventsPage) {
+		t.Fatalf("default page = %d", len(d.Events))
+	}
+	var seen []int64
+	var before int64
+	for pages := 0; ; pages++ {
+		p, err := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, Limit: 3, BeforeID: before})
+		if err != nil || pages > 20 {
+			t.Fatalf("paging: %v after %d pages", err, pages)
+		}
+		for _, ev := range p.Events {
+			seen = append(seen, ev.ID)
+		}
+		if !p.More {
+			if len(p.Events) == 0 {
+				t.Fatal("last page empty")
+			}
+			break
+		}
+		if len(p.Events) != 3 {
+			t.Fatalf("short page %d with more to come", len(p.Events))
+		}
+		before = p.Events[len(p.Events)-1].ID
+	}
+	if len(seen) != all.Total {
+		t.Fatalf("paging saw %d of %d", len(seen), all.Total)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] >= seen[i-1] {
+			t.Fatalf("not newest first: %v", seen)
+		}
+	}
+	// The filters, and what they offer.
+	k, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, Kind: "agent.terminated", Limit: hook.MaxEventsPage})
+	if len(k.Events) != 1 || k.Matches != 1 || k.Total != all.Total {
+		t.Fatalf("kind filter = %+v", k)
+	}
+	ag, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, AgentID: b.ID, Limit: 2})
+	if ag.Matches == 0 || ag.Matches >= all.Total || !ag.More || len(ag.Events) != 2 || ag.Events[0].AgentID != b.ID {
+		t.Fatalf("agent filter = %+v", ag)
+	}
+	if len(ag.Agents) != 2 || ag.Agents[0] != b.ID || ag.Agents[1] != a.ID || len(ag.Kinds) < 4 {
+		t.Fatalf("facets = agents %v kinds %v", ag.Agents, ag.Kinds)
+	}
+	// What arrived since a page was read.
+	newest := all.Events[0].ID
+	c := e.agentWith("page three", auto)
+	e.flush()
+	fresh, _ := e.s.Hooks.Events(hook.EventsRequest{WorkspaceID: ws, AfterID: newest, Limit: hook.MaxEventsPage})
+	if len(fresh.Events) == 0 || fresh.Events[len(fresh.Events)-1].ID <= newest {
+		t.Fatalf("after = %+v", fresh)
+	}
+	for _, ev := range fresh.Events {
+		if ev.AgentID != c.ID {
+			t.Fatalf("after returned an old event: %+v", ev)
+		}
+	}
+}

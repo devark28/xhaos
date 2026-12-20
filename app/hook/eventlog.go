@@ -100,44 +100,73 @@ func (s *Service) SetEventLog(req EventLogRequest) (Settings, error) {
 	return settingsOf(s.db, req.WorkspaceID)
 }
 
-// EventsRequest asks for the stored events.
+// EventsRequest asks for a page of the stored events, newest first.
 type EventsRequest struct {
 	WorkspaceID string `json:"workspaceId"`
 	// Kind, when set, shows only that kind; AgentID only that agent.
 	Kind    string `json:"kind,omitempty"`
 	AgentID int64  `json:"agentId,omitempty"`
-	Limit   int    `json:"limit,omitempty"` // 0: 200
+	// BeforeID, when set, returns only events older than that id: the next
+	// page is the one after the last id of this. AfterID, when set, returns
+	// only newer ones (what arrived since the page was read).
+	BeforeID int64 `json:"beforeId,omitempty"`
+	AfterID  int64 `json:"afterId,omitempty"`
+	Limit    int   `json:"limit,omitempty"` // 0: DefaultEventsPage
 }
 
-// EventList is the stored events, newest first.
+// DefaultEventsPage is how many events a page holds; MaxEventsPage the most one may.
+const (
+	DefaultEventsPage = 20
+	MaxEventsPage     = 100
+)
+
+// EventList is a page of the stored events, newest first.
 type EventList struct {
-	Keeping bool          `json:"keeping"`
-	Cap     int           `json:"cap"`
-	Total   int           `json:"total"`
-	Events  []LoggedEvent `json:"events"`
+	Keeping bool `json:"keeping"`
+	Cap     int  `json:"cap"`
+	Total   int  `json:"total"`    // every stored event of the workspace
+	Matches int  `json:"matching"` // those that pass Kind and AgentID
+	// More: older events pass the filter beyond this page (ask again with
+	// BeforeID set to the last id).
+	More   bool          `json:"more"`
+	Events []LoggedEvent `json:"events"`
+	// Kinds and Agents are what the filter can choose from: the kinds and
+	// agents that have events in the log.
+	Kinds  []string `json:"kinds"`
+	Agents []int64  `json:"agents"`
 }
 
-// Events returns the stored events, newest first.
+// Events returns a page of the stored events, newest first.
 func (s *Service) Events(req EventsRequest) (EventList, error) {
 	if _, err := workspace.Get(s.db, req.WorkspaceID); err != nil {
 		return EventList{}, err
 	}
-	out := EventList{Keeping: eventLogOn(s.db, req.WorkspaceID), Cap: EventLogCap, Events: []LoggedEvent{}}
+	out := EventList{Keeping: eventLogOn(s.db, req.WorkspaceID), Cap: EventLogCap, Events: []LoggedEvent{}, Kinds: []string{}, Agents: []int64{}}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM hook_events WHERE workspace_id = ?`, req.WorkspaceID).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	limit := req.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 200
+	const match = `workspace_id = ? AND (? = '' OR kind = ?) AND (? = 0 OR agent_id = ?)`
+	args := []any{req.WorkspaceID, req.Kind, req.Kind, req.AgentID, req.AgentID}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM hook_events WHERE `+match, args...).Scan(&out.Matches); err != nil {
+		return out, err
 	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultEventsPage
+	}
+	limit = min(limit, MaxEventsPage)
 	rows, err := s.db.Query(`SELECT id, event_id, kind, at, agent_id, project_id, data, paths FROM hook_events
-		WHERE workspace_id = ? AND (? = '' OR kind = ?) AND (? = 0 OR agent_id = ?) ORDER BY id DESC LIMIT ?`,
-		req.WorkspaceID, req.Kind, req.Kind, req.AgentID, req.AgentID, limit)
+		WHERE `+match+` AND (? = 0 OR id < ?) AND (? = 0 OR id > ?) ORDER BY id DESC LIMIT ?`,
+		append(args, req.BeforeID, req.BeforeID, req.AfterID, req.AfterID, limit+1)...)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if len(out.Events) == limit {
+			out.More = true
+			break
+		}
 		e := LoggedEvent{WorkspaceID: req.WorkspaceID}
 		var at, data, paths string
 		if err := rows.Scan(&e.ID, &e.EventID, &e.Kind, &at, &e.AgentID, &e.ProjectID, &data, &paths); err != nil {
@@ -153,7 +182,43 @@ func (s *Service) Events(req EventsRequest) (EventList, error) {
 		}
 		out.Events = append(out.Events, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	if err := s.facets(req.WorkspaceID, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// facets fills what the filter offers.
+func (s *Service) facets(ws string, out *EventList) error {
+	ks, err := s.db.Query(`SELECT DISTINCT kind FROM hook_events WHERE workspace_id = ? ORDER BY kind`, ws)
+	if err != nil {
+		return err
+	}
+	defer ks.Close()
+	for ks.Next() {
+		var k string
+		if err := ks.Scan(&k); err != nil {
+			return err
+		}
+		out.Kinds = append(out.Kinds, k)
+	}
+	ag, err := s.db.Query(`SELECT DISTINCT agent_id FROM hook_events WHERE workspace_id = ? AND agent_id <> 0 ORDER BY agent_id DESC LIMIT 100`, ws)
+	if err != nil {
+		return err
+	}
+	defer ag.Close()
+	for ag.Next() {
+		var id int64
+		if err := ag.Scan(&id); err != nil {
+			return err
+		}
+		out.Agents = append(out.Agents, id)
+	}
+	return nil
 }
 
 // ClearEvents deletes the stored events of the workspace.

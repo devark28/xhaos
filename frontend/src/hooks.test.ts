@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, eventDetail, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
   const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
@@ -37,4 +37,16 @@ test('eventDetail lists data and counts paths', () => {
   assert.equal(eventDetail({ data: { reason: 'user', n: 3, note: 'two words' }, paths: { worktrees: ['/a', '/b'], touched: [] } }),
     'reason=user n=3 note="two words" worktrees=2');
   assert.equal(eventDetail({ data: { long: 'x'.repeat(100) } }, 10), `long=${'x'.repeat(9)}…`);
+});
+
+test('eventLines keeps every field and path whole', () => {
+  assert.deepEqual(eventLines({}), []);
+  assert.deepEqual(eventLines({ data: { note: 'two words', n: 3, deep: { a: 1 } }, paths: { worktrees: ['/w/1'], touched: ['/w/1/a.rs'] } }),
+    ['note=two words', 'n=3', 'deep={"a":1}', 'worktree /w/1', 'touched /w/1/a.rs']);
+});
+
+test('showMore names how many the next page adds', () => {
+  assert.equal(showMore(57), 'Show 20 more');
+  assert.equal(showMore(7), 'Show 7 more');
+  assert.equal(showMore(30, 10), 'Show 10 more');
 });

@@ -61,7 +61,22 @@ export interface LoggedEvent {
   id: number; eventId: string; kind: string; at: string; agentId?: number; projectId?: number;
   data?: Record<string, unknown>; paths?: { worktrees?: string[]; touched?: string[] };
 }
-export interface EventList { keeping: boolean; cap: number; total: number; events: LoggedEvent[] }
+export interface EventList {
+  keeping: boolean; cap: number; total: number; matching: number; more: boolean;
+  events: LoggedEvent[]; kinds: string[]; agents: number[];
+}
+export const EVENT_PAGE = 20, EVENT_FILTER_FROM = 10;
+
+// showMore is the label of the button that loads the next page: "Show 20 more", or fewer when fewer are left.
+export const showMore = (left: number, page = EVENT_PAGE) => `Show ${Math.min(left, page)} more`;
+
+// eventLines is a logged event in full, one line per field and path, for the expanded row.
+export function eventLines(ev: Pick<LoggedEvent, 'data' | 'paths'>): string[] {
+  const out = Object.entries(ev.data ?? {}).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
+  for (const w of ev.paths?.worktrees ?? []) out.push(`worktree ${w}`);
+  for (const t of ev.paths?.touched ?? []) out.push(`touched ${t}`);
+  return out;
+}
 
 // eventDetail is the data and paths of a logged event on one line: key=value
 // pairs, strings quoted only when they hold a space, long values cut short.
