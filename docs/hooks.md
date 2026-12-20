@@ -92,8 +92,15 @@ Settings → Developer (Developer mode on) → **Keep event log**. Off by
 default, per workspace. When on, `Engine.emit` stores every event it emits
 (kind, time, agent, project, data, paths) in `hook_events`, whether or not a
 hook matched it, and keeps the newest `EventLogCap` (2000) per workspace.
-Each field is cut to 8 KB. The same section lists the newest 100 with Refresh
-and Clear. Turning it off stops storing and leaves what is there until Clear.
+Each field is cut to 8 KB. The same section lists them in a box of its own
+height that scrolls inside itself: the newest 20, then "Show N more" for the
+next page. The server pages it (`BeforeID` cursor, 20 a page, 100 at most),
+so the page never holds the whole log; new events are added on top while it is
+open. Once there are more than ten, a filter by event kind and by agent
+appears (the server filters, and says what it can choose from). A row's data
+is clamped to one line; click it to read every field and path. Refresh and
+Clear sit above the list. Turning it off stops storing and leaves what is
+there until Clear.
 Off, nothing is stored beyond the run log. Service methods: `SetEventLog`,
 `Events`, `ClearEvents`.
 
