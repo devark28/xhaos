@@ -97,6 +97,9 @@ type Runner struct {
 	// whose network goes through the proxy (package secret, egress).
 	Secrets *secret.Sealer
 	Egress  *egress.Proxy
+	// ModelSwitch, when set, gives agents set_model: asking the owner to
+	// switch their own model (selfmodel.go).
+	ModelSwitch *ModelSwitch
 	// Usage, when set, counts the tokens of every model call.
 	Usage *usage.Recorder
 	// Limits, when set, knows which providers are out of limit: a turn on one
@@ -158,7 +161,7 @@ func (r *Runner) profile(a agent.Agent) (Profile, bool) {
 
 // specs lists every tool an agent in the workspace can call.
 func (r *Runner) specs(ws string, a agent.Agent) []llm.Tool {
-	specs := append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...)
+	specs := append(append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...), selfModel{r}.Specs(ws)...)
 	for _, x := range r.Extras {
 		specs = append(specs, x.Specs(ws)...)
 	}
@@ -183,6 +186,9 @@ func (r *Runner) extra(a agent.Agent, name string) ExternalTools {
 	}
 	if (titleTools{r}).Owns(name) {
 		return titleTools{r}
+	}
+	if (selfModel{r}).Owns(name) {
+		return selfModel{r}
 	}
 	for _, x := range r.Extras {
 		if x.Owns(name) {
@@ -423,9 +429,9 @@ func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call t
 }
 
 // Catalog lists the runner's own tools beyond tool.Specs (read_attachment,
-// propose_title), for the Tools panel.
+// propose_title, set_model), for the Tools panel.
 func (r *Runner) Catalog() []tool.Info {
-	return append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...)
+	return append(append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...), selfModel{r}.Catalog()...)
 }
 
 // rootFor is the folder an agent's tools work in.
@@ -712,7 +718,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			case agent.FromTool:
 				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
 			default:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
+				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale || m.Model != "" && m.Model != a.Model})
 			}
 		}
 
@@ -743,7 +749,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			fail(fmt.Sprintf("Model call failed (%s %s): %v", kind, a.Model, err))
 			return
 		}
-		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.Context()}
+		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Model: a.Model, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.Context()}
 		if res.Text != "" || len(res.Raw) > 0 || len(res.Calls) > 0 {
 			if err := r.agents.Append(ws, id, reply); err != nil {
 				slog.Error("run: save reply", "agent", id, "err", err)
@@ -844,11 +850,11 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 			verdict, reason := a.Policy.Gate(call.Effect, call.Commit)
 			by := "policy"
 			// Dangerously allow: what would ask runs, except secrets, channels outside
-			// the family, and deleting the owner's drawing; git stays on its locked branch.
+			// the family, deleting the owner's drawing, and switching its own model; git stays on its locked branch.
 			if a.DangerActive(time.Now()) {
 				if why := lockBreak(a, call); why != "" {
 					verdict, reason = policy.Deny, why
-				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete {
+				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete && call.Effect != policy.EffectModel {
 					verdict, reason, by = policy.Allow, "", "danger"
 				}
 			}
@@ -1232,37 +1238,71 @@ func writeAttached(b *strings.Builder, files []attachment.Ref) {
 	}
 }
 
-// attachmentsMark starts the line Xhaos adds to a summary.
-const attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+// The lines Xhaos adds to a summary. Each starts with its mark, so the next
+// compaction can find and drop it.
+const (
+	attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+	shownMark       = "\n\nImages and PDFs shown earlier, no longer visible, and not readable with read_attachment (name, id): "
+	// attachmentLimit is how many files each line names: the newest.
+	attachmentLimit = 50
+	// olderFiles says where the rest are; "ask the owner" until the agent
+	// has a tool to search its history.
+	olderFiles = "… and %d older: ask the owner"
+)
 
-// attachmentLine lists, from the log, every file sent in msgs that
-// read_attachment can read (text; images and PDFs only come with their own
-// message), whatever the summary says. It is empty when there is none.
+// attachmentLine adds to a summary, from the log, the files sent in msgs:
+// the newest attachmentLimit that read_attachment can read (text), then,
+// in a shorter note, the images and PDFs that only came with their own
+// message. Each file counts once, however often it was sent, whatever the
+// summary says. It is empty when there are none.
 func attachmentLine(msgs []agent.MessageData) string {
-	var items []string
+	var readable, shown []string
 	seen := map[string]bool{}
-	for _, m := range msgs {
-		for _, f := range m.Attachments {
-			if seen[f.ID] || strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+	for i := len(msgs) - 1; i >= 0; i-- { // newest first
+		for j := len(msgs[i].Attachments) - 1; j >= 0; j-- {
+			f := msgs[i].Attachments[j]
+			if f.ID == "" || seen[f.ID] {
 				continue
 			}
 			seen[f.ID] = true
-			items = append(items, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+			// One short line each, whatever the file is called.
+			item := fmt.Sprintf("%.120s (%s)", strings.Join(strings.Fields(f.Name), " "), f.ID)
+			if strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+				shown = append(shown, item)
+			} else {
+				readable = append(readable, item)
+			}
 		}
 	}
+	return listAttachments(attachmentsMark, readable) + listAttachments(shownMark, shown)
+}
+
+// listAttachments writes items (newest first) oldest first, at most
+// attachmentLimit of them, and how many older ones were left out.
+func listAttachments(mark string, items []string) string {
 	if len(items) == 0 {
 		return ""
 	}
-	return attachmentsMark + strings.Join(items, "; ")
+	older := len(items) - min(len(items), attachmentLimit)
+	items = items[:len(items)-older]
+	slices.Reverse(items)
+	out := mark + strings.Join(items, "; ")
+	if older > 0 {
+		out += "; " + fmt.Sprintf(olderFiles, older)
+	}
+	return out
 }
 
-// stripAttachmentLine removes that line from a summary, so the next
-// compaction writes it again from the log instead of summarizing it.
+// stripAttachmentLine removes those lines from a summary, so the next
+// compaction writes them again from the log instead of summarizing them.
 func stripAttachmentLine(summary string) string {
-	if i := strings.LastIndex(summary, attachmentsMark); i >= 0 {
-		return summary[:i]
+	cut := len(summary)
+	for _, mark := range []string{attachmentsMark, shownMark} {
+		if i := strings.LastIndex(summary, mark); i >= 0 {
+			cut = min(cut, i)
+		}
 	}
-	return summary
+	return summary[:cut]
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a

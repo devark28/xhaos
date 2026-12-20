@@ -67,6 +67,10 @@ const (
 	// (another top-level agent and its subagents): it always waits for the
 	// owner, whatever the policy, so agents never start talking unseen.
 	EffectContact = "contact"
+	// EffectModel is an agent switching its own provider and model: it
+	// always waits for the owner, whatever the policy and even under
+	// dangerously allow, because it spends the owner's money and quota.
+	EffectModel = "model"
 	// EffectSecret is a command given secrets (package secret): it always
 	// asks, whatever the agent's policy, unless the owner trusted every
 	// secret it uses for this agent (then it is gated as a plain command).
@@ -94,6 +98,9 @@ func (p Policy) Gate(effect string, commit bool) (verdict, reason string) {
 	}
 	if effect == EffectContact {
 		return Ask, "opening a channel to agents outside its own family needs your approval"
+	}
+	if effect == EffectModel {
+		return Ask, "switching its own model needs your approval"
 	}
 	if effect == EffectNet {
 		if p.Review == "auto" {
