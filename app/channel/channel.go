@@ -121,7 +121,10 @@ func Migrate(db *sql.DB) error {
 	if err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
-	return nil
+	// A channel's latest message and its count read by channel_id; without
+	// this each of them scans every message in the workspace.
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS channel_messages_by_channel ON channel_messages (channel_id, id)`)
+	return err
 }
 
 // Service holds channels. Its exported methods are the client-facing API
