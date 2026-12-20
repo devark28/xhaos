@@ -174,7 +174,7 @@ function RunLine({ run, kinds }: { run: HookRun; kinds: HookKind[] }) {
     <div data-hook-run={run.status} {...stylex.props(s.run)}>
       <span {...stylex.props(s.runHead)}>
         <span {...stylex.props(s.status, run.status === 'ok' ? s.ok : run.status === 'failed' ? s.bad : s.skipped)}>{run.status}</span>
-        <span {...stylex.props(s.itemName)}>{run.hookName}</span>
+        <span title={run.hookName} {...stylex.props(s.runName)}>{run.hookName}</span>
         {run.bytesFreed > 0 && <span data-run-freed {...stylex.props(s.freed)}>{bytesText(run.bytesFreed)} freed</span>}
         <time dateTime={run.at} title={at.toLocaleString()} {...stylex.props(s.time)}>{at.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
       </span>
@@ -189,7 +189,6 @@ const s = stylex.create({
   muted: { margin: 0, color: colors.textFaint, fontSize: 10.5, lineHeight: 1.5 },
   head: { margin: 0, marginTop: 10, fontSize: 11, fontWeight: 600, color: colors.textSub, display: 'flex', alignItems: 'center', gap: 6 },
   item: { display: 'flex', flexDirection: 'column', gap: 3, padding: 8, borderRadius: 4, backgroundColor: colors.sunken },
-  itemName: { flexGrow: 1, minWidth: 0, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   code: { fontFamily: 'ui-monospace, monospace', fontSize: 10, color: colors.textMuted, whiteSpace: 'pre-wrap', wordBreak: 'break-all' },
   warn: { margin: 0, color: colors.warn, fontSize: 10.5 },
   form: { display: 'flex', flexDirection: 'column', gap: 6, padding: 8, borderRadius: 4, backgroundColor: colors.sunken, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line },
@@ -202,7 +201,8 @@ const s = stylex.create({
   note: { flexGrow: 1, minWidth: 0, color: colors.textMuted, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   freed: { marginLeft: 'auto', color: colors.effectRead, fontSize: 10 },
   run: { display: 'flex', flexDirection: 'column', gap: 2, paddingBlock: 5, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.lineFaint },
-  runHead: { display: 'flex', alignItems: 'center', gap: 6 },
+  runHead: { display: 'flex', alignItems: 'baseline', gap: 6 },
+  runName: { flexGrow: 1, minWidth: 0, color: colors.text, overflowWrap: 'anywhere' },
   status: { fontSize: 9.5, textTransform: 'uppercase', letterSpacing: 0.4 },
   ok: { color: colors.effectRead },
   bad: { color: colors.danger },
