@@ -91,6 +91,9 @@ func main() {
 	nodeURL := flag.String("node-url", "", "public HTTPS address nodes connect to, where a reverse proxy passes /xhaos/node to this server (default: https:// and the first -public-host; see docs/nodes.md)")
 	classifierURL := flag.String("classifier-url", "", "the local command classifier's llama-server: a Unix socket, unix:/run/xhaos-classifier/classifier.sock, or a base URL (optional; without it only the built-in list of build, test and lint commands is used)")
 	classifierTimeout := flag.Duration("classifier-timeout", 15*time.Second, "time limit for one classifier answer; past it the command asks")
+	recallURL := flag.String("recall-url", "", "history search's embedding model, a llama-server started with --embedding: a Unix socket, unix:/run/xhaos-recall/recall.sock, or a base URL (optional; without it history_search matches by keyword only)")
+	recallModel := flag.String("recall-model", "bge-small-en-v1.5", "the embedding model -recall-url runs; vectors of another model are dropped and made again")
+	recallBackfill := flag.Bool("recall-backfill", false, "also embed the history from before history search was first enabled (keyword search covers it anyway; embedding it takes CPU for hours)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -126,7 +129,7 @@ func main() {
 	if m := *sandboxMode; m != sandbox.Auto && m != sandbox.On && m != sandbox.Off {
 		log.Fatalf("-sandbox must be auto, on or off")
 	}
-	for flagName, u := range map[string]string{"-classifier-url": *classifierURL, "-dictation-url": *dictationURL} {
+	for flagName, u := range map[string]string{"-classifier-url": *classifierURL, "-dictation-url": *dictationURL, "-recall-url": *recallURL} {
 		if u != "" && !localhttp.IsUnix(u) {
 			log.Printf("%s is a TCP address: while that service is down, a sandboxed command can listen on its port and answer in its place; give it a Unix socket (unix:/path/to.sock, as install.sh sets up)", flagName)
 		}
@@ -160,6 +163,7 @@ func main() {
 			Timeout: *classifierTimeout,
 			Debug:   filepath.Join(filepath.Dir(*dbPath), "classifier-debug"),
 		},
+		Recall:    backend.RecallConfig{URL: *recallURL, Model: *recallModel, Backfill: *recallBackfill},
 		Publish:   func(e eventlog.Event) { hub.Publish(e.WorkspaceID, EventName, e) },
 		Notify:    func(d run.Delta) { hub.PublishLossy(d.WorkspaceID, DeltaEventName, d) },
 		BoardLive: func(ws string, n board.Notice) { hub.Publish(ws, BoardEventName, n) },

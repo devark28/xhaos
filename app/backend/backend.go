@@ -41,6 +41,7 @@ import (
 	"github.com/devark28/xhaos/app/llm/retry"
 	"github.com/devark28/xhaos/app/prefs"
 	"github.com/devark28/xhaos/app/provider"
+	"github.com/devark28/xhaos/app/recall"
 	"github.com/devark28/xhaos/app/run"
 	"github.com/devark28/xhaos/app/sandbox"
 	"github.com/devark28/xhaos/app/secret"
@@ -79,6 +80,15 @@ type Options struct {
 	NodeLive node.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
 	Classifier classifier.Config
+	// Recall is history search's embedding model (zero URL: keyword search only).
+	Recall RecallConfig
+}
+
+// RecallConfig is the embedding server history search uses.
+type RecallConfig struct {
+	URL      string // llama-server --embedding: unix:/path.sock or a base URL; "" for keyword search only
+	Model    string // the model it runs (recall.Models), stored with each vector
+	Backfill bool   // embed the history from before recall began too
 }
 
 // Services are the client-facing feature services plus server internals.
@@ -121,6 +131,11 @@ type Services struct {
 	egress      *egress.Proxy
 	// Vault is the passphrase guard (nil without Options.Passphrase).
 	Vault *auth.Vault
+	// Recall indexes agents' history for history_search (recall.db).
+	Recall      *recall.Indexer
+	recallStore *recall.Store
+	recallStop  context.CancelFunc
+	recallWG    sync.WaitGroup
 }
 
 // Open opens the database at path (the API key encryption key is kept beside
@@ -286,6 +301,19 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		return runner.ProjectRoot(a.WorkspaceID, a.ProjectID)
 	})
 	runner.Extras = append(runner.Extras, boardTools)
+	// History search keeps its index in recall.db, beside the database but
+	// on a connection of its own (package recall says why).
+	var emb recall.Embedder
+	if opts.Recall.URL != "" {
+		emb = recall.NewClient(opts.Recall.URL, opts.Recall.Model)
+	}
+	recallStore, err := recall.OpenStore(filepath.Join(dataDir, "recall.db"), opts.Recall.Model)
+	if err != nil {
+		return nil, fmt.Errorf("open recall.db: %w", err)
+	}
+	recaller := recall.NewIndexer(db, recallStore, emb, opts.Recall.Backfill)
+	recallTools := recall.NewTools(db, store, recaller)
+	runner.Extras = append(runner.Extras, recallTools)
 	risky := danger.NewService(store, store.Get)
 	runner.Guard = risky
 	risky.Root = func(a agent.Agent) (string, error) {
@@ -310,7 +338,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	catalog.More = func() []tool.Info {
-		return append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)
+		return append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), append(nodeTools.Catalog(), recallTools.Catalog()...)...)...)
 	}
 	runner.OnFinal = channels.OnFinal
 	spend := usage.NewService(db)
@@ -406,6 +434,14 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		mcp:         tools,
 		egress:      out,
 		Vault:       vault,
+		Recall:      recaller,
+		recallStore: recallStore,
+	}
+	if !opts.DisableRuns {
+		ctx, cancel := context.WithCancel(context.Background())
+		services.recallStop = cancel
+		services.recallWG.Add(1)
+		go func() { defer services.recallWG.Done(); recaller.Run(ctx) }()
 	}
 	if !opts.DisableRuns {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -426,6 +462,11 @@ func (s *Services) Close() error {
 	s.NodeHub.Close()
 	s.mcp.Close()
 	s.egress.Close()
+	if s.recallStop != nil {
+		s.recallStop()
+		s.recallWG.Wait()
+	}
+	s.recallStore.Close()
 	eventlog.Close(s.db)
 	return s.db.Close()
 }
