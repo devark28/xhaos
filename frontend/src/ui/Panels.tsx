@@ -34,9 +34,10 @@ import { useApp, workspaceOf, update, toast } from './state/store.ts';
 import { visibleCommands, developerMode, closeBtw } from './state/composer.ts';
 import { newBoard } from './state/boards.ts';
 import { restore } from './state/agents.ts';
+import { imagesOf, learnedNote, imageSettings, imageSettingLabel } from '../image-setting.ts';
 import { loadChannel, loadMemories, memoriesAreLoaded } from './state/backend.ts';
 import {
-  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, type ProviderForm,
+  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
 } from './state/panels.ts';
 
 const html = (value: string) => ({ __html: value });
@@ -312,7 +313,24 @@ function Providers({ message, testing }: { message?: string; testing?: string })
           <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
             <div>
               <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
-              <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+              <div data-provider-models={p.id} {...stylex.props(provider.modelList)}>
+                {p.models.map(model => {
+                  const images = imagesOf(p, model), note = learnedNote(images);
+                  return (
+                    <div key={model} data-model={model} {...stylex.props(provider.model)}>
+                      <span {...stylex.props(shell.muted, provider.modelName)}>{model}</span>
+                      <label {...stylex.props(shell.muted, provider.imagesLabel)}>
+                        Accepts images
+                        <select data-model-images={model} aria-label={`Accepts images: ${model}`} value={images.setting} onChange={event => setModelImages(p.id, model, event.target.value)} {...stylex.props(provider.input, provider.imagesSelect)}>
+                          {imageSettings.map(setting => <option key={setting} value={setting}>{imageSettingLabel[setting]}</option>)}
+                        </select>
+                      </label>
+                      {note && <span data-model-learned={model} {...stylex.props(provider.learned)}>{note}
+                        <Button data-reset-images={model} onClick={() => resetModelImages(p.id, model)}>Reset</Button></span>}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
             <div {...stylex.props(provider.actions)}>
               <Button data-edit-provider={p.id} onClick={() => edit(p.id)}>Edit</Button>
@@ -736,6 +754,12 @@ const channel = stylex.create({
 const provider = stylex.create({
   row: { display: 'flex', justifyContent: 'space-between', gap: 12, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
   models: { fontSize: 10, marginTop: 3 },
+  modelList: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 },
+  model: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3, fontSize: 10 },
+  modelName: { minWidth: 0, overflowWrap: 'anywhere' },
+  imagesLabel: { display: 'inline-flex', alignItems: 'center', gap: 5 },
+  imagesSelect: { paddingBlock: 2, paddingInline: 4, fontSize: 10 },
+  learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.warn },
   actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },

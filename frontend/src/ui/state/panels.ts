@@ -192,6 +192,16 @@ export async function testProvider(id: string) {
   try { const result = await call<{ message: string }>('provider', 'Test', get().active, id); showProviders(result.message); }
   catch (error) { showProviders(`Test failed: ${errorText(error)}`); }
 }
+// setModelImages sets "Accepts images" for one model; resetModelImages
+// forgets what was learned about it. Both return the provider's new state.
+export async function setModelImages(providerId: string, model: string, setting: string) {
+  try { await call('provider', 'SetImages', get().active, providerId, model, setting); await refreshProviders(); }
+  catch (error) { showProviders(`Could not change ${model}: ${errorText(error)}`); }
+}
+export async function resetModelImages(providerId: string, model: string) {
+  try { await call('provider', 'ResetImages', get().active, providerId, model); await refreshProviders(); }
+  catch (error) { showProviders(`Could not reset ${model}: ${errorText(error)}`); }
+}
 export async function removeProvider(id: string) {
   try { await call('provider', 'Delete', get().active, id); await refreshProviders(); showProviders('Removed.'); }
   catch (error) { showProviders(`Remove failed: ${errorText(error)}`); }
