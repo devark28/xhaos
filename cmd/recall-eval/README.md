@@ -12,8 +12,15 @@ go build -o /tmp/recall-eval ./cmd/recall-eval
 # with a model: start llama-server with --embedding first
 llama-server -m bge-small-en-v1.5-q8_0.gguf --embedding -t 2 -c 4096 -np 4 -b 2048 -ub 2048 --port 8090
 /tmp/recall-eval -corpus cmd/recall-eval/testdata/synthetic.json -url http://127.0.0.1:8090 -model bge-small-en-v1.5 \
-    -fusion 60:50,10:20 -json results.jsonl
+    -fusion 60:50,10:50:0.5,10:50:0.5:0.5 -json results.jsonl \
+    -cache /tmp/bge-small-en-v1.5.gob
 ```
+
+Each `-fusion` setting is `k:candidates[:keyword weight[:recency weight]]`,
+reported as mode `hybrid-k-n-w-r`; the defaults and the results that set
+them are in [docs/recall.md](../../docs/recall.md). `-cache` keeps chunk
+embeddings between runs (one file per model), so trying more settings embeds
+only the queries.
 
 `-model` must name what the server runs: `recall.Models` gives each known
 model its query prefix (bge-small, jina-embeddings-v2-base-code,
