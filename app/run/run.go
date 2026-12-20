@@ -611,7 +611,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		// The latest reply's tool calls are settled before anything else, even
 		// when the owner wrote meanwhile: results must follow their calls.
 		if i := lastReply(conv); i >= 0 && len(conv[i].Calls) > 0 && (i+1 == len(conv) || conv[i+1].From != agent.FromTool) {
-			if !r.settle(ctx, ws, a, conv[i]) {
+			if !r.settle(ctx, ws, a, conv[i], budget) {
 				return
 			}
 			continue
@@ -776,7 +776,7 @@ func hinted(states map[string]agent.ToolData) bool {
 // allows or denies are decided at once; the rest wait for the owner. When
 // every call is decided it runs the allowed ones in order, records their
 // results for the model, and returns true.
-func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData) bool {
+func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData, budget int64) bool {
 	root, err := r.rootFor(a)
 	if err != nil {
 		slog.Error("run: project root", "agent", a.ID, "err", err)
@@ -875,8 +875,13 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 
 	_ = r.agents.SetStatus(ws, a.ID, agent.StatusRunning)
 	results := make([]llm.ToolResult, 0, len(reply.Calls))
+	perResult, perRound := tool.Caps(r.windowFor(ws, a, budget))
+	used := 0 // bytes of results this round has produced so far
 	for _, c := range reply.Calls {
 		d := states[c.ID]
+		// What this result may take: the per-result cap, less what the round
+		// has used, but a call late in a round still gets a short answer.
+		allow := min(perResult, max(perRound-used, tool.FloorResult))
 		if d.State == agent.ToolAllowed {
 			if d.By != classifier.By { // the classifier's reason stays with the result
 				d.By, d.Reason = "", ""
@@ -894,6 +899,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 				call, err := r.prepare(root, ws, a, run)
 				out := ""
 				if err == nil {
+					if call.Name == "web_fetch" || call.Name == "read_attachment" {
+						call.Args = tool.ClampRead(call.Args, allow-800) // the tool then says where the next part starts
+					}
 					out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
 				}
 				if d.Run != "" {
@@ -922,6 +930,8 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		if res.Content == "" {
 			res.Content = "(no output)"
 		}
+		res.Content = tool.Cap(c.Name, res.Content, allow)
+		used += len(res.Content)
 		results = append(results, res)
 	}
 	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results}); err != nil {
@@ -929,6 +939,22 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		return false
 	}
 	return true
+}
+
+// windowFor is the model's context window in tokens for this agent: the
+// budget the run loop already holds, or the provider's own when the turn
+// resumed at a tool round before it looked it up.
+func (r *Runner) windowFor(ws string, a agent.Agent, budget int64) int64 {
+	if budget > 0 {
+		return budget
+	}
+	if r.providers == nil {
+		return provider.Provider{}.Budget()
+	}
+	if p, _, err := r.providers.Credentials(ws, a.Provider); err == nil || p.Kind != "" {
+		return p.Budget()
+	}
+	return provider.Provider{}.Budget()
 }
 
 // Conversation orders owner, agent, and tool-result messages as the model saw

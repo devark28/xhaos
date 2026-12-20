@@ -18,7 +18,7 @@ const (
 	perRoundShare  = 7  // 1/7 of the window, for all results of one round
 	minResultCap   = 4_000
 	minRoundCap    = 12_000
-	floorResult    = 1_500 // a call late in a round still gets this much
+	FloorResult    = 1_500 // a call late in a round still gets this much
 )
 
 // Caps are the result and round limits, in bytes, for a window of that many
