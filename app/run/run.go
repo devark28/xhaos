@@ -1000,11 +1000,17 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 	from := start
 	for i := len(conv) - 1; i >= start && i >= madeAt; i-- {
 		if conv[i].From == agent.FromAgent && conv[i].InputTokens > 0 {
-			tokens, from, chars = conv[i].InputTokens, i, 0
+			tokens, from, chars = spikeChecked(conv, start, i), i, 0
 			break
 		}
 	}
-	for _, m := range conv[from:] {
+	return tokens + int64((chars+charsOf(conv[from:]))/4)
+}
+
+// charsOf counts what a request carries of these messages.
+func charsOf(ms []agent.MessageData) int {
+	chars := 0
+	for _, m := range ms {
 		chars += len(m.Body)
 		for _, f := range m.Attachments {
 			chars += attachmentChars(f)
@@ -1016,8 +1022,35 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 			chars += len(c.Input)
 		}
 	}
-	return tokens + int64(chars/4)
+	return chars
 }
+
+// spikeChecked is the reported input tokens of the reply at conv[i], unless
+// they are far more than the reply before it plus what was added since: then
+// the previous count and the new text stand in for them. A provider that sums
+// the requests of a turn reports about twice the context, and acting on one
+// such number compacts a conversation that is half full (agent 197 compacted
+// six times in 150 messages that way). The reply after it decides: it is
+// compared with this one's reported count, so a real jump is believed one
+// reply late.
+func spikeChecked(conv []agent.MessageData, start, i int) int64 {
+	got := conv[i].InputTokens
+	for j := i - 1; j >= start; j-- {
+		if conv[j].From != agent.FromAgent || conv[j].InputTokens <= 0 {
+			continue
+		}
+		want := conv[j].InputTokens + int64(charsOf(conv[j+1:i])/4)
+		if got > want*3/2+spikeSlack {
+			return want
+		}
+		break
+	}
+	return got
+}
+
+// spikeSlack is how far above the expectation a reported count may be before it
+// is doubted: images and the system prompt change are not in the character count.
+const spikeSlack = 8_000
 
 // cutPoint picks where a compaction ends: the latest point after `after`
 // that leaves at least the last message, and where nothing is split: before
