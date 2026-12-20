@@ -211,7 +211,9 @@ async function startBackend(connection: Backend, workspaceId: string) {
   const sync = createSync({ call: connection.call, events: connection.events, workspaceId, onSnapshot, onEvent, onError: () => toast('Lost sync with the backend; will retry.') });
   (globalThis as any).xhaos = { ...connection, sync }; // for console use
   syncing = sync;
-  try { update(s => { s.backendVersion = connection.status.version; }); await refreshProviders(); } catch { /* providers stay empty */ }
+  update(s => { s.backendVersion = connection.status.version; });
+  // The provider list does not wait for the snapshot, nor the snapshot for it.
+  const providers = refreshProviders().catch(() => { /* providers stay empty */ });
   // Live board saves from other pages (not stored; see board.Notice).
   connection.events?.On?.(BOARD_EVENT_NAME, event => onBoardNotice(event?.data ?? event));
   // Nodes going online and offline, and their jobs (not stored; see node.Notice).
@@ -230,11 +232,15 @@ async function startBackend(connection: Backend, workspaceId: string) {
     pending.push({ delta, reply: saved.get(delta.agentId) || 0 });
   });
   await sync.start();
+  // What the snapshot does not carry loads side by side, not one after the other.
+  void refreshMemories();
+  void refreshUsage();
+  // After the snapshot: until then the active workspace is the prototype's.
+  const projects = refreshProjects().catch(() => { /* projects stay empty */ });
+  const boards = refreshBoards(); // the Boards panel lists them whether or not Draw was opened
   await pullAppearance();
   installHashNavigation(); // the agents are loaded: #agents= links find their cards
-  // After the snapshot: until then the active workspace is the prototype's.
-  try { await refreshProjects(); } catch { /* projects stay empty */ }
-  await refreshBoards(); // the Boards panel lists them whether or not Draw was opened
+  await Promise.all([providers, projects, boards]);
   // Ask once whether dictation can run here, so the mic shows its state at once.
   void connection.call('dictation', 'Enabled').then(on => update(s => { s.dictationEnabled = on === true; }), () => update(s => { s.dictationEnabled = false; }));
   restoreDraft(); // after agents and projects, so its attachments find them
@@ -243,9 +249,6 @@ async function startBackend(connection: Backend, workspaceId: string) {
   // and if it dropped because the session ended, show the sign-in screen.
   connection.events?.onOpen?.(() => { void sync.catchUp(); resyncOpenBoard(); });
   connection.events?.onLost?.(() => { void fetch('/xhaos/auth').then(r => r.json()).then(a => { if (!a.signedIn) location.reload(); }).catch(() => {}); });
-  await refreshChannels();
-  await refreshMemories();
-  void refreshUsage();
   const resync = () => { if (document.visibilityState === 'visible') { sync.catchUp(); resyncOpenBoard(); } };
   document.addEventListener('visibilitychange', resync);
   addEventListener('online', resync);
