@@ -695,7 +695,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 				turn.Messages = append(turn.Messages, r.userMessage(ws, m))
 			case agent.FromTool:
-				turn.Messages = append(turn.Messages, r.toolMessage(ws, m))
+				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
 			default:
 				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
 			}
@@ -924,13 +924,7 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		}
 		results = append(results, res)
 	}
-	var files []attachment.Ref // sent with an ask_user answer
-	for _, c := range reply.Calls {
-		if d := states[c.ID]; d.State == agent.ToolDone {
-			files = append(files, d.Attachments...)
-		}
-	}
-	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results, Attachments: files}); err != nil {
+	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results}); err != nil {
 		slog.Error("run: save tool results", "agent", a.ID, "err", err)
 		return false
 	}
@@ -1136,11 +1130,6 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 				}
 				out = append(out, fmt.Sprintf("[tool %s]\n%s\n", state, clip(res.Content, 1500)))
 			}
-			if len(m.Attachments) > 0 { // files that came with an ask_user answer
-				var b strings.Builder
-				writeAttached(&b, m.Attachments)
-				out = append(out, b.String())
-			}
 		}
 	}
 	return out
@@ -1331,17 +1320,6 @@ func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
 		}
 	}
 	msg.Text = b.String()
-	return msg
-}
-
-// toolMessage is a tool-results message. Files the owner sent with an answer
-// to ask_user follow the results, as they would in a message of their own.
-func (r *Runner) toolMessage(ws string, m agent.MessageData) llm.Message {
-	msg := llm.Message{Role: "user", Results: m.Results}
-	if len(m.Attachments) > 0 {
-		um := r.userMessage(ws, agent.MessageData{Attachments: m.Attachments, Body: "Files sent with your question's answer:"})
-		msg.Text, msg.Files = um.Text, um.Files
-	}
 	return msg
 }
 

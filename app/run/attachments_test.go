@@ -10,7 +10,6 @@ import (
 	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/provider"
-	"github.com/devark28/xhaos/app/tool"
 )
 
 var idInText = regexp.MustCompile(`\(([0-9a-f]{32})\)`)
@@ -87,49 +86,5 @@ func TestCompactionKeepsAttachmentIDs(t *testing.T) {
 	send("m4", "reread")
 	if out := h.tools(t, a.ID)["r"].Output; !strings.Contains(out, "THE BRIEF: build it") {
 		t.Fatalf("read_attachment by the id shown after compaction = %q", out)
-	}
-}
-
-// An answer to ask_user can carry files: they reach the agent with the
-// answer, and read_attachment accepts them.
-func TestAskUserAnswerCarriesAttachments(t *testing.T) {
-	var id string
-	h := setup(t, func(turn llm.Turn) (llm.Result, error) {
-		last := turn.Messages[len(turn.Messages)-1]
-		switch {
-		case len(last.Results) > 0 && last.Results[0].CallID == "q":
-			return llm.Result{Calls: []llm.ToolCall{tc("r", "read_attachment", map[string]any{"id": id})}, StopReason: "tool_use"}, nil
-		case len(last.Results) > 0:
-			return llm.Result{Text: "done", StopReason: "end_turn"}, nil
-		}
-		return llm.Result{Calls: []llm.ToolCall{tc("q", "ask_user", map[string]any{"questions": []any{map[string]any{"prompt": "Which spec?"}}})}, StopReason: "tool_use"}, nil
-	})
-	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}})
-	spec, _ := h.s.Files.Upload(attachment.UploadRequest{WorkspaceID: ws, Name: "spec.md", Type: "text/markdown", Data: []byte("SPEC: use sqlite")})
-	pic, _ := h.s.Files.Upload(attachment.UploadRequest{WorkspaceID: ws, Name: "shot.png", Type: "image/png", Data: []byte("png")})
-	id = spec.ID
-	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Prompt: "go", Provider: "f", Model: "m1"})
-	h.waitStatus(t, a.ID, agent.StatusAttention)
-	if _, err := h.s.Agents.Answer(agent.AnswerRequest{IdempotencyKey: "bad", WorkspaceID: ws, AgentID: a.ID, CallID: "q", Answers: map[string]tool.Answer{"q1": {Text: "see files"}}, Attachments: []string{"nope"}}); err == nil {
-		t.Fatal("an unknown attachment was accepted")
-	}
-	if _, err := h.s.Agents.Answer(agent.AnswerRequest{IdempotencyKey: "ok", WorkspaceID: ws, AgentID: a.ID, CallID: "q", Answers: map[string]tool.Answer{"q1": {Text: "see files"}}, Attachments: []string{spec.ID, pic.ID}}); err != nil {
-		t.Fatal(err)
-	}
-	h.waitStatus(t, a.ID, agent.StatusComplete)
-	h.fake.mu.Lock()
-	var got llm.Message
-	for _, turn := range h.fake.turns {
-		if m := turn.Messages[len(turn.Messages)-1]; len(m.Results) > 0 && m.Results[0].CallID == "q" {
-			got = m
-		}
-	}
-	h.fake.mu.Unlock()
-	if !strings.Contains(got.Results[0].Content, "A: see files") || !strings.Contains(got.Text, "Attached file spec.md:\n````\nSPEC: use sqlite\n````") ||
-		!strings.Contains(got.Text, "(Attached shot.png follows.)") || len(got.Files) != 1 || got.Files[0].Name != "shot.png" {
-		t.Fatalf("the agent saw %+v", got)
-	}
-	if out := h.tools(t, a.ID)["r"].Output; !strings.Contains(out, "SPEC: use sqlite") {
-		t.Fatalf("read_attachment of an answer's file = %q", out)
 	}
 }
