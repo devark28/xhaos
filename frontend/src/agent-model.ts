@@ -35,3 +35,47 @@ export function modelGroups(choices: ModelChoice[], providers: Provider[], now: 
   }
   return groups;
 }
+
+// ---- the picker behind the menu's one "Model" item ---------------------------
+// The ⋯ menu shows one line, "Model: <current> ›"; it opens a compact picker
+// so many providers do not make the menu long.
+
+// The picker gets a search box once it lists more models than this.
+export const SEARCH_MIN_MODELS = 8;
+
+export const modelCount = (groups: ModelGroup[]): number => groups.reduce((n, g) => n + g.items.length, 0);
+export const needsSearch = (groups: ModelGroup[]): boolean => modelCount(groups) > SEARCH_MIN_MODELS;
+
+// currentModelLabel: the model the agent runs on, for the menu item.
+export function currentModelLabel(groups: ModelGroup[], fallback: string): string {
+  for (const g of groups) for (const item of g.items) if (item.current) return item.label;
+  return fallback;
+}
+
+// filterGroups keeps the models that match every word of the query, in the
+// model's name, id or provider's name; groups left empty go.
+export function filterGroups(groups: ModelGroup[], query: string): ModelGroup[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return groups;
+  return groups
+    .map(g => ({ ...g, items: g.items.filter(item => { const hay = `${item.label} ${item.id} ${g.name}`.toLowerCase(); return words.every(w => hay.includes(w)); }) }))
+    .filter(g => g.items.length);
+}
+
+export const flatItems = (groups: ModelGroup[]): ModelItem[] => groups.flatMap(g => g.items);
+
+// startIndex: where the highlight begins, on the current model if listed.
+export const startIndex = (items: ModelItem[]): number => Math.max(0, items.findIndex(i => i.current));
+
+// moveActive: the highlighted row after a key. Up and Down wrap around; Home
+// and End jump; anything else leaves it (clamped to the list).
+export function moveActive(count: number, active: number, key: string): number {
+  if (count <= 0) return 0;
+  switch (key) {
+    case 'ArrowDown': return (active + 1) % count;
+    case 'ArrowUp': return (active - 1 + count) % count;
+    case 'Home': return 0;
+    case 'End': return count - 1;
+    default: return Math.min(Math.max(active, 0), count - 1);
+  }
+}

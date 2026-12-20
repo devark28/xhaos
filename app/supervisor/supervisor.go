@@ -114,6 +114,8 @@ func summary(name string, args map[string]any) string {
 		return strings.TrimSpace("new agent: " + pick("title", "task"))
 	case "send_message", "start_agent", "stop_agent", "get_agent":
 		return strings.TrimSpace(pick("agent") + " " + pick("body", "message"))
+	case "set_model":
+		return strings.TrimSpace(pick("agent") + " " + pick("provider") + "/" + pick("model"))
 	case "answer_question":
 		return strings.TrimSpace(pick("question_id") + " " + pick("decision", "choice", "text"))
 	case "post_channel", "read_channel":
@@ -135,7 +137,7 @@ func oneLine(s string, n int) string {
 // SystemPrompt is fixed per chat, so every turn sends the same prompt.
 func SystemPrompt(a agent.Agent) string {
 	return fmt.Sprintf("You are the supervisor in Xhaos, an agent workspace: the owner's chat for running their other agents. You are agent #%d, but you are not in the agents list.\n"+
-		"Your tools are the Xhaos MCP tools: list_agents, get_agent, list_questions, wait_for_events, list_projects, list_models, list_channels, read_channel, list_artifacts, read_artifact, create_agent, send_message, start_agent, stop_agent, post_channel, open_channel, answer_question. "+
+		"Your tools are the Xhaos MCP tools: list_agents, get_agent, list_questions, wait_for_events, list_projects, list_models, list_channels, read_channel, list_artifacts, read_artifact, create_agent, send_message, start_agent, stop_agent, set_model, post_channel, open_channel, answer_question. "+
 		"Agents are numbered (#N). An agent that needs the owner asks a question (ask_user) or waits for an approval; list_questions shows each with its id, and answer_question answers it.\n"+
 		"Work for the owner, within what they ask. Look before you act: list_agents or get_agent first. Start agents on tasks the owner described; do not invent tasks. "+
 		"Answer an agent's question yourself only when the owner's words or the options make the choice plain; otherwise ask the owner here with ask_user, or say what is waiting. Never approve more than answer_question allows; file changes, commands and protected branches stay the owner's.\n"+

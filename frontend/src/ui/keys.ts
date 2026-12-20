@@ -7,9 +7,12 @@ import { showMessageComposer } from './state/panels.ts';
 const openMenus = () => [...document.querySelectorAll<HTMLDetailsElement>('[data-agent-menu][open]')];
 
 export function installKeys() {
-  // Clicking anywhere else closes open agent menus.
+  // Clicking anywhere else closes open agent menus. The path is read from the
+  // event, not from event.target: a click that swaps the menu's content (the
+  // Model line opening its picker) removes the clicked button before this runs.
   window.addEventListener('click', event => {
-    if (!(event.target as Element).closest('[data-agent-menu]')) openMenus().forEach(menu => { menu.open = false; });
+    const inside = event.composedPath().some(node => node instanceof Element && node.matches('[data-agent-menu]'));
+    if (!inside) openMenus().forEach(menu => { menu.open = false; });
   });
   window.addEventListener('keydown', event => {
     // Escape closes the topmost open thing: an agent menu, then the /btw

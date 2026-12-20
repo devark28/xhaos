@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, Info } from './kit.tsx';
+import { MoreList } from './lists.tsx';
 import { call } from './state/backend.ts';
 import { useApp, toast, errorText, get } from './state/store.ts';
 import { formatTime } from './appearance.ts';
@@ -43,8 +44,8 @@ export function McpAccess() {
       </p>
       {issued && <Secret issued={issued} onDone={() => setIssued(null)} />}
       {list.length === 0 && !adding && !issued && <p {...stylex.props(s.muted)}>No tokens yet.</p>}
-      {list.map(t => (
-        <section key={t.id} data-mcp-token={t.name} {...stylex.props(s.row)}>
+      <MoreList items={list} keyOf={t => t.id} noun="tokens" text={t => `${t.name} ${t.scopes.join(' ')}`} listSx={s.list} render={t => (
+        <section data-mcp-token={t.name} {...stylex.props(s.row)}>
           <div {...stylex.props(s.head)}>
             <span {...stylex.props(s.name)}>{t.name}</span>
             <span {...stylex.props(s.scopes)}>{t.scopes.map(sc => <span key={sc} data-scope={sc} {...stylex.props(s.chip, sc !== 'read' && s.chipStrong)}>{scopeInfo.find(x => x.id === sc)?.label || sc}</span>)}</span>
@@ -52,7 +53,7 @@ export function McpAccess() {
           </div>
           <div {...stylex.props(s.meta)}>created {formatTime(t.createdAt)} · {t.lastUsedAt ? `last used ${formatTime(t.lastUsedAt)}` : 'never used'}</div>
         </section>
-      ))}
+      )} />
       {adding
         ? <TokenForm onDone={result => { setAdding(false); if (result) { setIssued(result); void load(); } }} />
         : <div {...stylex.props(s.actions)}><Button data-mcp-new onClick={() => { setIssued(null); setAdding(true); }}>Create a token</Button></div>}
@@ -122,6 +123,7 @@ function Secret({ issued, onDone }: { issued: Issued; onDone(): void }) {
 
 const s = stylex.create({
   root: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 11 },
+  list: { display: 'flex', flexDirection: 'column', gap: 8 },
   muted: { margin: 0, color: colors.textFaint, fontSize: 10.5, lineHeight: 1.5 },
   text: { margin: 0, color: colors.text, fontSize: 11, lineHeight: 1.5 },
   code: { fontFamily: fonts.mono, fontSize: 10, color: colors.textSoft },

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
+import { Clamp, MoreList } from './lists.tsx';
 import { Toggle } from './AppearanceSettings.tsx';
 import { fileSize } from '../attachments.ts';
 import { call } from './state/backend.ts';
@@ -59,11 +60,11 @@ export function Skills() {
   const onDrop = (e: DragEvent) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) void upload(e.dataTransfer.files); };
   if (!list) return <p {...stylex.props(s.muted)}>Loading…</p>;
   const row = (k: Skill) => (
-    <div key={`${k.projectId || 0}:${k.name}`} data-skill={k.name} data-skill-project={k.projectId || 0} {...stylex.props(s.row, !k.enabled && s.off)}>
+    <div data-skill={k.name} data-skill-project={k.projectId || 0} {...stylex.props(s.row, !k.enabled && s.off)}>
       <div {...stylex.props(s.head)}>
         <Toggle name={`skill-${k.projectId || 0}-${k.name}`} label={k.name} on={k.enabled} onChange={on => toggle(k, on)} />
       </div>
-      <p {...stylex.props(s.desc)}>{k.description}</p>
+      <Clamp lines={3} name="description"><p {...stylex.props(s.desc)}>{k.description}</p></Clamp>
       <div {...stylex.props(s.meta)}>
         <span>{k.files} file{k.files === 1 ? '' : 's'} · {fileSize(k.size)}{k.folder ? ` · ${k.folder}` : ''}</span>
         <span {...stylex.props(s.actions)}>
@@ -82,11 +83,11 @@ export function Skills() {
         <input ref={input} type="file" accept=".skill,.zip" multiple hidden data-skill-input onChange={e => { if (e.target.files?.length) void upload(e.target.files); e.target.value = ''; }} />
       </div>
       <h4 {...stylex.props(s.group)}>Workspace</h4>
-      {list.workspace.length ? list.workspace.map(row) : <p {...stylex.props(s.muted)}>None uploaded yet.</p>}
+      {list.workspace.length ? <MoreList items={list.workspace} keyOf={k => `${k.projectId || 0}:${k.name}`} noun="skills" text={k => `${k.name} ${k.description}`} listSx={s.list} render={row} /> : <p {...stylex.props(s.muted)}>None uploaded yet.</p>}
       {list.projects.map(p => (
         <div key={p.projectId} data-skill-group={p.projectId}>
           <h4 {...stylex.props(s.group)}>{p.project} <span {...stylex.props(s.groupNote)}>project skills, for its agents</span></h4>
-          {p.skills.map(row)}
+          <MoreList items={p.skills} keyOf={k => `${k.projectId || 0}:${k.name}`} noun="skills" text={k => `${k.name} ${k.description}`} listSx={s.list} render={row} />
         </div>
       ))}
     </div>
@@ -100,6 +101,7 @@ const s = stylex.create({
   dropOn: { borderColor: colors.brand, backgroundColor: colors.brandSoft },
   group: { margin: 0, marginTop: 8, fontSize: 10.5, fontWeight: 600, color: colors.textSoft },
   groupNote: { fontWeight: 400, color: colors.textGhost, marginLeft: 6 },
+  list: { display: 'flex', flexDirection: 'column', gap: 6 },
   row: { display: 'flex', flexDirection: 'column', gap: 3, paddingBlock: 7, paddingInline: 10, borderRadius: 5, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, backgroundColor: colors.sunken },
   off: { opacity: 0.6 },
   head: { fontFamily: 'ui-monospace, monospace' },

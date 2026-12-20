@@ -83,6 +83,10 @@ type Options struct {
 	// Artifacts are the size caps of each agent's artifact tray (zero fields:
 	// package artifact's defaults).
 	Artifacts artifact.Limits
+	// Limits reports each provider's quota state to agents asking to switch
+	// models (provider.LimitSource); nil: unknown for every provider. This is
+	// where provider usage and limit events plug in.
+	Limits provider.LimitSource
 }
 
 // Services are the client-facing feature services plus server internals.
@@ -347,6 +351,20 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		}
 		return nil, fmt.Errorf("provider %q not found", id)
 	}
+	// An agent switches its own model only with the owner's approval, among
+	// the configured models. Limits is the hook for provider usage
+	// and limit events (provider.LimitSource): nothing sets it yet, so every
+	// provider's limit state reads as unknown.
+	runner.ModelSwitch = &run.ModelSwitch{
+		Apply: agents.SetModel,
+		Price: func(model string) (float64, float64, bool) {
+			if p := spend.PriceOf(model); p != nil {
+				return p.Input, p.Output, true
+			}
+			return 0, 0, false
+		},
+		Limits: opts.Limits,
+	}
 	channels.Price = func(model string) (float64, float64, bool) {
 		if p := spend.PriceOf(model); p != nil {
 			return p.Input, p.Output, true
@@ -373,6 +391,8 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		mcpDeps.State = vault.State
 	}
 	mcpEndpoint := mcpserver.NewServer(mcpTokens, mcpDeps)
+	listed := catalog.More
+	catalog.More = func() []tool.Info { return append(listed(), mcpEndpoint.Catalog()...) }
 	runner.Profiles = map[string]run.Profile{agent.RoleSupervisor: supervisor.Profile(supervisor.NewTools(mcpEndpoint.Local()))}
 	// Both need a workspace's secrets: with passphrases, each workspace
 	// starts when someone first signs in to it.
