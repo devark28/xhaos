@@ -671,6 +671,9 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		if p, ok := r.profile(a); ok {
 			system = p.System(a)
 		}
+		if a.ForkOf != 0 {
+			system += "\n\n" + ForkPrompt(a, r.worktreeGuide(ws, a, root))
+		}
 		if r.Memories != nil {
 			system += "\n\n" + r.Memories(ws)
 		}

@@ -92,6 +92,10 @@ type Agent struct {
 	Danger *Danger `json:"danger,omitempty"`
 	// TitleProposal is a new title the agent proposed, waiting for the owner.
 	TitleProposal *TitleProposal `json:"titleProposal,omitempty"`
+	// ForkOf is the agent this one was forked from (fork.go); its history up
+	// to ForkSeq is the start of this agent's conversation.
+	ForkOf  int64 `json:"forkOf,omitempty"`
+	ForkSeq int64 `json:"forkSeq,omitempty"`
 }
 
 // Danger is "dangerously allow": until Until, the agent's calls that would
@@ -273,6 +277,10 @@ type Service struct {
 	Halt func(workspaceID string, agentID int64) bool
 	// Files resolves attachment IDs sent with tasks and messages.
 	Files *attachment.Store
+	// Brief, when set, makes the summary a brief fork starts from: a
+	// compaction record over all but the last turns of history (the source's
+	// conversation up to seq at). The runner provides it (package run).
+	Brief func(source Agent, at int64, history []MessageData) (MessageData, bool)
 }
 
 // ControlRequest names one agent for Stop or Terminate.
@@ -306,6 +314,12 @@ func NewService(db *sql.DB, publish eventlog.Publisher) (*Service, error) {
 	// A title the agent proposed for itself, waiting for the owner (title.go).
 	for _, col := range []string{"title_proposal", "title_reason", "title_proposed_at"} {
 		if err := addColumn(db, "agents", col, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return nil, fmt.Errorf("migrate agents: %w", err)
+		}
+	}
+	// A fork's source and fork point (fork.go).
+	for _, col := range []string{"fork_of", "fork_seq"} {
+		if err := addColumn(db, "agents", col, "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return nil, fmt.Errorf("migrate agents: %w", err)
 		}
 	}
@@ -945,7 +959,7 @@ func (s *Service) emit(events []eventlog.Event) {
 	}
 }
 
-const selectAgent = `SELECT id, workspace_id, COALESCE(parent_id, 0), title, role, status, provider, model, access, review, commit_policy, created_at, COALESCE(project_id, 0), danger_until, danger_branch, danger_calls, title_proposal, title_reason, title_proposed_at FROM agents`
+const selectAgent = `SELECT id, workspace_id, COALESCE(parent_id, 0), title, role, status, provider, model, access, review, commit_policy, created_at, COALESCE(project_id, 0), danger_until, danger_branch, danger_calls, title_proposal, title_reason, title_proposed_at, fork_of, fork_seq FROM agents`
 
 func scan(r interface{ Scan(...any) error }) (Agent, error) {
 	var a Agent
@@ -953,7 +967,7 @@ func scan(r interface{ Scan(...any) error }) (Agent, error) {
 	var dangerCalls int
 	err := r.Scan(&a.ID, &a.WorkspaceID, &a.ParentID, &a.Title, &a.Role, &a.Status, &a.Provider, &a.Model,
 		&a.Policy.Access, &a.Policy.Review, &a.Policy.Commit, &at, &a.ProjectID, &dangerUntil, &dangerBranch, &dangerCalls,
-		&proposal, &reason, &proposedAt)
+		&proposal, &reason, &proposedAt, &a.ForkOf, &a.ForkSeq)
 	a.CreatedAt = sqlitedb.ParseStamp(at)
 	if proposal != "" {
 		a.TitleProposal = &TitleProposal{Title: proposal, Reason: reason, At: sqlitedb.ParseStamp(proposedAt)}
@@ -992,8 +1006,9 @@ func NewStore(db *sql.DB, publish eventlog.Publisher) *Store {
 func (st *Store) Get(workspaceID string, id int64) (Agent, error) { return get(st.db, workspaceID, id) }
 
 // Messages returns the agent's conversation (agent.message events) in order.
+// A fork's starts with its source's, up to the fork point (fork.go).
 func (st *Store) Messages(workspaceID string, id int64) ([]MessageData, error) {
-	events, err := eventlog.ListAgent(st.db, workspaceID, id, EventMessage)
+	events, err := lineageMessages(st.db, workspaceID, id)
 	if err != nil {
 		return nil, err
 	}

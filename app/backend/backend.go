@@ -230,6 +230,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		return nil, err
 	}
 	agents.Files = files
+	agents.Brief = run.BriefFork
 	store := agent.NewStore(db, opts.Publish)
 	runner := run.New(store, providers, opts.Notify)
 	runner.Files = files

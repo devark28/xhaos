@@ -329,3 +329,8 @@ func kindArgs(kinds []string) (string, []any) {
 func ListAgent(q sqlitedb.Querier, workspaceID string, agentID int64, kind string) ([]Event, error) {
 	return query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind = ? ORDER BY seq`, workspaceID, agentID, kind)
 }
+
+// ListAgentTo is ListAgent up to and including seq upTo.
+func ListAgentTo(q sqlitedb.Querier, workspaceID string, agentID int64, kind string, upTo int64) ([]Event, error) {
+	return query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind = ? AND seq <= ? ORDER BY seq`, workspaceID, agentID, kind, upTo)
+}
