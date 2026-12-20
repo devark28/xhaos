@@ -154,6 +154,7 @@ func (a Adapter) run(ctx context.Context, program string, env []string, cwd stri
 		calls       []llm.ToolCall
 		usage       *tokenUsage
 		limits      *llm.Limits // from account/rateLimits/updated notifications
+		lastReq     *tokenUsage // the turn's last request alone
 		lastErr     string
 		interrupted bool
 		grace       <-chan time.Time // set once interrupted: how long the turn may take to end
@@ -225,12 +226,13 @@ loop:
 			var n struct {
 				TurnID     string `json:"turnId"`
 				TokenUsage struct {
-					Total tokenUsage `json:"total"`
+					Total tokenUsage  `json:"total"`
+					Last  *tokenUsage `json:"last"`
 				} `json:"tokenUsage"`
 			}
 			if json.Unmarshal(m.Params, &n) == nil && n.TurnID == turnID {
 				u := n.TokenUsage.Total
-				usage = &u
+				usage, lastReq = &u, n.TokenUsage.Last
 			}
 
 		case "account/rateLimits/updated":
@@ -328,6 +330,13 @@ loop:
 		res.CacheReadTokens = usage.CachedInputTokens
 		res.CacheWriteTokens = usage.CacheWriteInputTokens
 		res.OutputTokens = usage.OutputTokens
+		// A turn of several requests reports their sum in total; the context is
+		// the last request's prompt (the same shape as InputTokens above).
+		if lastReq != nil {
+			if n := lastReq.InputTokens + lastReq.CacheWriteInputTokens; n > 0 && n < res.InputTokens {
+				res.ContextTokens = n
+			}
+		}
 	}
 	return res, nil
 }

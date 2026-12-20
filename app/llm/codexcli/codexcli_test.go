@@ -96,6 +96,15 @@ func playTurn(scenario string, sc *bufio.Scanner) {
 				"last": map[string]any{"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 7, "reasoningOutputTokens": 3, "totalTokens": 107}}}})
 		turnDone("completed", nil)
 
+	case "twice":
+		// A turn that made two requests: total is their sum, last is the final one.
+		delta("Hi")
+		completed("Hi")
+		send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": threadID, "turnId": turnID,
+			"tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 200, "cachedInputTokens": 80, "cacheWriteInputTokens": 0, "outputTokens": 9},
+				"last": map[string]any{"inputTokens": 101, "cachedInputTokens": 40, "outputTokens": 4}}}})
+		turnDone("completed", nil)
+
 	case "tool", "toolstuck":
 		// The tool call is a server request: the answer must come back, then the interrupt.
 		send(map[string]any{"id": 900, "method": "item/tool/call", "params": map[string]any{"callId": "c1", "tool": "lookup",
@@ -222,6 +231,17 @@ func ask(text string) llm.Turn {
 	return llm.Turn{Model: "gpt-6.1-sol", System: "be brief", Tools: []llm.Tool{lookupTool()}, Messages: []llm.Message{{Role: "user", Text: text}}}
 }
 
+func TestContextIsTheLastRequestWhenATurnMadeTwo(t *testing.T) {
+	a, _ := adapter(t, "twice")
+	res, err := a.Stream(t.Context(), llm.Credentials{}, ask("hi"), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.InputTokens != 200 || res.Context() != 101 {
+		t.Errorf("input %d context %d, want the billed sum 200 and the last request's 101", res.InputTokens, res.Context())
+	}
+}
+
 func lookupTool() llm.Tool {
 	return llm.Tool{Name: "lookup", Description: "find a thing", Schema: llm.ToolSchema{
 		Properties: map[string]any{"q": map[string]any{"type": "string"}}, Required: []string{"q"}}}
@@ -241,7 +261,7 @@ func TestTextTurnStreamsAndMapsUsage(t *testing.T) {
 	if res.Text != "Hello" || len(res.Calls) != 0 || res.StopReason != "end_turn" {
 		t.Errorf("result %+v", res)
 	}
-	if res.InputTokens != 100 || res.CacheReadTokens != 40 || res.OutputTokens != 7 {
+	if res.InputTokens != 100 || res.CacheReadTokens != 40 || res.OutputTokens != 7 || res.Context() != 100 {
 		t.Errorf("usage %+v", res)
 	}
 	msgs := sent(t, dir)

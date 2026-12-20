@@ -631,7 +631,42 @@ read:
 		CacheWriteTokens: u.CacheCreationInputTokens,
 		OutputTokens:     u.OutputTokens,
 		Limits:           limits,
+		ContextTokens:    contextTokens(assistants, u),
 	}, nil
+}
+
+// lastRequestInput is the prompt size of the turn's last request, from the
+// usage Claude Code attaches to each assistant message. The turn's result
+// sums every request it made (a reply of text, then one with the tool call:
+// two requests of about the same prompt), which is right for billing but
+// twice the context. Zero when no message carries usage.
+func lastRequestInput(assistants []map[string]any) int64 {
+	for i := len(assistants) - 1; i >= 0; i-- {
+		u, _ := assistants[i]["usage"].(map[string]any)
+		if u == nil {
+			continue
+		}
+		n := num(u["input_tokens"]) + num(u["cache_read_input_tokens"]) + num(u["cache_creation_input_tokens"])
+		if n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// contextTokens is lastRequestInput, unless it is not smaller than the turn's
+// total (one request: nothing to correct).
+func contextTokens(assistants []map[string]any, total usage) int64 {
+	n := lastRequestInput(assistants)
+	if n >= total.InputTokens+total.CacheReadInputTokens+total.CacheCreationInputTokens {
+		return 0
+	}
+	return n
+}
+
+func num(v any) int64 {
+	f, _ := v.(float64)
+	return int64(f)
 }
 
 // textOf joins the text blocks of a message.

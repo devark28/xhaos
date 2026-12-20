@@ -102,6 +102,19 @@ type Result struct {
 	// Limits is what the call told about the provider's limits, when it did
 	// (response headers, a rate_limit_event, a rate-limit notification).
 	Limits *Limits
+	// ContextTokens is the size of the last request of the turn, when that
+	// differs from InputTokens: a turn that made several requests bills the
+	// sum of their inputs, yet the conversation only grew by one. Zero means
+	// InputTokens is the context size.
+	ContextTokens int64
+}
+
+// Context is how many tokens of context the turn's last request used.
+func (r Result) Context() int64 {
+	if r.ContextTokens > 0 {
+		return r.ContextTokens
+	}
+	return r.InputTokens
 }
 
 type Adapter interface {
