@@ -70,7 +70,7 @@ func TestKindNarrowsSearch(t *testing.T) {
 		{"bash", "go test ./deploy", "deploy.sh", "· bash ·"},
 		{"write", "path: deploy.sh", "go test", "· write ·"},
 		{"answer", "staging deploy first", "ok deploy", "· answer ·"},
-		{"result", "deploy", "staging deploy first", "· result of "},
+		{"result", "deploy", "staging deploy first", ", untrusted ·"},
 		{"owner", "fix the deploy script", "Running", "· owner ·"},
 		{"agent", "Running the deploy tests", "fix the deploy", "· agent ·"},
 	} {
@@ -297,5 +297,153 @@ func TestOldRecallDBIsRebuilt(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("old rows kept: %d", n)
+	}
+}
+
+// A big result is found by its tool and size, its hit says how long it is,
+// and history_read reads it in full, a part at a time.
+func TestBigResultsBySizeAndInParts(t *testing.T) {
+	e := setup(t, nil, false)
+	a := e.agent(t, "a", 0)
+	var big strings.Builder
+	for i := 0; big.Len() < 30_000; i++ {
+		fmt.Fprintf(&big, "line %05d of the build log\n", i)
+	}
+	full := strings.TrimSpace(big.String())
+	e.post(t, a.ID, agent.MessageData{From: agent.FromAgent, Calls: []llm.ToolCall{
+		call("b1", "bash", map[string]any{"command": "make build"}),
+		call("r1", "read_file", map[string]any{"path": "build.log"}),
+	}})
+	e.post(t, a.ID, agent.MessageData{From: agent.FromTool, Results: []llm.ToolResult{
+		{CallID: "b1", Content: "build ok"},
+		{CallID: "r1", Content: full},
+	}})
+	e.sync(t)
+
+	out, err := e.run(t, a, "history_search", map[string]any{"query": "build", "kind": "result", "min_chars": 8000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := hitLines(out)
+	if len(lines) != 1 || !strings.Contains(lines[0], "result 2 of read_file, untrusted") || !strings.Contains(lines[0], fmt.Sprintf("· %s chars ·", commas(len(full)))) {
+		t.Fatalf("min_chars 8000:\n%s", out)
+	}
+	var ag, seq int64
+	fmt.Sscanf(lines[0], "#%d seq %d", &ag, &seq)
+	// tool narrows to one tool: bash's small result, not the big one.
+	out, err = e.run(t, a, "history_search", map[string]any{"query": "build", "tool": "bash", "kind": "result"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "build ok") || strings.Contains(out, "line 00000") {
+		t.Fatalf("tool bash:\n%s", out)
+	}
+	out, err = e.run(t, a, "history_search", map[string]any{"query": "build", "kind": "result", "max_chars": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "build ok") || strings.Contains(out, "line 00000") {
+		t.Fatalf("max_chars 100:\n%s", out)
+	}
+
+	// Around the seq, the result is clipped and says how to read it all.
+	out, err = e.run(t, a, "history_read", map[string]any{"seq": seq, "before": 0, "after": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "← [2] [tool result, untrusted] read_file") || !strings.Contains(out, fmt.Sprintf("{seq: %d, result: 2}", seq)) || strings.Contains(out, "line 01000") {
+		t.Fatalf("around the big result:\n%s", out)
+	}
+	// In parts: the whole of it, nothing lost or repeated between parts.
+	var got strings.Builder
+	offset := 0
+	for range 5 {
+		out, err := e.run(t, a, "history_read", map[string]any{"seq": seq, "result": 2, "offset": offset, "limit": 12_000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, rest, _ := strings.Cut(out, "\n")
+		if !strings.Contains(head, "result 2 of read_file, untrusted") {
+			t.Fatalf("part header: %s", head)
+		}
+		body, tail, _ := strings.Cut(rest, "\n--- ")
+		got.WriteString(body)
+		if strings.Contains(tail, "the end.") {
+			break
+		}
+		if _, err := fmt.Sscanf(tail[strings.Index(tail, "continue at offset ")+len("continue at offset "):], "%d", &offset); err != nil {
+			t.Fatalf("no offset to continue at: %s", tail)
+		}
+	}
+	if got.String() != full {
+		t.Fatalf("parts joined: %d chars, want %d", got.Len(), len(full))
+	}
+	if _, err := e.run(t, a, "history_read", map[string]any{"seq": seq, "result": 3}); err == nil {
+		t.Fatal("result 3 of 2 accepted")
+	}
+	if _, err := e.run(t, a, "history_read", map[string]any{"result": 1}); err == nil {
+		t.Fatal("result without seq accepted")
+	}
+}
+
+func commas(n int) string {
+	s := fmt.Sprint(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// A window from seq_from lists forward, oldest first, and says where to
+// continue; without one it shows the newest and how many it left out. No
+// answer is longer than the cap.
+func TestReadWindowForwardAndCapped(t *testing.T) {
+	e := setup(t, nil, false)
+	a := e.agent(t, "a", 0)
+	for i := range 6 {
+		e.say(t, a.ID, agent.FromAgent, fmt.Sprintf("Note %d: %s", i, strings.Repeat("words ", 1500)))
+	}
+	e.sync(t)
+	all, err := e.run(t, a, "history_read", map[string]any{"last": 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) > 24_000+200 || !strings.Contains(all, "cut at 24,000") {
+		t.Fatalf("not capped: %d chars, tail %q", len(all), all[max(0, len(all)-200):])
+	}
+	newest, err := e.run(t, a, "history_read", map[string]any{"last": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(newest, "Note 5") || !strings.Contains(newest, "Note 4") || strings.Contains(newest, "Note 3") || !strings.Contains(newest, "4 older turns in the window left out") {
+		t.Fatalf("newest 2:\n%s", newest[:300])
+	}
+	fwd, err := e.run(t, a, "history_read", map[string]any{"seq_from": 1, "last": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fwd, "Note 0") || !strings.Contains(fwd, "Note 1") || strings.Contains(fwd, "Note 2") || !strings.Contains(fwd, "4 more turns in the window: continue with seq_from") {
+		t.Fatalf("forward 2:\n%s", fwd)
+	}
+	if strings.Index(fwd, "Note 0") > strings.Index(fwd, "Note 1") {
+		t.Fatal("forward not oldest first")
+	}
+}
+
+// history_search with agent searches that one agent of the project: a
+// subagent can search its parent.
+func TestSearchOneAgent(t *testing.T) {
+	e := setup(t, nil, false)
+	a := e.agent(t, "a", 0)
+	sib := e.agent(t, "sib", a.ProjectID)
+	e.say(t, a.ID, agent.FromAgent, "The parent chose port 5181.")
+	e.say(t, sib.ID, agent.FromAgent, "The sibling also chose port 5181.")
+	e.sync(t)
+	out, err := e.run(t, sib, "history_search", map[string]any{"query": "port", "agent": a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "The parent chose") || strings.Contains(out, "sibling") || !strings.Contains(out, fmt.Sprintf("agent #%d's history", a.ID)) {
+		t.Fatalf("search agent:\n%s", out)
 	}
 }

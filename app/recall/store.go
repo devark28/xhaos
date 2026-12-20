@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS chunks (
 	role         TEXT NOT NULL,
 	kind         TEXT NOT NULL, -- see Kinds
 	tool         TEXT NOT NULL, -- the tool a call made or a result answers
+	num          INTEGER NOT NULL, -- which call or result of the message (from 1; 0: its body)
+	chars        INTEGER NOT NULL, -- that call or result's whole length (only its start is indexed)
 	at           TEXT NOT NULL,
 	text         TEXT NOT NULL,
 	UNIQUE (workspace_id, seq, part)
@@ -118,7 +120,7 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // schemaVersion is recall.db's layout. Everything in it is derived from the
 // event logs, so an older layout is dropped and indexed again, not altered.
-const schemaVersion = 2
+const schemaVersion = 3
 
 func migrate(db *sql.DB) error {
 	var v int
@@ -148,6 +150,8 @@ type Chunk struct {
 	Role  string    `json:"role"`
 	Kind  string    `json:"kind"`
 	Tool  string    `json:"tool,omitempty"`
+	Num   int       `json:"num,omitempty"`
+	Chars int       `json:"chars"`
 	At    time.Time `json:"at"`
 	Text  string    `json:"text"`
 }
@@ -156,8 +160,8 @@ type Chunk struct {
 // message indexed before (a restart mid-batch) is skipped.
 func (s *Store) add(tx *sql.Tx, ws string, agentID, seq int64, at time.Time, pieces []Piece) error {
 	for _, p := range pieces {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO chunks (workspace_id, agent_id, seq, part, role, kind, tool, at, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			ws, agentID, seq, p.Part, p.Role, p.Kind, p.Tool, sqlitedb.Stamp(at), p.Text)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO chunks (workspace_id, agent_id, seq, part, role, kind, tool, num, chars, at, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ws, agentID, seq, p.Part, p.Role, p.Kind, p.Tool, p.Num, p.Chars, sqlitedb.Stamp(at), p.Text)
 		if err != nil {
 			return err
 		}
@@ -282,15 +286,19 @@ func (sc Scope) allows(agent, seq int64) bool {
 	return ok && (upTo == 0 || seq <= upTo)
 }
 
-// Filter narrows a search to a seq range and some kinds.
+// Filter narrows a search to a seq range, some kinds, some tools and a
+// size.
 type Filter struct {
 	From, To int64           // seqs, inclusive; 0: open
 	Kinds    map[string]bool // nil or empty: every kind
+	Tools    map[string]bool // the tool a call made or a result answers; nil or empty: any
+	// MinChars and MaxChars bound the whole call or result's length (0: open).
+	MinChars, MaxChars int
 }
 
-func (f Filter) allows(seq int64, kind string) bool {
-	return (f.From == 0 || seq >= f.From) && (f.To == 0 || seq <= f.To) && (len(f.Kinds) == 0 || f.Kinds[kind])
-}
+// narrow reports whether f has a condition the vector scan cannot check
+// from memory (tools, sizes): those are found in SQL first.
+func (f Filter) narrow() bool { return len(f.Tools) > 0 || f.MinChars > 0 || f.MaxChars > 0 }
 
 // where is the SQL condition (on chunks c) for the scope and filter, with
 // its arguments.
@@ -324,6 +332,19 @@ func where(ws string, sc Scope, f Filter) (string, []any) {
 			ks = append(ks, k)
 		}
 		cond, args = append(cond, "c.kind IN ("+marks(len(ks))+")"), append(args, ks...)
+	}
+	if len(f.Tools) > 0 {
+		var ts []any
+		for t := range f.Tools {
+			ts = append(ts, t)
+		}
+		cond, args = append(cond, "c.tool IN ("+marks(len(ts))+")"), append(args, ts...)
+	}
+	if f.MinChars > 0 {
+		cond, args = append(cond, "c.chars >= ?"), append(args, f.MinChars)
+	}
+	if f.MaxChars > 0 {
+		cond, args = append(cond, "c.chars <= ?"), append(args, f.MaxChars)
 	}
 	return strings.Join(cond, " AND "), args
 }
@@ -368,9 +389,15 @@ func (s *Store) nearest(ws string, q Vec, sc Scope, f Filter, k int) ([]ranked, 
 	for k := range f.Kinds {
 		want[codeOf(k)] = true
 	}
+	var only map[int64]bool // with tools or sizes: the chunks that pass, from SQL
+	if f.narrow() {
+		if only, err = s.passing(ws, sc, f); err != nil {
+			return nil, err
+		}
+	}
 	top := make([]ranked, 0, k+1)
 	for i := range ids {
-		if !want[kinds[i]] || !sc.allows(agents[i], seqs[i]) || (f.From > 0 && seqs[i] < f.From) || (f.To > 0 && seqs[i] > f.To) {
+		if !want[kinds[i]] || !sc.allows(agents[i], seqs[i]) || (f.From > 0 && seqs[i] < f.From) || (f.To > 0 && seqs[i] > f.To) || (only != nil && !only[ids[i]]) {
 			continue
 		}
 		d := dot(q, vecs[i])
@@ -386,6 +413,28 @@ func (s *Store) nearest(ws string, q Vec, sc Scope, f Filter, k int) ([]ranked, 
 		}
 	}
 	return top, nil
+}
+
+// passing is the IDs of the chunks in scope and filter.
+func (s *Store) passing(ws string, sc Scope, f Filter) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	if len(sc) == 0 {
+		return out, nil
+	}
+	cond, args := where(ws, sc, f)
+	rows, err := s.db.Query(`SELECT c.id FROM chunks c WHERE `+cond, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // keyword returns the top k chunk IDs in scope and filter by BM25,
@@ -414,10 +463,10 @@ func (s *Store) keyword(ws, query string, sc Scope, f Filter, k int) ([]ranked, 
 	return out, rows.Err()
 }
 
-// latest returns the newest messages in scope and filter, newest first:
-// with words, only those whose text has every one of them. A message is
-// shown by its first matching chunk.
-func (s *Store) latest(ws, words string, sc Scope, f Filter, n int) ([]Hit, error) {
+// latest returns the newest messages in scope and filter, newest first (the
+// oldest, oldest first, with oldest): with words, only those whose text has
+// every one of them. A message is shown by its first matching chunk.
+func (s *Store) latest(ws, words string, sc Scope, f Filter, n int, oldest bool) ([]Hit, error) {
 	if len(sc) == 0 {
 		return nil, nil
 	}
@@ -432,8 +481,12 @@ func (s *Store) latest(ws, words string, sc Scope, f Filter, n int) ([]Hit, erro
 	}
 	// Newest message first, its parts in order: the first row of each
 	// message is the one shown.
+	order := "DESC"
+	if oldest {
+		order = "ASC"
+	}
 	rows, err := s.db.Query(`SELECT `+chunkColumns+` FROM `+from+` WHERE `+cond+`
-		ORDER BY c.seq DESC, c.part LIMIT ?`, append(args, n*maxChunksPerMessage)...)
+		ORDER BY c.seq `+order+`, c.part LIMIT ?`, append(args, n*maxChunksPerMessage)...)
 	if err != nil {
 		return nil, err
 	}
@@ -452,6 +505,17 @@ func (s *Store) latest(ws, words string, sc Scope, f Filter, n int) ([]Hit, erro
 		out = append(out, Hit{Chunk: c, Via: "latest"})
 	}
 	return out, rows.Err()
+}
+
+// count is how many messages in scope and filter have a chunk.
+func (s *Store) count(ws string, sc Scope, f Filter) (int, error) {
+	if len(sc) == 0 {
+		return 0, nil
+	}
+	cond, args := where(ws, sc, f)
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT DISTINCT c.agent_id, c.seq FROM chunks c WHERE `+cond+`)`, args...).Scan(&n)
+	return n, err
 }
 
 // ftsQuery turns free text into an FTS5 query: each word quoted (so no
@@ -484,12 +548,12 @@ func init() {
 }
 
 // chunkColumns are the columns scanChunk reads, from chunks c.
-const chunkColumns = `c.id, c.agent_id, c.seq, c.part, c.role, c.kind, c.tool, c.at, c.text`
+const chunkColumns = `c.id, c.agent_id, c.seq, c.part, c.role, c.kind, c.tool, c.num, c.chars, c.at, c.text`
 
 func scanChunk(rows *sql.Rows) (Chunk, error) {
 	var c Chunk
 	var at string
-	err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Part, &c.Role, &c.Kind, &c.Tool, &at, &c.Text)
+	err := rows.Scan(&c.ID, &c.Agent, &c.Seq, &c.Part, &c.Role, &c.Kind, &c.Tool, &c.Num, &c.Chars, &at, &c.Text)
 	c.At = sqlitedb.ParseStamp(at)
 	return c, err
 }
@@ -577,7 +641,7 @@ func (s *Store) Search(ctx context.Context, ws string, emb Embedder, q Query) (h
 		limit = 8
 	}
 	if q.Latest {
-		hits, err := s.latest(ws, q.Text, q.Scope, q.Filter, limit)
+		hits, err := s.latest(ws, q.Text, q.Scope, q.Filter, limit, false)
 		return hits, false, err
 	}
 	if q.Mode == KeywordOnly {

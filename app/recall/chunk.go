@@ -106,44 +106,51 @@ func kindOf(role, tool string) string {
 
 // Piece is one chunk of a message, before it is stored.
 type Piece struct {
-	Part     int
-	Role     string
-	Kind     string
-	Tool     string // the tool a call made or a result answers ("" if unknown)
-	Text     string
-	Scrubbed bool // a secret was removed from it
+	Part int
+	Role string
+	Kind string
+	Tool string // the tool a call made or a result answers ("" if unknown)
+	// Num is which call or result of the message this is (from 1; 0 for
+	// its body), and Chars the whole of that call or result's length in
+	// characters: only its start is indexed.
+	Num, Chars int
+	Text       string
+	Scrubbed   bool // a secret was removed from it
 }
 
 // Pieces splits one agent.message into the chunks that get indexed, scrubbed.
 // Harness notes (FromSystem) are not indexed. toolOf names the tool of a
 // result's call (the calls are in an earlier message); nil: unknown.
 func Pieces(m agent.MessageData, toolOf func(callID string) string) []Piece {
-	type part struct{ role, tool, text string }
+	type part struct {
+		role, tool, text string
+		num, chars       int
+	}
 	var parts []part
-	add := func(role, tool, text string, limit int) {
+	add := func(role, tool, text string, num, limit int) {
 		if text = strings.TrimSpace(text); text != "" {
-			parts = append(parts, part{role, tool, clip(text, limit)})
+			parts = append(parts, part{role, tool, clip(text, limit), num, utf8.RuneCountInString(text)})
 		}
 	}
 	switch m.From {
 	case agent.FromOwner, agent.FromSchedule:
-		add(RoleOwner, "", m.Body, 0)
+		add(RoleOwner, "", m.Body, 0, 0)
 	case agent.FromChannel:
-		add(RoleChannel, "", m.Body, 0)
+		add(RoleChannel, "", m.Body, 0, 0)
 	case agent.FromCompaction:
-		add(RoleSummary, "", m.Body, 0)
+		add(RoleSummary, "", m.Body, 0, 0)
 	case agent.FromAgent:
-		add(RoleAgent, "", m.Body, 0)
-		for _, c := range m.Calls {
-			add(RoleCall, c.Name, c.Name+" "+callInput(c.Input), maxCallChars)
+		add(RoleAgent, "", m.Body, 0, 0)
+		for i, c := range m.Calls {
+			add(RoleCall, c.Name, c.Name+" "+callInput(c.Input), i+1, maxCallChars)
 		}
 	case agent.FromTool:
-		for _, r := range m.Results {
+		for i, r := range m.Results {
 			tool := ""
 			if toolOf != nil {
 				tool = toolOf(r.CallID)
 			}
-			add(RoleResult, tool, r.Content, maxResultChars)
+			add(RoleResult, tool, r.Content, i+1, maxResultChars)
 		}
 	}
 	var out []Piece
@@ -153,7 +160,7 @@ func Pieces(m agent.MessageData, toolOf func(callID string) string) []Piece {
 			if len(out) == maxChunksPerMessage {
 				return out
 			}
-			out = append(out, Piece{Part: len(out), Role: p.role, Kind: kindOf(p.role, p.tool), Tool: p.tool, Text: t, Scrubbed: n > 0})
+			out = append(out, Piece{Part: len(out), Role: p.role, Kind: kindOf(p.role, p.tool), Tool: p.tool, Num: p.num, Chars: p.chars, Text: t, Scrubbed: n > 0})
 		}
 	}
 	return out
