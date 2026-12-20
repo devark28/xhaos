@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
+import { usePaging } from './lists.tsx';
 import { flatten } from '../model.ts';
 import { useApp, workspaceOf, toast, errorText } from './state/store.ts';
 import { call, refreshUsage } from './state/backend.ts';
@@ -139,6 +140,7 @@ export function UsagePanel() {
   const tree = useApp(s => workspaceOf(s).agents); // a stable reference; flattened below
   const agents = flatten(tree);
   const [editing, setEditing] = useState('');
+  const paging = usePaging(usage?.agents.length ?? 0);
   useEffect(() => { void refreshUsage(); }, []);
   if (!usage) return <p {...stylex.props(s.sub)}>Usage is counted on the server.</p>;
   const title = (id: number) => agents.find(a => a.id === id)?.title || '';
@@ -168,8 +170,9 @@ export function UsagePanel() {
     {usage.agents.length > 0 && <>
       <h3 {...stylex.props(s.h)}>By agent</h3>
       <table data-usage-agents {...stylex.props(s.table)}>{head}<tbody>
-        {[...usage.agents].sort((a, b) => (b.tokens.cost ?? 0) - (a.tokens.cost ?? 0) || b.tokens.input - a.tokens.input).map(a => <Row key={a.agentId} name={`#${a.agentId}`} sub={title(a.agentId)} t={a.tokens} />)}
+        {[...usage.agents].sort((a, b) => (b.tokens.cost ?? 0) - (a.tokens.cost ?? 0) || b.tokens.input - a.tokens.input).slice(0, paging.shown).map(a => <Row key={a.agentId} name={`#${a.agentId}`} sub={title(a.agentId)} t={a.tokens} />)}
       </tbody></table>
+      {paging.button}
     </>}
   </>;
 }

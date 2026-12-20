@@ -6,6 +6,7 @@ import { markdown } from '../markdown.ts';
 import { flatten } from '../model.ts';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
+import { Clamp, MoreList } from './lists.tsx';
 import { useNow } from './Danger.tsx';
 import { PublishLinkDialog, type Issued } from './PublishLink.tsx';
 import { linkTag, expiryNote } from '../channel-link.ts';
@@ -104,17 +105,20 @@ function Memories({ editId }: { editId?: string }) {
     <Shell title="Workspace memories" action={add}>
       <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>
       {editId === 'new' && form}
-      <div {...stylex.props(memory.list)}>
-        {visible.length ? visible.map(item => item.id === editId ? <div key={item.id}>{form}</div> : (
-          <article key={item.id} data-memory={item.id} {...stylex.props(memory.row)}>
-            <div {...stylex.props(memory.content)}><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} />{/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}</div>
+      <MoreList items={visible} keyOf={item => item.id} noun="memories" text={item => item.content} always={item => item.id === editId} listSx={memory.list}
+        empty={editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
+        render={item => item.id === editId ? <div>{form}</div> : (
+          <article data-memory={item.id} {...stylex.props(memory.row)}>
+            <div {...stylex.props(memory.content)}>
+              <Clamp lines={5} name="memory"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp>
+              {/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}
+            </div>
             <div {...stylex.props(memory.actions)}>
               <Button data-edit-memory={item.id} onClick={() => openPanel('memories', { editId: item.id })} sx={memory.small}>Edit</Button>
               <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
             </div>
           </article>
-        )) : editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
-      </div>
+        )} />
       {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}
     </Shell>
   );
@@ -163,28 +167,35 @@ function Channels({ channelId }: { channelId?: string }) {
   };
   return (
     <Shell title="Agent channels">
-      <div data-channel-list onKeyDown={onKeyDown} {...stylex.props(channel.list)}>
-        {channels.map(c => {
-          const isOpen = c.id === openId, last = c.messages.at(-1);
-          const unread = !isOpen && (c.count ?? c.messages.length) > (seen[c.id] ?? 0);
-          return (
-            <section key={c.id} data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
-              <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
-                onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
-                <span {...stylex.props(channel.line)}>
-                  <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
-                  <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
-                  <span {...stylex.props(channel.subject)}>{c.subject}</span>
-                  {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
-                  {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
-                  <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
-                </span>
-                <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 140)}</span></>}</span>
-              </button>
-              {isOpen && <ChannelBody c={c} title={title} name={name} />}
-            </section>
-          );
-        })}
+      <div data-channel-list onKeyDown={onKeyDown}>
+        <MoreList items={channels} keyOf={c => c.id} noun="channels" listSx={channel.list} always={c => c.id === openId}
+          text={c => `#${c.id} ${c.subject} ${c.participants.map(id => `#${id} ${title(id)}`).join(' ')} ${c.messages.at(-1)?.text ?? ''}`}
+          render={c => {
+            const isOpen = c.id === openId, last = c.messages.at(-1), count = c.count ?? c.messages.length;
+            const unread = !isOpen && count > (seen[c.id] ?? 0);
+            return (
+              <section data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
+                <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
+                  onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
+                  <span {...stylex.props(channel.line)}>
+                    <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
+                    <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
+                    <span {...stylex.props(channel.subject)}>{c.subject}</span>
+                    {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
+                    {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
+                    <span data-channel-count title={`${count} message${count === 1 ? '' : 's'} in this channel`} {...stylex.props(channel.count)}>{count} msg{count === 1 ? '' : 's'}</span>
+                    <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
+                  </span>
+                </button>
+                <div data-channel-detail {...stylex.props(channel.detail)}>
+                  <Clamp lines={2} lineHeight={1.4} name="channel summary">
+                    <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 1200)}</span></>}</span>
+                  </Clamp>
+                </div>
+                {isOpen && <ChannelBody c={c} title={title} name={name} />}
+              </section>
+            );
+          }} />
       </div>
     </Shell>
   );
@@ -236,7 +247,7 @@ function ChannelBody({ c, title, name }: { c: ChannelView; title(id: number | st
               <span title={title(message.writer)}>{name(message.writer)}</span>
               <time dateTime={message.timestamp} title={message.timestamp} {...stylex.props(channel.time)}>{formatTime(message.timestamp)}</time>
             </div>
-            <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} />
+            <Clamp lines={10} name="message"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} /></Clamp>
             <AttachedFiles files={message.attachments} />
           </article>
         )) : <P muted>No messages yet.</P>}
@@ -312,12 +323,11 @@ function Providers({ message, testing }: { message?: string; testing?: string })
   return (
     <>
       <P muted>Providers give agents their models. Each new agent uses the model picked next to the composer.</P>
-      <div>
-        {providers.length ? providers.map(p => (
-          <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
+      <MoreList items={providers} keyOf={p => p.id} noun="providers" text={p => `${p.name} ${p.kind} ${p.models.join(' ')}`} empty={<P muted>No providers yet.</P>} render={p => (
+          <div data-provider={p.id} {...stylex.props(provider.row)}>
             <div {...stylex.props(provider.info)}>
               <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
-              <div title={p.models.join(', ')} {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+              <Clamp lines={2} lineHeight={1.4} name="models"><div title={p.models.join(', ')} {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div></Clamp>
               <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
@@ -326,8 +336,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
               <Button data-remove-provider={p.id} onClick={() => removeProvider(p.id)}>Remove</Button>
             </div>
           </div>
-        )) : <P muted>No providers yet.</P>}
-      </div>
+        )} />
       {/* Not a <form> with a password field: browsers would offer to store the
           key in their password manager (and Chromium's prompt steals focus). */}
       <div id="provider-form" onKeyDown={onEnter} {...stylex.props(provider.form)}>
@@ -714,18 +723,20 @@ const channel = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 4 },
   row: { borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, borderRadius: 5, backgroundColor: colors.sunken },
   rowOpen: { borderColor: colors.line, backgroundColor: 'transparent' },
-  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
+  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingTop: 6, paddingBottom: 2, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
   line: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 },
   chevron: { width: 8, flexShrink: 0, color: colors.textGhost, transitionProperty: 'transform', transitionDuration: '.12s' },
   chevronOpen: { transform: 'rotate(90deg)' },
-  num: { flexShrink: 0, fontSize: 10, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
+  num: { flexShrink: 0, fontSize: 11, fontWeight: 600, color: colors.textSub, fontVariantNumeric: 'tabular-nums' },
   subject: { flexGrow: 1, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontSize: 11.5, fontWeight: 500, color: colors.textStrong },
   dot: { width: 6, height: 6, flexShrink: 0, borderRadius: '50%', backgroundColor: colors.brand },
   tag: { flexShrink: 0, fontSize: 9, paddingInline: 5, paddingBlock: 1, borderRadius: 3, color: colors.textFaint, backgroundColor: colors.card },
   tagOn: { color: colors.brand, backgroundColor: colors.brandSoft },
   tagExpired: { color: colors.warn, backgroundColor: colors.card },
   when: { flexShrink: 0, fontSize: 9, color: colors.textGhost },
-  sub: { paddingLeft: 15, fontSize: 10, color: colors.textFaint, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  detail: { paddingInline: 8, paddingBottom: 6, paddingLeft: 23, fontSize: 10, color: colors.textFaint },
+  sub: { fontSize: 10, color: colors.textFaint, overflowWrap: 'anywhere' },
+  count: { flexShrink: 0, fontSize: 9, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
   preview: { color: colors.textGhost },
   body: { paddingInline: 8, paddingBottom: 6 },
   bar: { display: 'flex', alignItems: 'center', gap: 10, paddingBlock: 4, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint },
