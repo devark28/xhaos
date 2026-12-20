@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -188,5 +189,41 @@ func TestPromptCachingAndCacheCounts(t *testing.T) {
 	}
 	if b := (*bodies)[1]; strings.Contains(b, `"cache_control"`) || !strings.Contains(b, `"effort":"low"`) || !strings.Contains(b, `"max_tokens":1024`) {
 		t.Fatalf("small call: %s", b)
+	}
+}
+
+// A tool result and the image its call read go in one user message: the
+// result first (the API needs tool results first), the image block after it.
+func TestToolResultImageGoesOnTheWire(t *testing.T) {
+	srv, bodies := fakeAPI(t)
+	img := []byte("\x89PNG\r\n\x1a\nfake")
+	turn := llm.Turn{Model: "claude-opus-5-5", Messages: []llm.Message{
+		{Role: "user", Text: "check the screenshot"},
+		{Role: "assistant", Calls: []llm.ToolCall{{ID: "c1", Name: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)}}},
+		{Role: "user", Results: []llm.ToolResult{{CallID: "c1", Content: "Image shot.png is attached."}}, Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: img}}},
+	}}
+	if _, err := (Adapter{}).Stream(context.Background(), llm.Credentials{APIKey: "sk-test", BaseURL: srv.URL}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Messages []struct {
+			Role    string
+			Content []struct {
+				Type      string
+				ToolUseID string `json:"tool_use_id"`
+				Source    struct {
+					MediaType string `json:"media_type"`
+					Data      string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte((*bodies)[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if len(req.Messages) != 3 || last.Role != "user" || len(last.Content) != 2 || last.Content[0].Type != "tool_result" || last.Content[0].ToolUseID != "c1" ||
+		last.Content[1].Type != "image" || last.Content[1].Source.MediaType != "image/png" || last.Content[1].Source.Data != base64.StdEncoding.EncodeToString(img) {
+		t.Fatalf("request = %s", (*bodies)[0])
 	}
 }

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -149,5 +150,33 @@ func TestImagesBecomeContentParts(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, `"image_url":{"url":"data:image/png;base64,UE5H"}`) || !strings.Contains(s, `could not be sent`) || !strings.Contains(s, `"text":"look`) {
 		t.Fatalf("messages = %s", s)
+	}
+}
+
+// Chat Completions tool messages hold text only, so the image of a tool round
+// follows the tool message as a user message with an image part.
+func TestToolResultImageFollowsTheToolMessage(t *testing.T) {
+	srv, got, _ := server(t, `{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)
+	img := []byte("\x89PNG\r\n\x1a\nfake")
+	turn := llm.Turn{Model: "m", Messages: []llm.Message{
+		{Role: "user", Text: "check the screenshot"},
+		{Role: "assistant", Calls: []llm.ToolCall{{ID: "c1", Name: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)}}},
+		{Role: "user", Results: []llm.ToolResult{{CallID: "c1", Content: "Image shot.png is attached."}}, Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: img}}},
+	}}
+	if _, err := (Adapter{}).Stream(context.Background(), llm.Credentials{BaseURL: srv.URL + "/v1"}, turn, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := (*got)["messages"].([]any)
+	if len(msgs) != 4 {
+		t.Fatalf("messages = %v", msgs)
+	}
+	tool, user := msgs[2].(map[string]any), msgs[3].(map[string]any)
+	if tool["role"] != "tool" || tool["tool_call_id"] != "c1" || tool["content"] != "Image shot.png is attached." {
+		t.Fatalf("tool message = %v", tool)
+	}
+	parts := user["content"].([]any)
+	url := parts[len(parts)-1].(map[string]any)["image_url"].(map[string]any)["url"]
+	if user["role"] != "user" || url != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(img) {
+		t.Fatalf("image message = %v", user)
 	}
 }
