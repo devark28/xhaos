@@ -309,7 +309,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
       <div>
         {providers.length ? providers.map(p => (
           <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
-            <div>
+            <div {...stylex.props(provider.info)}>
               <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
               <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
               <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
@@ -737,9 +737,12 @@ const channel = stylex.create({
 });
 
 const provider = stylex.create({
-  row: { display: 'flex', justifyContent: 'space-between', gap: 12, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  // The actions never shrink or leave the row: when the details (a provider's
+  // limit bars) need the room, the buttons wrap under them instead.
+  row: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  info: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' },
   models: { fontSize: 10, marginTop: 3 },
-  actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
+  actions: { display: 'flex', gap: 10, alignItems: 'flex-start', flexShrink: 0, marginLeft: 'auto' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },
   formHead: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 },
