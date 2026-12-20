@@ -68,6 +68,7 @@ function toolEntry(data: ToolData, seq: number): Entry {
     // A commit or push an MCP client allowed: what ran is Xhaos's command.
     command: (data.state !== 'denied' && data.run) || data.summary || '',
     output: write && data.preview && data.state !== 'failed' ? data.preview : output,
+    ...(data.elided ? { elided: true } : {}),
     seq,
   };
 }
@@ -92,7 +93,7 @@ function boardEntry(data: ToolData, seq: number): Entry {
   }
   const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
   const board = data.state === 'done' ? boardAdded(data.name, data.output || '') ?? undefined : undefined;
-  return { kind: 'tool', callId: data.callId, state: data.state, text: `${verb}${note ? ` · ${note}` : ''}`, command: data.summary || '', output: data.state === 'denied' ? '' : data.output || '', board, seq };
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `${verb}${note ? ` · ${note}` : ''}`, command: data.summary || '', output: data.state === 'denied' ? '' : data.output || '', board, ...(data.elided ? { elided: true } : {}), seq };
 }
 
 // MCP calls: "Call <server> · <tool>", with their input as JSON.
@@ -102,7 +103,7 @@ function mcpEntry(data: ToolData, seq: number): Entry {
     return { kind: 'approval', callId: data.callId, state: data.state, text: `Call ${what}?`, command: data.preview || '', language: 'json', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
   }
   const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
-  return { kind: 'tool', callId: data.callId, state: data.state, text: `Call ${what}${note ? ` · ${note}` : ''}`, command: data.preview || '', output: data.state === 'denied' ? '' : data.output || '', seq };
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `Call ${what}${note ? ` · ${note}` : ''}`, command: data.preview || '', output: data.state === 'denied' ? '' : data.output || '', ...(data.elided ? { elided: true } : {}), seq };
 }
 
 // ask_user: the questions themselves are answered in the Questions panel;
@@ -156,6 +157,10 @@ function entry(event: BackendEvent): Entry | null {
   if (event.kind === 'agent.tool') return event.data?.name === 'ask_user' ? askEntry(event.data, event.seq) : toolEntry(event.data || {}, event.seq);
   return null; // kinds this view doesn't render yet are kept in the log only
 }
+
+// fullOutput is what an entry shows inside its details, from the whole tool
+// event (agent.ToolEvent) an entry left out for length (Entry.elided).
+export const fullOutput = (event: BackendEvent): string => entry(event)?.output || '';
 
 // addEntry appends an entry, or replaces the earlier entry for the same tool call.
 function addEntry(agent: Agent, item: Entry) {

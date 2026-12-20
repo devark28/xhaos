@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"database/sql"
 	"encoding/json"
@@ -161,6 +162,9 @@ type ToolData struct {
 	By      string `json:"by,omitempty"`     // "owner", "policy", "danger" or "classifier" for allowed/denied
 	Reason  string `json:"reason,omitempty"` // why it asks or was denied
 	Output  string `json:"output,omitempty"`
+	// Elided is set only on a copy sent to a page: the output (or a write's
+	// diff) was left out for length and loads when the call is opened (ToolEvent).
+	Elided bool `json:"elided,omitempty"`
 	// ViaModel is set when the local model, not the built-in list, allowed the
 	// call: it then runs with no TCP connections.
 	ViaModel bool `json:"viaModel,omitempty"`
@@ -330,6 +334,15 @@ func NewService(db *sql.DB, publish eventlog.Publisher) (*Service, error) {
 
 // Snapshot returns a workspace's agents and the sequence they reflect.
 func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
+	return s.snapshot(workspaceID, true)
+}
+
+// Roster is a Snapshot without the transcripts: the agents and the sequence
+// they reflect. It is what code that only looks agents up (channel rules,
+// MCP lists) reads; a Snapshot reads every live agent's recent log for the pages.
+func (s *Service) Roster(workspaceID string) (Snapshot, error) { return s.snapshot(workspaceID, false) }
+
+func (s *Service) snapshot(workspaceID string, transcripts bool) (Snapshot, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Snapshot{}, err
@@ -359,6 +372,10 @@ func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	rows.Close()
+	if !transcripts {
+		snap.Older, snap.Transcript = map[int64]int64{}, []eventlog.Event{}
+		return snap, nil
+	}
 	// Terminated agents' history waits until their card is opened: from the
 	// end (Older = past the last event), through TranscriptBefore.
 	var live []int64
@@ -411,32 +428,66 @@ func (s *Service) Snapshot(workspaceID string) (Snapshot, error) {
 		if err != nil {
 			return Snapshot{}, err
 		}
-		last := map[string]eventlog.Event{}
-		var order []string
-		for _, e := range tools {
-			var d ToolData
-			if json.Unmarshal(e.Data, &d) != nil {
-				continue
-			}
-			if _, ok := last[d.CallID]; !ok {
-				order = append(order, d.CallID)
-			}
-			last[d.CallID] = e
-		}
-		for _, id := range order {
-			e := last[id]
-			var d ToolData
-			if e.Seq < start && json.Unmarshal(e.Data, &d) == nil && d.State == ToolPending {
-				waiting = append(waiting, e)
-			}
-		}
+		waiting = append(waiting, waitingBefore(tools, start)...)
 	}
-	snap.Transcript = slim(append(waiting, recent...))
+	snap.Transcript = elideForPages(slim(append(waiting, recent...)))
 	slices.SortStableFunc(snap.Transcript, func(a, b eventlog.Event) int { return cmp.Compare(a.Seq, b.Seq) })
 	if snap.Transcript == nil {
 		snap.Transcript = []eventlog.Event{}
 	}
 	return snap, nil
+}
+
+// waitingBefore returns, from one agent's tool events in order, the calls
+// before seq start whose latest state is waiting for the owner. It reads
+// each event's call and state off its text, not by decoding it: an agent
+// can have hundreds of events with long output, and this runs for every
+// agent that is waiting.
+func waitingBefore(tools []eventlog.Event, start int64) []eventlog.Event {
+	last := map[string]eventlog.Event{}
+	var order []string
+	for _, e := range tools {
+		id, ok := callIDOf(e.Data)
+		if !ok {
+			continue
+		}
+		if _, seen := last[id]; !seen {
+			order = append(order, id)
+		}
+		last[id] = e
+	}
+	var out []eventlog.Event
+	for _, id := range order {
+		e := last[id]
+		if e.Seq >= start || !bytes.Contains(e.Data, pendingState) {
+			continue
+		}
+		var d ToolData
+		if json.Unmarshal(e.Data, &d) == nil && d.State == ToolPending {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// pendingState is how a waiting call's state is written in its data; a
+// quote inside a text field is escaped, so these bytes only spell the field.
+var pendingState = []byte(`"state":"` + ToolPending + `"`)
+
+// callIDOf reads a tool event's call ID: the first field of its data, or by
+// decoding when the data does not start so.
+func callIDOf(data []byte) (string, bool) {
+	const head = `{"callId":"`
+	if rest, ok := bytes.CutPrefix(data, []byte(head)); ok {
+		if i := bytes.IndexAny(rest, `"\\`); i >= 0 && rest[i] == '"' {
+			return string(rest[:i]), true
+		}
+	}
+	var d ToolData
+	if json.Unmarshal(data, &d) != nil {
+		return "", false
+	}
+	return d.CallID, true
 }
 
 // forReaders slims a transcript event for the pages (and /btw): they show a
@@ -481,8 +532,16 @@ func slim(events []eventlog.Event) []eventlog.Event {
 
 // TranscriptBefore returns the page of an agent's transcript before seq
 // before (a Snapshot's Older, or a Page's first event): up to limit events
-// (TranscriptPage when 0, at most 500).
+// (TranscriptPage when 0, at most 500). Long tool output comes when a call
+// is opened (ToolEvent); TranscriptBeforeFull keeps it.
 func (s *Service) TranscriptBefore(workspaceID string, agentID, before int64, limit int) (Page, error) {
+	page, err := s.TranscriptBeforeFull(workspaceID, agentID, before, limit)
+	page.Events = elideForPages(page.Events)
+	return page, err
+}
+
+// TranscriptBeforeFull is TranscriptBefore with every tool call's output.
+func (s *Service) TranscriptBeforeFull(workspaceID string, agentID, before int64, limit int) (Page, error) {
 	if limit <= 0 {
 		limit = TranscriptPage
 	}

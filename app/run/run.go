@@ -981,7 +981,8 @@ const summaryIntro = "Summary of the earlier conversation (older messages were c
 
 const summarizer = `You compact a conversation between a user and a coding agent so the agent can continue without the older messages.
 Write a summary that keeps: the user's goals and requirements, decisions and their reasons, what was done (files changed, commands run and their outcomes), what was found, open problems, and the next steps.
-Be complete but concise, in Markdown bullet points. Quote exact names, paths, and values. Do not invent anything.`
+Be complete but concise, in Markdown bullet points. Quote exact names, paths, and values. Do not invent anything.
+Messages list attached files as (attached name, type, id ...). Keep every attachment's name and id in the summary: the agent reads a file again by its id.`
 
 // latestCompaction returns the newest compaction in the log, or nil.
 func latestCompaction(history []agent.MessageData) *agent.MessageData {
@@ -1054,7 +1055,7 @@ func cutPoint(conv []agent.MessageData, after int) int {
 func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, budget int64, conv []agent.MessageData, last *agent.MessageData) error {
 	from, summary := 0, ""
 	if last != nil {
-		from, summary = last.Covers, last.Body
+		from, summary = last.Covers, stripAttachmentLine(last.Body)
 	}
 	cut := cutPoint(conv, from)
 	if cut < 0 {
@@ -1083,6 +1084,7 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 			return errors.New("the model returned an empty summary")
 		}
 	}
+	summary += attachmentLine(conv[:cut])
 	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: summary, Covers: cut, Seen: len(conv)})
 }
 
@@ -1113,9 +1115,7 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 		case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 			var b strings.Builder
 			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
-			for _, f := range m.Attachments {
-				fmt.Fprintf(&b, "(attached %s, %s)\n", f.Name, f.Type)
-			}
+			writeAttached(&b, m.Attachments)
 			out = append(out, b.String())
 		case agent.FromAgent:
 			var b strings.Builder
@@ -1139,6 +1139,46 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 		}
 	}
 	return out
+}
+
+// writeAttached lists attachments for the summarizer, with their ids.
+func writeAttached(b *strings.Builder, files []attachment.Ref) {
+	for _, f := range files {
+		fmt.Fprintf(b, "(attached %s, %s, id %s)\n", f.Name, f.Type, f.ID)
+	}
+}
+
+// attachmentsMark starts the line Xhaos adds to a summary.
+const attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+
+// attachmentLine lists, from the log, every file sent in msgs that
+// read_attachment can read (text; images and PDFs only come with their own
+// message), whatever the summary says. It is empty when there is none.
+func attachmentLine(msgs []agent.MessageData) string {
+	var items []string
+	seen := map[string]bool{}
+	for _, m := range msgs {
+		for _, f := range m.Attachments {
+			if seen[f.ID] || strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+				continue
+			}
+			seen[f.ID] = true
+			items = append(items, fmt.Sprintf("%s (%s)", f.Name, f.ID))
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	return attachmentsMark + strings.Join(items, "; ")
+}
+
+// stripAttachmentLine removes that line from a summary, so the next
+// compaction writes it again from the log instead of summarizing it.
+func stripAttachmentLine(summary string) string {
+	if i := strings.LastIndex(summary, attachmentsMark); i >= 0 {
+		return summary[:i]
+	}
+	return summary
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a

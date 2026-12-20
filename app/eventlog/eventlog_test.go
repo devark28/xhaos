@@ -130,3 +130,71 @@ func TestOlderRowsAndMissingFiles(t *testing.T) {
 		t.Fatalf("reading recreated the file (%v)", err)
 	}
 }
+
+// A line's data is cut out of the line as it is: whatever it holds (text that
+// looks like the line's own keys, escapes, non-ASCII, markup) comes back
+// exactly as Append returned it.
+func TestFileReadsReturnTheDataAsWritten(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	bodies := []any{
+		map[string]string{"output": `a,"data":{"x":1}}` + "\n}\n"},
+		map[string]string{"output": "tab\t quote\" back\\ é 日本 <b>&amp;</b>  "},
+		[]int{1, 2, 3},
+		"plain string",
+		map[string]any{"nested": map[string]any{"data": map[string]string{"data": "}"}}},
+	}
+	var want []string
+	for _, b := range bodies {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := eventlog.Append(tx, workspace.DefaultID, 3, "agent.tool", b, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, string(e.Data))
+	}
+	got, err := eventlog.ListAgent(db, workspace.DefaultID, 3, "agent.tool")
+	if err != nil || len(got) != len(bodies) {
+		t.Fatalf("%d events, %v", len(got), err)
+	}
+	for i, e := range got {
+		if string(e.Data) != want[i] {
+			t.Errorf("event %d: got %s, want %s", i, e.Data, want[i])
+		}
+	}
+}
+
+// Latest reads each agent's last events of the kinds asked, one more than the
+// limit when there are older ones, all in seq order.
+func TestLatestPerAgent(t *testing.T) {
+	db := openDB(t, t.TempDir())
+	for i := range 10 {
+		for _, agent := range []int64{1, 2} {
+			kind := "agent.message"
+			if i%4 == 3 {
+				kind = "agent.status"
+			}
+			appendOne(t, db, agent, kind, map[string]int{"i": i}, true)
+		}
+	}
+	got, err := eventlog.Latest(db, workspace.DefaultID, []int64{1, 2}, []string{"agent.message"}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 8 { // 4 per agent: the last 3 and the one marking older ones
+		t.Fatalf("%d events", len(got))
+	}
+	for i, e := range got {
+		if e.Kind != "agent.message" || (i > 0 && e.Seq <= got[i-1].Seq) {
+			t.Fatalf("event %d: %+v", i, e)
+		}
+	}
+	if none, _ := eventlog.Latest(db, workspace.DefaultID, nil, []string{"agent.message"}, 3); len(none) != 0 || none == nil {
+		t.Errorf("no agents: %v", none)
+	}
+}
