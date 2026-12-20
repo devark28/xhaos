@@ -8,6 +8,7 @@ import { dataURLFor } from '../board.ts';
 import { highlight, highlightDiff, languageFor } from '../highlight.ts';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
+import { formatTime } from './appearance.ts';
 import { WorkingLine } from './Working.tsx';
 import { DecisionButtons } from './Decisions.tsx';
 import { toast, get, useApp } from './state/store.ts';
@@ -140,6 +141,7 @@ function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
       {kind === 'user' && entry.via === 'supervisor' && <span data-via="supervisor" title="Sent by the supervisor chat" {...stylex.props(styles.via)}>via supervisor</span>}
       {kind === 'user' && entry.via && entry.via !== 'supervisor' && <span data-via={entry.via} title="Sent for you by an MCP client with this access token (Settings → MCP access)" {...stylex.props(styles.via)}>via MCP · {entry.via}</span>}
       <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(entry.text, links))} />
+      {kind === 'system' && entry.at && <time dateTime={entry.at} data-entry-time {...stylex.props(styles.time)}> · {formatTime(entry.at)}</time>}
       <AttachedFiles files={entry.attachments} />
     </div>
   );
@@ -243,6 +245,7 @@ const styles = stylex.create({
   entry: { display: 'block', paddingBlock: 8 },
   user: { backgroundColor: colors.selected, borderRadius: 3, paddingBlock: 9, paddingInline: 11, marginTop: 8, marginBottom: 12, color: colors.text },
   system: { paddingBlock: 6, fontSize: 10, color: colors.textFaint },
+  time: { whiteSpace: 'nowrap' },
   via: { display: 'block', marginBottom: 4, fontSize: 9.5, color: colors.textFaint },
   live: { opacity: 0.85 },
   channel: { borderLeftWidth: 2, borderLeftStyle: 'solid', borderLeftColor: colors.lineStrong, paddingLeft: 10 },

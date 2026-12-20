@@ -138,6 +138,7 @@ function entry(event: BackendEvent): Entry | null {
     const files = (event.data?.attachments || []).map((f: Attachment) => ({ ...f, server: true }));
     const item: Entry = files.length ? { kind, text, seq: event.seq, attachments: files } : { kind, text, seq: event.seq };
     if (event.data?.via) item.via = event.data.via;
+    if (kind === 'system' && event.at) item.at = event.at;
     return item;
   }
   if (event.kind === 'agent.tool') return event.data?.name === 'ask_user' ? askEntry(event.data, event.seq) : toolEntry(event.data || {}, event.seq);
@@ -240,6 +241,8 @@ export function applyEvent(view: Workspace, event: BackendEvent): Change | null 
     agent.provider = event.data.provider;
     agent.model = event.data.model;
     agent.modelLabel = modelLabel(event.data.provider, event.data.model);
+    // A turn already running goes on with the model it started with.
+    if (event.data.running && event.data.fromModel) agent.turnModelLabel ||= modelLabel(event.data.fromProvider, event.data.fromModel);
     return { tree: true, agentId: agent.id };
   }
   if (event.kind === 'agent.title') { // the model's title replaces the prompt's first line, or a rename the agent proposed
@@ -261,7 +264,7 @@ export function applyEvent(view: Workspace, event: BackendEvent): Change | null 
     agent.status = statuses[event.data?.status] || agent.status;
     if (agent.status === 'terminated') agent.archivedAt ||= event.at || new Date().toISOString();
     else delete agent.archivedAt; // restored
-    if (agent.status !== 'running') delete agent.live;
+    if (agent.status !== 'running') { delete agent.live; delete agent.turnModelLabel; }
     return { tree: true, agentId: agent.id };
   }
   const item = entry(event);

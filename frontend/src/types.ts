@@ -31,6 +31,7 @@ export interface Entry {
   stagedImage?: boolean; // a board_add_image waiting for approval: its card shows the image (board.Service.StagedImage)
   board?: { id: number; name: string; added: string }; // a finished board write: "added a note to" the board, linked (board.ts boardAdded)
   via?: string; // an owner message an MCP client sent for the owner: its token's name
+  at?: string; // when a status note (a system entry) was made, ISO time
 }
 
 export interface QuestionOption {
@@ -81,6 +82,7 @@ export interface Agent {
   model?: string;
   modelId?: string;
   modelLabel?: string;
+  turnModelLabel?: string; // the model a turn already running keeps until it ends, after a switch made during it (agent.model "running")
   agentType?: string;
   policy?: Policy;
   prompt?: string;

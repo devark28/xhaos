@@ -209,7 +209,13 @@ function Footer({ agent }: { agent: Agent }) {
   const model = agent.modelLabel || agent.model;
   if (!model) return null;
   const right = agent.id === 9012;
-  return <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title="Model">{model}</div>;
+  // After a switch made during a turn, the turn goes on with the old model.
+  const waiting = agent.status === 'running' && agent.turnModelLabel && agent.turnModelLabel !== model;
+  return (
+    <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title={waiting ? 'The turn in progress finishes on the old model; the next turn uses the new one' : 'Model'}>
+      {waiting ? <span data-model-next>{agent.turnModelLabel} now · {model} from the next turn</span> : model}
+    </div>
+  );
 }
 
 // Memoized: an agent object only changes when its own subtree does, so a
