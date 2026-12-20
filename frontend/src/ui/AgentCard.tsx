@@ -143,18 +143,6 @@ export function TerminateDialog() {
     onConfirm={terminateAsk.confirm} onCancel={terminateAsk.cancel} />;
 }
 
-// How many files the agent saved for the owner; opens the Artifacts tab on them.
-function ArtifactChip({ agent }: { agent: Agent }) {
-  const count = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
-  if (!count) return null;
-  return (
-    <button type="button" data-artifacts-chip={agent.id} title={`${count} artifact${count === 1 ? '' : 's'} saved by #${agent.id}: open them`} aria-label={`${count} artifact${count === 1 ? '' : 's'} by agent ${agent.id}`}
-      onClick={() => showArtifacts(agent.id)} {...stylex.props(header.chip, header.artifacts)}>
-      <Icon name="tray" size={11} />{count}
-    </button>
-  );
-}
-
 function QuestionSummary({ agent }: { agent: Agent }) {
   if (!hasPendingQuestions(agent)) return null;
   return (
@@ -181,7 +169,6 @@ function Header({ agent, closed, nested }: { agent: Agent; closed: boolean; nest
       <HeaderButton agent={agent} closed={closed} nested={nested} attached={attached} />
       <SubagentChips agent={agent} />
       <StartedBy agent={agent} />
-      <ArtifactChip agent={agent} />
       <PolicyLabel agent={agent} />
       {!['idle', 'paused', 'terminated'].includes(agent.status) && <span {...stylex.props(header.status, nested && header.statusNested)}><Badge agent={agent} /></span>}
       <Disclosure agent={agent} closed={closed} />
@@ -217,13 +204,24 @@ function Child({ agent }: { agent: Agent }) {
   );
 }
 
-// The model, at the foot of an open card. Placement experiment: sample #9012
-// shows it on the right, every other card on the left.
+// The model, at the foot of an open card, and, when the agent saved files for
+// the owner, a quiet link to them. Placement experiment: sample #9012 shows
+// the model on the right, every other card on the left.
 function Footer({ agent }: { agent: Agent }) {
   const model = agent.modelLabel || agent.model;
-  if (!model) return null;
+  const count = useApp(s => s.artifacts.reduce((n, a) => n + (a.agentId === agent.id ? 1 : 0), 0));
+  if (!model && !count) return null;
   const right = agent.id === 9012;
-  return <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)} title="Model">{model}</div>;
+  return (
+    <div data-agent-footer={agent.id} data-side={right ? 'right' : 'left'} {...stylex.props(body.footer, right && body.footerRight)}>
+      {model && <span title="Model">{model}</span>}
+      {count > 0 && (
+        <button type="button" data-artifacts-link={agent.id} title={`Open the ${count === 1 ? 'file' : `${count} files`} #${agent.id} saved for you`} onClick={() => showArtifacts(agent.id)} {...stylex.props(body.artifacts)}>
+          {count} artifact{count === 1 ? '' : 's'}
+        </button>
+      )}
+    </div>
+  );
 }
 
 // Memoized: an agent object only changes when its own subtree does, so a
@@ -296,7 +294,6 @@ const header = stylex.create({
   roleNested: { display: { default: null, [breakpoints.tiny]: 'none' } },
   title: { fontSize: { default: 12, [breakpoints.tiny]: 11 }, fontWeight: 450, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 },
   titleNested: { fontSize: 11, fontWeight: 400, color: colors.textSoft },
-  artifacts: { flexShrink: 0 },
   chips: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: { default: '32%', [breakpoints.narrow]: '25%' }, overflowX: 'auto', scrollbarWidth: 'none', flexShrink: 0 },
   chip: {
     display: 'flex',
@@ -356,6 +353,7 @@ const menu = stylex.create({
 const body = stylex.create({
   footer: { display: 'flex', fontSize: 10, color: colors.textGhost, paddingTop: 6, paddingInline: 2 },
   footerRight: { justifyContent: 'flex-end' },
+  artifacts: { marginInlineStart: 'auto', paddingBlock: 6, marginBlock: -6, paddingInline: 4, marginInlineEnd: -4, borderWidth: 0, backgroundColor: 'transparent', color: { default: colors.textFaint, ':hover': colors.text }, fontFamily: 'inherit', fontSize: 10, cursor: 'pointer', textDecoration: { default: 'none', ':hover': 'underline' } },
   card: { borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, borderRadius: 4, backgroundColor: colors.card },
   body: { borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: colors.line, padding: 10 },
   children: { display: 'flex', flexDirection: 'column', gap: 6, borderLeftWidth: 1, borderLeftStyle: 'solid', borderLeftColor: colors.lineSoft, paddingTop: 1 },
