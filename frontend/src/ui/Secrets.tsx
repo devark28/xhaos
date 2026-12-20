@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, Info } from './kit.tsx';
+import { GrantChips } from './lists.tsx';
 import { activeAgents } from '../model.ts';
 import { call } from './state/backend.ts';
 import { useApp, workspaceOf, toast, errorText, get } from './state/store.ts';
@@ -44,7 +45,8 @@ export function Secrets() {
 }
 
 function SecretRow({ v, onEdit, onChanged }: { v: SecretView; onEdit(): void; onChanged(): void }) {
-  const agents = activeAgents(useApp(st => workspaceOf(st).agents)).filter(a => !a.sample && a.status !== 'terminated');
+  const everyone = activeAgents(useApp(st => workspaceOf(st).agents)).filter(a => !a.sample);
+  const agents = everyone.filter(a => a.status !== 'terminated');
   const [revealing, setRevealing] = useState(false), [pass, setPass] = useState(''), [value, setValue] = useState<string | null>(null);
   const [agentId, setAgentId] = useState(''), [mode, setMode] = useState<'ask' | 'trusted'>('ask'), [grantPass, setGrantPass] = useState('');
   const ws = get().active;
@@ -59,6 +61,14 @@ function SecretRow({ v, onEdit, onChanged }: { v: SecretView; onEdit(): void; on
   const remove = async () => {
     if (!confirm(`Delete secret ${v.name}? Agents lose access to it.`)) return;
     try { await call('secret', 'Delete', { workspaceId: ws, name: v.name }); onChanged(); } catch (error) { toast(errorText(error)); }
+  };
+  const byId = new Map(everyone.map(a => [a.id, a]));
+  const entries = v.grants.map(g => { const a = byId.get(g.agentId); return { id: g.agentId, label: a?.title.slice(0, 24) ?? '', title: a?.title, kind: g.mode, gone: !a || a.status === 'terminated' }; });
+  // Several at once: one call each, then a single reload.
+  const revokeMany = async (ids: number[]) => {
+    try { for (const id of ids) await call('secret', 'Grant', { workspaceId: ws, name: v.name, agentId: id, mode: '', passphrase: '' }); }
+    catch (error) { toast(errorText(error)); }
+    onChanged();
   };
   const ungranted = agents.filter(a => !v.grants.some(g => g.agentId === a.id));
   return (
@@ -82,14 +92,8 @@ function SecretRow({ v, onEdit, onChanged }: { v: SecretView; onEdit(): void; on
             <Button onClick={() => { if (!navigator.clipboard) { toast('Copying needs HTTPS here; select the value instead.'); return; } void navigator.clipboard.writeText(value).then(() => toast('Copied.')); }}>Copy</Button>
           </div>)}
       <div {...stylex.props(s.grants)}>
-        <span {...stylex.props(s.label)}>Agents<Info text="Granted: each command using it asks you first. Trusted: commands using it are gated like any other command (your passphrase is needed to trust). Never granted by default." /></span>
-        {v.grants.length === 0 && <span {...stylex.props(s.muted)}>none</span>}
-        {v.grants.map(g => (
-          <span key={g.agentId} data-grant={g.agentId} {...stylex.props(s.chip, g.mode === 'trusted' && s.chipTrusted)}>
-            #{g.agentId} {g.mode === 'trusted' ? 'trusted' : 'asks'}
-            <button type="button" aria-label={`Revoke from #${g.agentId}`} data-revoke={g.agentId} onClick={() => grant(g.agentId, '')} {...stylex.props(s.x)}>×</button>
-          </span>
-        ))}
+        <span {...stylex.props(s.label, s.grantLabel)}>Agents<Info text="Granted: each command using it asks you first. Trusted: commands using it are gated like any other command (your passphrase is needed to trust). Never granted by default." /></span>
+        <GrantChips entries={entries} kinds={['trusted', 'ask']} onRevoke={revokeMany} />
       </div>
       {ungranted.length > 0 && (
         <div {...stylex.props(s.inline)}>
@@ -165,8 +169,9 @@ const s = stylex.create({
   kind: { flexShrink: 0, fontSize: 9, paddingInline: 5, paddingBlock: 1, borderRadius: 3, color: colors.textSoft, backgroundColor: colors.card },
   valueBlock: { whiteSpace: 'pre', overflow: 'auto', maxHeight: 160, fontSize: 10 },
   value: { fontFamily: fonts.mono, fontSize: 11, color: colors.textStrong, backgroundColor: colors.card, paddingBlock: 4, paddingInline: 6, borderRadius: 3, overflowWrap: 'anywhere', userSelect: 'all', flexGrow: 1 },
-  grants: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+  grants: { display: 'flex', gap: 8, alignItems: 'flex-start' },
   label: { color: colors.textFaint, fontSize: 10 },
+  grantLabel: { flexShrink: 0, paddingBlock: 2 },
   chip: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, paddingInline: 6, paddingBlock: 1, borderRadius: 9, backgroundColor: colors.card, color: colors.textSoft },
   chipTrusted: { backgroundColor: colors.brandSoft, color: colors.brand },
   x: { borderWidth: 0, backgroundColor: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 11 },
