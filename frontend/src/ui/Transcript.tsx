@@ -15,7 +15,8 @@ import { openBoard } from './state/boards.ts';
 import { selectPanel } from './state/panels.ts';
 import { isNarrow } from './narrow.ts';
 import { Clamp } from './lists.tsx';
-import type { Agent, Attachment, Entry as EntryData } from '../types.ts';
+import { fullOutput } from '../backend-view.ts';
+import type { Agent, Attachment, BackendEvent, Entry as EntryData } from '../types.ts';
 
 const html = (value: string) => ({ __html: value });
 const links = { agentLinks: true }; // #12 links to agent 12's card
@@ -96,22 +97,43 @@ function BoardLine({ board }: { board: NonNullable<EntryData['board']> }) {
   );
 }
 
+// ToolEntry is a tool call or an edit: a summary line, and its output inside a
+// closed <details>. The output is highlighted when the entry is opened, not
+// for every entry of every card at load; a long one the server left out
+// (entry.elided) is fetched then, too.
+type Shown = { seq?: number; text: string } | { seq?: number; error: string };
+function ToolEntry({ entry, agent, kind }: { entry: EntryData; agent: Agent; kind: 'tool' | 'diff' }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const mine = shown && shown.seq === entry.seq ? shown : null; // what was fetched for this event
+  useEffect(() => {
+    if (!open || !entry.elided || entry.seq == null || mine) return;
+    let live = true;
+    call('agent', 'ToolEvent', get().active, agent.id, entry.seq)
+      .then((event: BackendEvent) => { if (live) setShown({ seq: entry.seq, text: fullOutput(event) }); })
+      .catch((error: unknown) => { if (live) setShown({ seq: entry.seq, error: error instanceof Error ? error.message : String(error) }); });
+    return () => { live = false; };
+  }, [open, entry.elided, entry.seq, agent.id]);
+  let text = entry.output || '';
+  if (entry.elided) text = mine ? ('error' in mine ? `Could not load the output: ${mine.error}` : mine.text) : 'Loading…';
+  const ready = !entry.elided || (mine !== null && !('error' in mine));
+  const output = !open ? '' : kind === 'diff' && ready ? highlightDiff(text, languageFor(entry.command || '')) : highlight(text, ready ? languageFor('', text) : 'text');
+  const details = (
+    <details data-entry={kind} data-call={entry.callId} onToggle={event => setOpen(event.currentTarget.open)} {...stylex.props(styles.tool)}>
+      <summary {...stylex.props(styles.summary)}>
+        <span {...stylex.props(styles.kind)}>{kindNames[kind]}</span>
+        <span {...stylex.props(styles.toolTitle)}>{entry.text}</span>
+        <code {...stylex.props(styles.command)} dangerouslySetInnerHTML={html(highlight(entry.command || '', kind === 'diff' ? 'text' : 'bash'))} />
+      </summary>
+      <Clamp lines={16} lineHeight={1.65} fontSize={10} name="output"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre></Clamp>
+    </details>
+  );
+  return entry.board ? <>{details}<BoardLine board={entry.board} /></> : details;
+}
+
 function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
   const kind = kindNames[entry.kind] ? entry.kind : 'assistant';
-  if (kind === 'tool' || kind === 'diff') {
-    const output = kind === 'diff' ? highlightDiff(entry.output || '', languageFor(entry.command || '')) : highlight(entry.output || '', languageFor('', entry.output || ''));
-    const details = (
-      <details data-entry={kind} data-call={entry.callId} {...stylex.props(styles.tool)}>
-        <summary {...stylex.props(styles.summary)}>
-          <span {...stylex.props(styles.kind)}>{kindNames[kind]}</span>
-          <span {...stylex.props(styles.toolTitle)}>{entry.text}</span>
-          <code {...stylex.props(styles.command)} dangerouslySetInnerHTML={html(highlight(entry.command || '', kind === 'diff' ? 'text' : 'bash'))} />
-        </summary>
-        <Clamp lines={16} lineHeight={1.65} fontSize={10} name="output"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre></Clamp>
-      </details>
-    );
-    return entry.board ? <>{details}<BoardLine board={entry.board} /></> : details;
-  }
+  if (kind === 'tool' || kind === 'diff') return <ToolEntry entry={entry} agent={agent} kind={kind} />;
   if (kind === 'approval') {
     const code = entry.language === 'diff' ? highlightDiff(entry.command || '', languageFor(entry.command || '')) : highlight(entry.command || '', entry.language || 'javascript');
     return (
