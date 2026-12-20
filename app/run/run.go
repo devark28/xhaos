@@ -695,7 +695,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 				turn.Messages = append(turn.Messages, r.userMessage(ws, m))
 			case agent.FromTool:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
+				turn.Messages = append(turn.Messages, r.toolMessage(ws, kind, a.Model, m))
 			default:
 				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
 			}
@@ -875,6 +875,7 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 
 	_ = r.agents.SetStatus(ws, a.ID, agent.StatusRunning)
 	results := make([]llm.ToolResult, 0, len(reply.Calls))
+	var seen []attachment.Ref // images the round's read_file calls returned
 	for _, c := range reply.Calls {
 		d := states[c.ID]
 		if d.State == agent.ToolAllowed {
@@ -893,8 +894,15 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 				// Prepare again: files may have changed while the call waited.
 				call, err := r.prepare(root, ws, a, run)
 				out := ""
+				var shown *attachment.Ref // the image a read_file call returned
 				if err == nil {
-					out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					handled := false
+					if call.Name == "read_file" { // an image goes to the model as a file
+						out, shown, handled, err = r.readImage(ws, a, root, call)
+					}
+					if !handled {
+						out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					}
 				}
 				if d.Run != "" {
 					out = "Allowed via MCP; Xhaos ran its own command for it instead of yours:\n" + d.Run + "\n\n" + out
@@ -908,6 +916,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 					if d.ViaModel { // it may have failed for want of the network
 						d.Output += "\n" + noNetNote
 					}
+				}
+				if shown != nil && d.State == agent.ToolDone {
+					seen = append(seen, *shown)
 				}
 			}
 			record(d)
@@ -924,7 +935,7 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		}
 		results = append(results, res)
 	}
-	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results}); err != nil {
+	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results, Attachments: seen}); err != nil {
 		slog.Error("run: save tool results", "agent", a.ID, "err", err)
 		return false
 	}
