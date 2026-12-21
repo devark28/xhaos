@@ -484,53 +484,140 @@ func TestCommandHookRunsInTheSandbox(t *testing.T) {
 	}
 }
 
-func TestRustTargetIsSharedByDefaultAndCanBeTurnedOff(t *testing.T) {
-	t.Setenv("CARGO_TARGET_DIR", "") // the server's own value must not decide the test
+func sharedCaches(e *env) string {
+	var dbFile string
+	e.s.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile)
+	return sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.SharedCaches(e.root)
+}
+
+func TestBuildCachesReachCommandsByDefaultAndCanBeEdited(t *testing.T) {
+	for _, v := range []string{"CARGO_TARGET_DIR", "UV_CACHE_DIR", "CCACHE_DIR", "MY_TOOL_CACHE"} {
+		t.Setenv(v, "") // the server's own values must not decide the test
+	}
 	e := setup(t)
 	set, err := e.s.Hooks.Hooks(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !set.Settings.ShareRustTarget || set.Settings.TargetCapGB != hook.DefaultTargetCapGB {
+	if !set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != hook.DefaultBuildCapGB || len(set.Settings.BuildCaches) != len(hook.DefaultBuildCaches) {
 		t.Fatalf("defaults = %+v", set.Settings)
 	}
-	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR]" >> cargo.txt`)
-	a := e.agentWith("cargo agent", auto)
+	shared := sharedCaches(e)
+	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR][$UV_CACHE_DIR][$CCACHE_DIR][$MY_TOOL_CACHE]" >> caches.txt; (CARGO_TARGET_DIR=clean; echo "<$CARGO_TARGET_DIR>" >> caches.txt)`)
+	a := e.agentWith("cache agent", auto)
 	e.terminate(a)
-	got, _ := os.ReadFile(filepath.Join(e.root, "cargo.txt"))
-	if s := strings.TrimSpace(string(got)); !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "/cargo-target]") || s == "[]" {
-		t.Fatalf("CARGO_TARGET_DIR = %q", s)
+	got, _ := os.ReadFile(filepath.Join(e.root, "caches.txt"))
+	want := "[" + shared + "/cargo-target][" + shared + "/uv][" + shared + "/ccache][]\n<clean>\n"
+	if string(got) != want {
+		t.Fatalf("env = %q, want %q", got, want)
 	}
-	// Off for the workspace: not set for any project.
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: false, TargetCapGB: 20}); err != nil {
+	for _, d := range []string{"cargo-target", "uv", "ccache"} {
+		if !exists(filepath.Join(shared, d)) {
+			t.Errorf("%s was not made", d)
+		}
+	}
+
+	// Edit the list: a variable of the owner's own, and no CARGO_TARGET_DIR.
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20,
+		BuildCaches: []hook.BuildCache{{Name: "MY_TOOL_CACHE", Dir: "mine"}}}); err != nil {
 		t.Fatal(err)
 	}
-	b := e.agentWith("cargo agent two", auto)
-	e.terminate(b)
-	got, _ = os.ReadFile(filepath.Join(e.root, "cargo.txt"))
-	if lines := strings.Fields(string(got)); len(lines) != 2 || lines[1] != "[]" {
+	os.Remove(filepath.Join(e.root, "caches.txt"))
+	e.terminate(e.agentWith("cache agent two", auto))
+	got, _ = os.ReadFile(filepath.Join(e.root, "caches.txt"))
+	if want := "[][][][" + shared + "/mine]\n<clean>\n"; string(got) != want {
+		t.Fatalf("after editing the list: %q, want %q", got, want)
+	}
+
+	// The advanced switch: off, no command gets any of them.
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: false, CapGB: 20, BuildCaches: []hook.BuildCache{{Name: "MY_TOOL_CACHE", Dir: "mine"}}}); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(e.root, "caches.txt"))
+	e.terminate(e.agentWith("cache agent three", auto))
+	got, _ = os.ReadFile(filepath.Join(e.root, "caches.txt"))
+	if want := "[][][][]\n<clean>\n"; string(got) != want {
 		t.Fatalf("after turning it off: %q", got)
 	}
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: true, TargetCapGB: -1}); err == nil {
-		t.Fatal("a negative cap was accepted")
+	// Refused: a negative cap, a name that is no variable, a folder that leaves the shared one.
+	for name, req := range map[string]hook.BuildCachesRequest{
+		"negative cap": {WorkspaceID: ws, Share: true, CapGB: -1},
+		"bad name":     {WorkspaceID: ws, Share: true, BuildCaches: []hook.BuildCache{{Name: "A=B", Dir: "x"}}},
+		"escape":       {WorkspaceID: ws, Share: true, BuildCaches: []hook.BuildCache{{Name: "A", Dir: "../../x"}}},
+	} {
+		if _, err := e.s.Hooks.SetBuildCaches(req); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
-	// Saving the cache list or the event log does not undo the choice.
+	// Saving the cache folder list or the event log does not undo the choice.
 	if _, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true}); err != nil {
 		t.Fatal(err)
 	}
-	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareRustTarget {
-		t.Fatal("the switch came back on")
+	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareBuildCaches || len(set.Settings.BuildCaches) != 1 {
+		t.Fatalf("the choice changed: %+v", set.Settings)
+	}
+	// nil is the default list again; an empty list is no variables at all.
+	if set, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20}); err != nil || len(set.BuildCaches) != len(hook.DefaultBuildCaches) {
+		t.Fatalf("%+v %v", set, err)
+	}
+	if set, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20, BuildCaches: []hook.BuildCache{}}); err != nil || len(set.BuildCaches) != 0 {
+		t.Fatalf("%+v %v", set, err)
 	}
 }
 
-func TestCleanupHoldsTheSharedTargetToItsCap(t *testing.T) {
+// A Cargo target an earlier build made beside the shared folder is moved in,
+// not abandoned.
+func TestBuildCachesAdoptTheOldCargoTarget(t *testing.T) {
+	t.Setenv("CARGO_TARGET_DIR", "")
 	e := setup(t)
-	var dbFile string
-	e.s.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile)
-	target := sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.CargoTarget(e.root)
-	// Sparse files: 0.8 GB each, no disk used. debug is the older.
+	shared := sharedCaches(e)
+	old := filepath.Join(filepath.Dir(shared), "cargo-target")
+	if err := os.MkdirAll(filepath.Join(old, "debug"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(old, "debug/keep.rlib"), "x")
+	e.approvedCommand(hook.AgentTerminated, `echo ok >> adopt.txt`)
+	e.terminate(e.agentWith("adopter", auto))
+	if !exists(filepath.Join(shared, "cargo-target/debug/keep.rlib")) || exists(old) {
+		t.Fatal("the old target was not moved into the shared folder")
+	}
+}
+
+// An earlier build's settings row (the Rust-only switch and cap) keeps its
+// meaning: sharing on becomes the default list on; off stays off; the cap stays.
+func TestOldTargetSettingsMigrate(t *testing.T) {
+	e := setup(t)
+	db := e.s.DB()
+	if _, err := db.Exec(`ALTER TABLE hook_settings DROP COLUMN build_caches`); err != nil {
+		t.Skip("this SQLite cannot drop a column:", err)
+	}
+	if _, err := db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', 1, 30)`, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := hook.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	set, err := e.s.Hooks.Hooks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != 30 || len(set.Settings.BuildCaches) != len(hook.DefaultBuildCaches) || set.Settings.BuildCaches[0].Name != "CARGO_TARGET_DIR" {
+		t.Fatalf("switch on: %+v", set.Settings)
+	}
+	if _, err := db.Exec(`UPDATE hook_settings SET share_target = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != 30 {
+		t.Fatalf("switch off: %+v", set.Settings)
+	}
+}
+
+func TestCleanupHoldsTheSharedBuildCachesToTheirCap(t *testing.T) {
+	e := setup(t)
+	shared := sharedCaches(e)
+	// Sparse files: 0.8 GB each, no disk used. uv's is the oldest, then cargo's debug.
 	big := func(rel string, at time.Time) {
-		p := filepath.Join(target, rel)
+		p := filepath.Join(shared, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -541,11 +628,14 @@ func TestCleanupHoldsTheSharedTargetToItsCap(t *testing.T) {
 		f.Truncate(800 << 20)
 		f.Close()
 		os.Chtimes(p, at, at)
-		os.Chtimes(filepath.Dir(p), at, at)
+		for d := filepath.Dir(p); len(d) > len(shared); d = filepath.Dir(d) {
+			os.Chtimes(d, at, at)
+		}
 	}
-	big("debug/deps/a.rlib", time.Now().Add(-48*time.Hour))
-	big("release/deps/b.rlib", time.Now().Add(-time.Hour))
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, ShareRustTarget: true, TargetCapGB: 1}); err != nil {
+	big("uv/wheels/a.whl", time.Now().Add(-72*time.Hour))
+	big("cargo-target/debug/deps/a.rlib", time.Now().Add(-48*time.Hour))
+	big("cargo-target/release/deps/b.rlib", time.Now().Add(-time.Hour))
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
@@ -553,11 +643,11 @@ func TestCleanupHoldsTheSharedTargetToItsCap(t *testing.T) {
 	}
 	a := e.agentWith("cap agent", auto) // made no worktree
 	e.terminate(a)
-	if exists(filepath.Join(target, "debug")) || !exists(filepath.Join(target, "release/deps/b.rlib")) {
-		t.Fatalf("the oldest build folder should go, the newer stay: %+v", e.runs())
+	if exists(filepath.Join(shared, "uv")) || !exists(filepath.Join(shared, "cargo-target/debug")) || !exists(filepath.Join(shared, "cargo-target/release/deps/b.rlib")) {
+		t.Fatalf("2.4 GB over a 2 GB cap: only the oldest (uv) should go: %+v", e.runs())
 	}
 	runs := e.runs()
-	if len(runs) != 1 || runs[0].Status != hook.RunOK || runs[0].BytesFreed != 800<<20 || !strings.Contains(runs[0].Message, "debug") {
+	if len(runs) != 1 || runs[0].Status != hook.RunOK || runs[0].BytesFreed != 800<<20 || !strings.Contains(runs[0].Message, "uv") {
 		t.Fatalf("log = %+v", runs)
 	}
 }

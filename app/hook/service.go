@@ -32,6 +32,9 @@ type Overview struct {
 	Kinds    []KindInfo  `json:"kinds"`
 	Settings Settings    `json:"settings"`
 	Defaults []CachePath `json:"defaultCaches"`
+	// DefaultBuildCaches is the build cache variable list a workspace has
+	// until it edits it.
+	DefaultBuildCaches []BuildCache `json:"defaultBuildCaches"`
 }
 
 // Hooks returns the workspace's hooks, the events they can use, and its cache list.
@@ -50,7 +53,7 @@ func (s *Service) Hooks(workspaceID string) (Overview, error) {
 	for i := range hooks {
 		hooks[i] = s.decorate(hooks[i])
 	}
-	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches}, nil
+	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches, DefaultBuildCaches: DefaultBuildCaches}, nil
 }
 
 // SaveRequest adds a hook (ID 0) or changes one.
@@ -448,26 +451,36 @@ func (s *Service) Runs(req RunsRequest) (RunLog, error) {
 // BuildCachesRequest sets the workspace's build cache settings.
 type BuildCachesRequest struct {
 	WorkspaceID string `json:"workspaceId"`
-	// ShareRustTarget and TargetCapGB: see Settings. A cap below 0 is
-	// refused; 0 means no cap.
-	ShareRustTarget bool `json:"shareRustTarget"`
-	TargetCapGB     int  `json:"targetCapGB"`
+	// Share, BuildCaches and CapGB: see Settings. A cap below 0 is refused; 0
+	// means no cap. BuildCaches nil: the default list; empty: no variables.
+	Share       bool         `json:"share"`
+	BuildCaches []BuildCache `json:"buildCaches"`
+	CapGB       int          `json:"capGB"`
 }
 
-// MaxTargetCapGB bounds the cap the owner may type (a petabyte is a typo).
-const MaxTargetCapGB = 100000
+// MaxBuildCapGB bounds the cap the owner may type (a petabyte is a typo).
+const MaxBuildCapGB = 100000
 
-// SetBuildCaches sets whether Rust builds into one target per project, and how large that target may grow.
+// SetBuildCaches sets whether commands get the build cache variables, which they are, and how large the shared folder may grow.
 func (s *Service) SetBuildCaches(req BuildCachesRequest) (Settings, error) {
 	if _, err := workspace.Get(s.db, req.WorkspaceID); err != nil {
 		return Settings{}, err
 	}
-	if req.TargetCapGB < 0 || req.TargetCapGB > MaxTargetCapGB {
-		return Settings{}, fmt.Errorf("%w: the cap is between 0 (none) and %d GB", apperr.Invalid, MaxTargetCapGB)
+	if req.CapGB < 0 || req.CapGB > MaxBuildCapGB {
+		return Settings{}, fmt.Errorf("%w: the cap is between 0 (none) and %d GB", apperr.Invalid, MaxBuildCapGB)
 	}
-	if _, err := s.db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', ?, ?)
-		ON CONFLICT (workspace_id) DO UPDATE SET share_target = excluded.share_target, target_cap_gb = excluded.target_cap_gb`,
-		req.WorkspaceID, b2i(req.ShareRustTarget), req.TargetCapGB); err != nil {
+	stored := ""
+	if req.BuildCaches != nil {
+		list, err := CleanBuildCaches(req.BuildCaches)
+		if err != nil {
+			return Settings{}, err
+		}
+		raw, _ := json.Marshal(list)
+		stored = string(raw)
+	}
+	if _, err := s.db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb, build_caches) VALUES (?, '', ?, ?, ?)
+		ON CONFLICT (workspace_id) DO UPDATE SET share_target = excluded.share_target, target_cap_gb = excluded.target_cap_gb, build_caches = excluded.build_caches`,
+		req.WorkspaceID, b2i(req.Share), req.CapGB, stored); err != nil {
 		return Settings{}, err
 	}
 	return settingsOf(s.db, req.WorkspaceID)

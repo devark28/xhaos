@@ -97,17 +97,20 @@ type Settings struct {
 	// KeepEventLog: every emitted event is stored (Settings → Developer, see
 	// eventlog.go). Off: only the run log is kept.
 	KeepEventLog bool `json:"keepEventLog"`
-	// ShareRustTarget: every command in every project of the workspace builds
-	// Rust into one folder per project (CARGO_TARGET_DIR, in the project's
-	// cache) instead of one per worktree. On unless the owner turns it off.
-	ShareRustTarget bool `json:"shareRustTarget"`
-	// TargetCapGB is the most a project's shared target may hold, in GB: a
-	// cleanup that finds more removes it (oldest build folders first). 0: no cap.
-	TargetCapGB int `json:"targetCapGB"`
+	// ShareBuildCaches: every command in every project of the workspace gets
+	// the BuildCaches variables, so a project's worktrees share one cache
+	// per tool. On, always, unless the owner turns it off (Build caches →
+	// Advanced), which is for debugging.
+	ShareBuildCaches bool `json:"shareBuildCaches"`
+	// BuildCaches are the variables (see DefaultBuildCaches).
+	BuildCaches []BuildCache `json:"buildCaches"`
+	// BuildCapGB is the most a project's shared build caches may hold in all,
+	// in GB: a cleanup that finds more removes the oldest folders. 0: no cap.
+	BuildCapGB int `json:"buildCapGB"`
 }
 
-// DefaultTargetCapGB is the cap of a project's shared target until the owner changes it.
-const DefaultTargetCapGB = 20
+// DefaultBuildCapGB is the cap of a project's shared build caches until the owner changes it.
+const DefaultBuildCapGB = 20
 
 const schema = `
 CREATE TABLE IF NOT EXISTS hooks (
@@ -155,7 +158,8 @@ CREATE TABLE IF NOT EXISTS hook_settings (
 	caches       TEXT NOT NULL DEFAULT '',
 	event_log    INTEGER NOT NULL DEFAULT 0,
 	share_target INTEGER NOT NULL DEFAULT 1,
-	target_cap_gb INTEGER NOT NULL DEFAULT 20
+	target_cap_gb INTEGER NOT NULL DEFAULT 20,
+	build_caches TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS hook_events (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,7 +183,12 @@ func Migrate(db *sql.DB) error {
 	if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN event_log INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
-	for _, col := range []string{`share_target INTEGER NOT NULL DEFAULT 1`, `target_cap_gb INTEGER NOT NULL DEFAULT 20`} {
+	// share_target and target_cap_gb began as Rust-only settings: they are now
+	// the sharing switch and the cap of every build cache (the columns keep
+	// their names), so a workspace that had sharing on has it on with the
+	// default list (build_caches '' = the defaults), and one that turned it
+	// off keeps it off.
+	for _, col := range []string{`share_target INTEGER NOT NULL DEFAULT 1`, `target_cap_gb INTEGER NOT NULL DEFAULT 20`, `build_caches TEXT NOT NULL DEFAULT ''`} {
 		if _, err := db.Exec(`ALTER TABLE hook_settings ADD COLUMN ` + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
 		}
@@ -271,41 +280,70 @@ func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, err
 }
 
 func settingsOf(q sqlitedb.Querier, ws string) (Settings, error) {
-	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...), ShareRustTarget: true, TargetCapGB: DefaultTargetCapGB}
-	var raw string
+	var raw, caches string
 	var keep, share int
-	err := q.QueryRow(`SELECT caches, event_log, share_target, target_cap_gb FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep, &share, &s.TargetCapGB)
+	set := Settings{WorkspaceID: ws}
+	err := q.QueryRow(`SELECT caches, event_log, share_target, target_cap_gb, build_caches FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep, &share, &set.BuildCapGB, &caches)
 	if errors.Is(err, sql.ErrNoRows) {
-		return s, nil
+		return withSettings(set, "", 0, 1, DefaultBuildCapGB, ""), nil
 	}
 	if err != nil {
-		return s, err
+		return set, err
 	}
-	s.KeepEventLog, s.ShareRustTarget = keep != 0, share != 0
+	return withSettings(set, raw, keep, share, set.BuildCapGB, caches), nil
+}
+
+// withSettings fills Settings from stored values; a value never saved is the default.
+func withSettings(s Settings, raw string, keep, share, capGB int, buildCaches string) Settings {
+	s.Caches = append([]CachePath(nil), DefaultCaches...)
 	var caches []CachePath
 	if raw != "" && json.Unmarshal([]byte(raw), &caches) == nil {
 		s.Caches = caches
 	}
-	return s, nil
+	s.KeepEventLog, s.ShareBuildCaches, s.BuildCapGB = keep != 0, share != 0, capGB
+	// '' is a list nobody saved: the defaults (so a release that adds one
+	// reaches it); '[]' is a list the owner emptied.
+	s.BuildCaches = append([]BuildCache(nil), DefaultBuildCaches...)
+	var list []BuildCache
+	if buildCaches != "" && json.Unmarshal([]byte(buildCaches), &list) == nil {
+		s.BuildCaches = list
+	}
+	return s
 }
 
-// SharesRustTarget reports whether commands in the project at path build
-// Rust into the project's shared target: the setting of the workspace the
-// project belongs to (on when it has none). A folder that is no project's
-// gets none.
-func SharesRustTarget(q sqlitedb.Querier, path string) bool {
-	rows, err := q.Query(`SELECT COALESCE(s.share_target, 1) FROM projects p LEFT JOIN hook_settings s ON s.workspace_id = p.workspace_id WHERE p.path = ?`, path)
+// settingsOfProject is the settings of the workspace the project at path
+// belongs to (the defaults when it has none saved). ok is false for a folder
+// that is no project's.
+func settingsOfProject(q sqlitedb.Querier, path string) (Settings, bool) {
+	rows, err := q.Query(`SELECT p.workspace_id FROM projects p WHERE p.path = ? ORDER BY p.id`, path)
 	if err != nil {
-		return false
+		return Settings{}, false
 	}
-	defer rows.Close()
+	var wss []string
 	for rows.Next() {
-		var on int
-		if rows.Scan(&on) == nil && on != 0 {
-			return true
+		var ws string
+		if rows.Scan(&ws) == nil {
+			wss = append(wss, ws)
 		}
 	}
-	return false
+	rows.Close()
+	var first *Settings
+	for _, ws := range wss {
+		set, err := settingsOf(q, ws)
+		if err != nil {
+			continue
+		}
+		if set.ShareBuildCaches {
+			return set, true
+		}
+		if first == nil {
+			first = &set
+		}
+	}
+	if first != nil {
+		return *first, true
+	}
+	return Settings{}, false
 }
 
 // remember records a path an agent made or touched.
