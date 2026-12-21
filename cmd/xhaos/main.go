@@ -35,6 +35,7 @@ import (
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/health"
+	"github.com/devark28/xhaos/app/hook"
 	"github.com/devark28/xhaos/app/live"
 	"github.com/devark28/xhaos/app/llm/claudecli"
 	"github.com/devark28/xhaos/app/localhttp"
@@ -60,6 +61,10 @@ const BoardEventName = "xhaos:board"
 // NodeEventName carries nodes going online and offline and their jobs
 // (node.Notice), not stored.
 const NodeEventName = "xhaos:node"
+
+// HookEventName carries hook.Notice: a hook run was logged or an event
+// stored in a workspace (a few bytes; the page reloads what it shows), not stored and lossy: a missed note leaves a log stale until it is next opened.
+const HookEventName = "xhaos:hook"
 
 func defaultDBPath() string {
 	dir := os.Getenv("XDG_DATA_HOME")
@@ -169,6 +174,7 @@ func main() {
 		BoardLive: func(ws string, n board.Notice) { hub.Publish(ws, BoardEventName, n) },
 		NodeURL:   *nodeURL,
 		NodeLive:  func(ws string, n node.Notice) { hub.Publish(ws, NodeEventName, n) },
+		HookLive:  func(n hook.Notice) { hub.PublishLossy(n.WorkspaceID, HookEventName, n) },
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -318,6 +324,7 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Memories),
 		application.NewService(s.Boards),
 		application.NewService(s.Usage),
+		application.NewService(s.Limits.Owner()),
 		application.NewService(s.Prefs),
 		application.NewService(s.Secrets),
 		application.NewService(s.Danger),
@@ -326,6 +333,7 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Web),
 		application.NewService(s.Dictation),
 		application.NewService(s.Nodes),
+		application.NewService(s.Hooks),
 		application.NewService(s.Classifier.Owner()),
 		application.NewService(s.MCPTokens),
 		application.NewService(s.Schedules.Owner()),

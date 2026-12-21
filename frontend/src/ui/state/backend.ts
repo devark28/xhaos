@@ -1,9 +1,10 @@
 // The Go backend connection and startup. The connection object lives here,
 // not in the store: it holds the Wails runtime, which must not be frozen.
-import { BOARD_EVENT_NAME, connectBackend, createSync, DELTA_EVENT_NAME, NODE_EVENT_NAME, type Backend } from '../../server-client.ts';
+import { BOARD_EVENT_NAME, connectBackend, createSync, DELTA_EVENT_NAME, HOOK_EVENT_NAME, NODE_EVENT_NAME, type Backend } from '../../server-client.ts';
 import { onBoardEvent, onBoardNotice, refreshBoards, resyncOpenBoard } from './boards.ts';
 import { artifactsAreLoaded, onArtifactEvent, refreshArtifacts } from './artifacts.ts';
 import { onNodeNotice, refreshNodes } from './nodes.ts';
+import { hookLive } from './hooklive.ts';
 import { viewFromSnapshot, applyEvent, applyDelta, applyChannelEvent, channelsFromBackend, prependOlder, setChannelMessages } from '../../backend-view.ts';
 import { ensureQuestionDemo, hasPendingQuestions } from '../../questions.ts';
 import { flatten } from '../../model.ts';
@@ -13,7 +14,7 @@ import { installHashNavigation } from './location.ts';
 import { restoreDraft } from './composer.ts';
 import { restoreChat } from './supervisor.ts';
 import { applyAppearance, defaults as appearanceDefaults, loadAppearance, saveAppearance, type Appearance } from '../appearance.ts';
-import type { Agent, BackendChannel, BackendEvent, Memory, Snapshot, TranscriptPage, Workspace, UsageReport } from '../../types.ts';
+import type { Agent, BackendChannel, BackendEvent, Memory, Snapshot, TranscriptPage, Workspace, UsageReport, ProviderLimit } from '../../types.ts';
 
 let backend: Backend | null = null;
 let syncing: { catchUp(): Promise<void> } | null = null;
@@ -110,6 +111,7 @@ async function pullAppearance() {
 // refreshUsage loads token use and cost; replies refresh it (at most every 2s).
 export async function refreshUsage() {
   try { const report = await call<UsageReport>('usage', 'Usage', get().active); update(s => { s.usage = report; }); } catch { /* keep the last one */ }
+  try { const limits = await call<ProviderLimit[]>('limit', 'States', get().active); update(s => { s.limits = limits ?? []; }); } catch { /* keep the last ones */ }
 }
 let usageTimer: ReturnType<typeof setTimeout> | null = null;
 function usageSoon() {
@@ -228,6 +230,8 @@ async function startBackend(connection: Backend, workspaceId: string) {
   connection.events?.On?.(BOARD_EVENT_NAME, event => onBoardNotice(event?.data ?? event));
   // Nodes going online and offline, and their jobs (not stored; see node.Notice).
   connection.events?.On?.(NODE_EVENT_NAME, event => onNodeNotice(event?.data ?? event));
+  // A hook run was logged or an event stored: only a section that shows that log hears it.
+  connection.events?.On?.(HOOK_EVENT_NAME, event => hookLive.notice(event?.data ?? event));
   // Live reply text: apply at most once per frame while replies stream.
   // Each streamed piece belongs to the reply being written when it arrived;
   // once that reply is saved, pieces still waiting for the next frame are

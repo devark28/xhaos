@@ -153,6 +153,7 @@ func (a Adapter) run(ctx context.Context, program string, env []string, cwd stri
 		finals      = map[string]string{} // completed text, by item
 		calls       []llm.ToolCall
 		usage       *tokenUsage
+		limits      *llm.Limits // from account/rateLimits/updated notifications
 		lastReq     *tokenUsage // the turn's last request alone
 		lastErr     string
 		interrupted bool
@@ -234,6 +235,9 @@ loop:
 				usage, lastReq = &u, n.TokenUsage.Last
 			}
 
+		case "account/rateLimits/updated":
+			limits = readRateLimits(limits, m.Params)
+
 		case "error":
 			var n struct {
 				Error     turnError `json:"error"`
@@ -297,6 +301,9 @@ loop:
 			msg = "the turn failed"
 		}
 		err := codexErrorText(code, msg)
+		if code == "usageLimitExceeded" || code == "rateLimitExceeded" {
+			return llm.Result{}, limitFor(limits, err.Error())
+		}
 		if code == "" || code == "other" {
 			return llm.Result{}, fail(err.Error())
 		}
@@ -314,7 +321,7 @@ loop:
 			text.WriteString(shown[id])
 		}
 	}
-	res := llm.Result{Text: text.String(), Calls: calls, StopReason: "end_turn"}
+	res := llm.Result{Text: text.String(), Calls: calls, StopReason: "end_turn", Limits: limits}
 	if len(calls) > 0 {
 		res.StopReason = "tool_use"
 	}

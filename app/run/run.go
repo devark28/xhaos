@@ -81,6 +81,10 @@ type Runner struct {
 	// OnFinal, when set, receives an agent's final answer when a turn ends
 	// with one (channels use it to report a subagent's result to its parent).
 	OnFinal func(a agent.Agent, answer string)
+	// OnTool, when set, is told after each built-in tool call has run, with
+	// the folder it ran in and its error (nil: it succeeded). The hooks use
+	// it to learn which worktrees and files an agent made (package hook).
+	OnTool func(ws string, a agent.Agent, root string, call tool.Call, err error)
 	// Sandbox confines agents' shell commands (package sandbox).
 	Sandbox sandbox.Config
 	// Guard keeps protected git state as it was around a dangerously allowed
@@ -98,6 +102,9 @@ type Runner struct {
 	ModelSwitch *ModelSwitch
 	// Usage, when set, counts the tokens of every model call.
 	Usage *usage.Recorder
+	// Limits, when set, knows which providers are out of limit: a turn on one
+	// stops with its message instead of calling it (package limit).
+	Limits LimitGate
 	// Classifier, when set, may allow an ordinary command the policy would
 	// ask about (package classifier); it never overrules a deny.
 	Classifier *classifier.Classifier
@@ -664,6 +671,10 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			case ctx.Err() != nil:
 				r.stopped(ws, id)
 				return
+			case forced && func() bool { _, ok := llm.AsLimit(err); return ok }():
+				msg, _ := r.limited(ws, a, kind, err)
+				fail(msg)
+				return
 			case forced:
 				fail(fmt.Sprintf("The conversation is too long for %s and could not be compacted: %v", a.Model, err))
 				return
@@ -721,20 +732,33 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		turn.Messages = messages(images.Why())
 
 		_ = r.agents.SetStatus(ws, id, agent.StatusRunning)
+		if r.Limits != nil {
+			// A provider known to be out of limit is not called: its reset time is the answer.
+			if msg, blocked := r.Limits.Blocked(ws, a.Provider, kind, a.Model); blocked {
+				fail(msg)
+				return
+			}
+		}
+		began := time.Now()
 		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
-		r.count(ws, a, kind, usage.Turn, res)
+		r.count(ws, a, kind, usage.Turn, began, res, err)
 		if err != nil && ctx.Err() == nil && images.Sends() && hasImages(turn.Messages) && llm.ImageRefused(err) {
 			// The provider refused an image: this model cannot take them. Learn
 			// it, and ask again at once with a note where each image was.
 			why := r.learnNoImages(ws, a, images, err)
 			_ = session.Reset() // a CLI's own copy of the conversation holds the image
 			turn.Messages = messages(why)
+			began = time.Now()
 			res, err = r.stream(ctx, ws, a, adapter, creds, turn)
-			r.count(ws, a, kind, usage.Turn, res)
+			r.count(ws, a, kind, usage.Turn, began, res, err)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
 				r.stopped(ws, id)
+				return
+			}
+			if msg, ok := r.limited(ws, a, kind, err); ok {
+				fail(msg)
 				return
 			}
 			if tooLong(err) && last == nil || tooLong(err) && last.Seen < len(conv) {
@@ -938,6 +962,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 							call.Args = tool.ClampRead(call.Args, allow-800) // the tool then says where the next part starts
 						}
 						out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					}
+					if r.OnTool != nil { // after every built-in call, an image read included
+						r.OnTool(ws, a, root, call, err)
 					}
 				}
 				if d.Run != "" {
@@ -1167,8 +1194,9 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 		}
 		pieces = pieces[took:]
 		turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Compaction, res)
+		r.count(ws, a, kind, usage.Compaction, began, res, err)
 		if err != nil {
 			return err
 		}
@@ -1331,11 +1359,31 @@ func roundWait(d time.Duration) string {
 	return fmt.Sprintf("%d s", int(d.Round(time.Second)/time.Second))
 }
 
-// count records a call's tokens (a failed count is logged, never fatal).
-func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, res llm.Result) {
-	if err := r.Usage.Record(ws, a.ID, a.Provider, kind, a.Model, purpose, res); err != nil {
-		slog.Warn("run: record usage", "agent", a.ID, "err", err)
+// LimitGate says whether a provider's limit stops a call now (limit.Service).
+type LimitGate interface {
+	// Blocked returns the words to stop with, and true, when provider's model
+	// cannot be called until a known time.
+	Blocked(workspaceID, provider, kind, model string) (string, bool)
+	// Stopped words an llm.LimitError for the owner.
+	Stopped(workspaceID, provider, kind string, le *llm.LimitError) string
+}
+
+// count records a call's tokens and tells the usage observer how the call
+// ended (a failed count is logged, never fatal).
+func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, began time.Time, res llm.Result, err error) {
+	r.Usage.Call(usage.Call{WorkspaceID: ws, AgentID: a.ID, Provider: a.Provider, Kind: kind, Model: a.Model, Purpose: purpose, Started: began, Result: res, Err: err})
+}
+
+// limited reports whether err is a used-up limit, and the owner's words for it.
+func (r *Runner) limited(ws string, a agent.Agent, kind string, err error) (string, bool) {
+	le, ok := llm.AsLimit(err)
+	if !ok {
+		return "", false
 	}
+	if r.Limits != nil {
+		return r.Limits.Stopped(ws, a.Provider, kind, le), true
+	}
+	return le.Error(), true
 }
 
 const titler = "You name tasks for a list of agents. Reply with the title only."
@@ -1371,8 +1419,9 @@ func (r *Runner) maybeTitle(ws string, a agent.Agent, adapter llm.Adapter, creds
 		ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 		defer cancel()
 		turn := llm.Turn{Model: a.Model, System: titler, Small: true, Purpose: "title", Messages: []llm.Message{{Role: "user", Text: "Write a title for this task in 6 to 12 words: plain words saying what will be done, no quotes, no trailing period.\n\nTask:\n" + clipText(task, 3000)}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Title, res)
+		r.count(ws, a, kind, usage.Title, began, res, err)
 		if err != nil {
 			slog.Info("run: title", "agent", a.ID, "err", err)
 			return

@@ -16,20 +16,22 @@ import { AttachedFiles } from './Transcript.tsx';
 import { QuestionInbox } from './QuestionInbox.tsx';
 import { SupervisorChat } from './SupervisorChat.tsx';
 import { authPost } from './SignIn.tsx';
-import { UsagePanel, usageLine } from './Usage.tsx';
+import { ProviderLimits, UsagePanel, usageLine } from './Usage.tsx';
 import { AppearanceSettings, DeveloperSettings } from './AppearanceSettings.tsx';
 import { DictationSettings } from './DictationSettings.tsx';
 import { Secrets } from './Secrets.tsx';
 import { Skills } from './Skills.tsx';
 import { WebSettings } from './WebSettings.tsx';
 import { ClassifierSettings } from './ClassifierSettings.tsx';
+import { BuildCaches } from './BuildCaches.tsx';
+import { HooksSettings } from './HooksSettings.tsx';
 import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
 import { ArtifactList, ShowAll } from './Artifacts.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
-import type { Channel as ChannelView, ToolAudience } from '../types.ts';
+import type { Channel as ChannelView, Provider, ToolAudience } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
 import { McpAccess } from './McpAccess.tsx';
 import { useApp, workspaceOf, update, toast } from './state/store.ts';
@@ -294,9 +296,13 @@ const presets = {
 type PresetName = keyof typeof presets;
 const blank = (preset: PresetName): ProviderForm => ({ id: presets[preset].id, kind: presets[preset].kind, name: presets[preset].name, baseUrl: presets[preset].baseUrl, apiKey: '', models: '', context: '' });
 
+// What a provider is, its address and key: one line of text, also its tooltip.
+const providerMeta = (p: Provider) => `${p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}${p.baseUrl ? ` · ${p.baseUrl}` : ''}${p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}${p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}`;
+
 function Providers({ message, testing }: { message?: string; testing?: string }) {
   const backend = useApp(s => s.backendVersion !== null);
   const providers = useApp(s => s.providers);
+  const limits = useApp(s => s.limits);
   // The form starts empty: a preset fills only its own defaults, and Edit
   // is the one way to load a saved provider into it.
   const [preset, setPreset] = useState<PresetName | ''>('');
@@ -322,8 +328,8 @@ function Providers({ message, testing }: { message?: string; testing?: string })
       <P muted>Providers give agents their models. Each new agent uses the model picked next to the composer.</P>
       <MoreList items={providers} keyOf={p => p.id} noun="providers" text={p => `${p.name} ${p.kind} ${p.models.join(' ')}`} empty={<P muted>No providers yet.</P>} render={p => (
           <div data-provider={p.id} {...stylex.props(provider.row)}>
-            <div>
-              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
+            <div {...stylex.props(provider.info)}>
+              <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
               <Clamp lines={14} lineHeight={1.4} name="models">
                 <div data-provider-models={p.id} {...stylex.props(provider.modelList)}>
                   {p.models.map(model => {
@@ -344,6 +350,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
                   })}
                 </div>
               </Clamp>
+              <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
               <Button data-edit-provider={p.id} onClick={() => edit(p.id)}>Edit</Button>
@@ -445,7 +452,7 @@ function Help() {
 
 // Settings holds the configuration you rarely reach for, as sections that
 // expand in place (no sub-pages). /providers and /tools open their section.
-type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'appearance' | 'security' | 'developer';
+type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'build-caches' | 'appearance' | 'security' | 'developer';
 function Section({ id, title, summary, open, onToggle, children }: { id: string; title: string; summary: string; open: boolean; onToggle(): void; children: ReactNode }) {
   return (
     <section data-settings-section={id} {...stylex.props(settings.section)}>
@@ -511,6 +518,12 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         </Section>
         <Section id="dictation" title="Dictation" summary="hints for the speech model" open={open.has('dictation')} onToggle={() => toggle('dictation')}>
           <DictationSettings />
+        </Section>
+        <Section id="hooks" title="Hooks" summary="act when an agent ends" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
+          <HooksSettings />
+        </Section>
+        <Section id="build-caches" title="Build caches" summary="shared Rust output, size limit, cache folders" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
+          <BuildCaches />
         </Section>
         <Section id="appearance" title="Appearance" summary="text size, theme, fonts" open={open.has('appearance')} onToggle={() => toggle('appearance')}>
           <AppearanceSettings />
@@ -782,7 +795,10 @@ const channel = stylex.create({
 });
 
 const provider = stylex.create({
-  row: { display: 'flex', justifyContent: 'space-between', gap: 12, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  // The actions never shrink or leave the row: when the details (a provider's
+  // limit bars) need the room, the buttons wrap under them instead.
+  row: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  info: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' },
   models: { fontSize: 10, marginTop: 3 },
   modelList: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 },
   model: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3, fontSize: 10 },
@@ -790,7 +806,7 @@ const provider = stylex.create({
   imagesLabel: { display: 'inline-flex', alignItems: 'center', gap: 5 },
   imagesSelect: { paddingBlock: 2, paddingInline: 4, fontSize: 10 },
   learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.textSoft },
-  actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
+  actions: { display: 'flex', gap: 10, alignItems: 'flex-start', flexShrink: 0, marginLeft: 'auto' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },
   formHead: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 },

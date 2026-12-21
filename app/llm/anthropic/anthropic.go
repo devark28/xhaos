@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -78,7 +80,8 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		}})
 	}
 	client := a.client(creds)
-	stream := client.Messages.NewStreaming(ctx, params)
+	var resp *http.Response // its headers carry the rate-limit state
+	stream := client.Messages.NewStreaming(ctx, params, option.WithResponseInto(&resp))
 	var msg sdk.Message
 	for stream.Next() {
 		event := stream.Current()
@@ -93,6 +96,10 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 	}
 	if err := stream.Err(); err != nil {
 		return llm.Result{}, statusError(err)
+	}
+	var limits *llm.Limits
+	if resp != nil {
+		limits = llm.HeaderLimits(resp.Header, time.Now())
 	}
 	var text strings.Builder
 	var calls []llm.ToolCall
@@ -118,6 +125,7 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 		CacheReadTokens:  msg.Usage.CacheReadInputTokens,
 		CacheWriteTokens: msg.Usage.CacheCreationInputTokens,
 		OutputTokens:     msg.Usage.OutputTokens,
+		Limits:           limits,
 	}, nil
 }
 
@@ -127,6 +135,14 @@ func (a Adapter) Stream(ctx context.Context, creds llm.Credentials, turn llm.Tur
 func statusError(err error) error {
 	var apiErr *sdk.Error
 	if errors.As(err, &apiErr) && apiErr.StatusCode != 0 {
+		var h http.Header
+		if apiErr.Response != nil {
+			h = apiErr.Response.Header
+		}
+		// A used-up balance, or a rate limit too long to wait out, is not retried.
+		if le := llm.ClassifyHTTP(apiErr.StatusCode, h, err.Error(), time.Now()); le != nil {
+			return le
+		}
 		return &retry.StatusError{Code: apiErr.StatusCode, RetryAfter: retry.ParseRetryAfter(apiErr.Response.Header), Err: err}
 	}
 	return err

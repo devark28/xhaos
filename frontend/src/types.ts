@@ -305,6 +305,17 @@ export interface UsageReport {
   agents: { agentId: number; tokens: UsageTokens }[];
 }
 
+// What each provider has said about its limits (limit.Owner.States), from the
+// answers of ordinary calls. A window is a share of an allowance (a 5-hour or
+// weekly subscription window, an API key's request or token rate); it resets
+// at resetsAt. block is set while a call is refused until a known time.
+export interface LimitWindow { name: string; utilization?: number; resetsAt?: string; status?: 'allowed' | 'allowed_warning' | 'rejected' }
+export interface LimitBlock { window: string; credit?: boolean; resetsAt?: string; message: string; at: string }
+export interface ProviderLimit {
+  provider: string; kind: string; name?: string; status?: string; plan?: string; source?: string; updated: string;
+  windows: LimitWindow[]; credits?: { balance?: string; hasCredits: boolean; unlimited?: boolean }; block?: LimitBlock;
+}
+
 export interface ToolInfo {
   name: string;
   description: string;

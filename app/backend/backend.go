@@ -15,6 +15,7 @@ import (
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/classifier"
 	"github.com/devark28/xhaos/app/dictation"
+	"github.com/devark28/xhaos/app/hook"
 	"github.com/devark28/xhaos/app/llm/openai"
 	"github.com/devark28/xhaos/app/llm/sim"
 	"github.com/devark28/xhaos/app/mcp"
@@ -23,6 +24,7 @@ import (
 	"github.com/devark28/xhaos/app/node"
 	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/schedule"
+	"github.com/devark28/xhaos/app/timer"
 	"github.com/devark28/xhaos/app/tool"
 	"github.com/devark28/xhaos/app/usage"
 	"log/slog"
@@ -35,6 +37,7 @@ import (
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/idempotency"
+	"github.com/devark28/xhaos/app/limit"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/llm/anthropic"
 	"github.com/devark28/xhaos/app/llm/claudecli"
@@ -78,6 +81,8 @@ type Options struct {
 	// cannot be added); NodeLive gets nodes' live changes (package node).
 	NodeURL  string
 	NodeLive node.Notifier
+	// HookLive hears that a hook run was logged or an event stored (hook.Notice).
+	HookLive hook.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
 	Classifier classifier.Config
 	// Artifacts are the size caps of each agent's artifact tray (zero fields:
@@ -109,6 +114,7 @@ type Services struct {
 	Memories       *memory.Service
 	Boards         *board.Service
 	Usage          *usage.Service
+	Limits         *limit.Service
 	Prefs          *prefs.Service
 	Secrets        *secret.Service
 	Danger         *danger.Service
@@ -116,6 +122,13 @@ type Services struct {
 	Web            *web.Service
 	Dictation      *dictation.Service
 	Nodes          *node.Service
+	Hooks          *hook.Service
+	// Timers fire persistent timers (the hooks' "idle for" events; the cron
+	// scheduler can move onto it).
+	Timers *timer.Service
+	// HookEngine turns events into hook runs; the workflows feature
+	// subscribes to it (hook.Engine.Subscribe).
+	HookEngine *hook.Engine
 	// Artifacts is the page's view of the agents' trays; ArtifactFiles
 	// streams downloads (artifact.Path, behind the session check).
 	Artifacts     *artifact.Service
@@ -169,6 +182,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"dictation", dictation.Migrate},
 		{"classifier", classifier.Migrate},
 		{"mcpserver", mcpserver.Migrate},
+		{"timer", timer.Migrate},
+		{"hook", hook.Migrate},
+		{"limit", limit.Migrate},
 	}
 	for _, step := range steps {
 		if err := step.migrate(db); err != nil {
@@ -203,6 +219,19 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	providers, err := provider.NewStore(db, box, adapters, map[string][]string{anthropic.Kind: anthropic.DefaultModels, claudecli.Kind: claudecli.DefaultModels, codexcli.Kind: codexcli.DefaultModels, sim.Kind: sim.Models})
 	if err != nil {
 		return nil, err
+	}
+	// Hooks see the event log through the publisher: every committed event
+	// goes to the clients and to the hook engine (package hook).
+	timers := timer.NewService(db)
+	hooks := hook.NewEngine(db, nil, timers)
+	if !opts.DisableRuns {
+		next := opts.Publish
+		opts.Publish = func(ev eventlog.Event) {
+			if next != nil {
+				next(ev)
+			}
+			hooks.Feed(ev)
+		}
 	}
 	agents, err := agent.NewService(db, opts.Publish)
 	if err != nil {
@@ -244,10 +273,26 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	agents.Files = files
 	store := agent.NewStore(db, opts.Publish)
+	hooks.SetAgents(store)
 	runner := run.New(store, providers, opts.Notify)
 	runner.Files = files
 	counter := usage.NewRecorder(db)
 	runner.Usage = counter
+	limits := limit.New(db, timers, hooks.Emit)
+	limits.Name = func(ws, id string) string {
+		list, err := providers.List(ws)
+		if err != nil {
+			return ""
+		}
+		for _, p := range list {
+			if p.ID == id {
+				return p.Name
+			}
+		}
+		return ""
+	}
+	counter.Observer = limits
+	runner.Limits = limits
 	runner.Classifier = classifier.New(db, opts.Classifier)
 	if opts.Classifier.URL != "" {
 		go func() { // in the background: the model may take a while to load
@@ -323,6 +368,14 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
+	// Rust builds into one folder per project, in its cache, unless the
+	// workspace turned that off (Settings → Build caches).
+	runner.Sandbox.ProjectEnv = func(root string) []string {
+		if hook.SharesRustTarget(db, root) {
+			return []string{"CARGO_TARGET_DIR=" + sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}.CargoTarget(root)}
+		}
+		return nil
+	}
 	// The server's own PATH must not reach into a folder commands can write
 	// (an older installer put the cache's Flutter there); each command's
 	// start checks again for its project.
@@ -333,6 +386,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	sandbox.GuardPath(append([]string{dataDir, runner.Sandbox.Cache, sandbox.TempRoot(), sandbox.SealedRoot()}, projects...)...)
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
+	hooks.Sandbox = runner.Sandbox
+	hooks.Live = opts.HookLive
+	runner.OnTool = hooks.OnTool
 	catalog.More = func() []tool.Info {
 		all := append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), nodeTools.Catalog()...)...)
 		return append(all, trayTools.Catalog()...)
@@ -375,6 +431,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		p, err := project.Get(db, workspaceID, projectID)
 		return p.Path, err
 	}
+	hooks.ProjectRoot = runner.ProjectRoot
 	// The MCP endpoint's tools also run in-process for the supervisor chat
 	// (package supervisor). Its profile is set before any agent resumes.
 	schedules := schedule.NewService(db, opts.Publish)
@@ -435,6 +492,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Memories:      memories,
 		Boards:        boards,
 		Usage:         spend,
+		Limits:        limits,
 		Prefs:         prefs.NewService(db),
 		Secrets:       secrets,
 		Danger:        risky,
@@ -442,19 +500,25 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Web:           webs,
 		Dictation:     dictation.NewService(db, opts.Dictation),
 		Nodes:         nodes,
-		Artifacts:     artifact.NewService(trays),
-		ArtifactFiles: trays,
+		Hooks:         hook.NewService(db, hooks),
+		HookEngine:    hooks,
+		Timers:        timers,
 		NodeHub:       nodeHub,
 		Classifier:    runner.Classifier,
 		mcp:           tools,
 		egress:        out,
 		Vault:         vault,
+		Artifacts:     artifact.NewService(trays),
+		ArtifactFiles: trays,
 	}
 	if !opts.DisableRuns {
 		ctx, cancel := context.WithCancel(context.Background())
 		services.scheduleCancel = cancel
 		services.scheduleWG.Add(1)
 		go func() { defer services.scheduleWG.Done(); schedules.Run(ctx) }()
+		services.scheduleWG.Add(2)
+		go func() { defer services.scheduleWG.Done(); hooks.Run(ctx) }()
+		go func() { defer services.scheduleWG.Done(); timers.Run(ctx) }()
 	}
 	return services, nil
 }

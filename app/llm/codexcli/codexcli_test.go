@@ -129,6 +129,23 @@ func playTurn(scenario string, sc *bufio.Scanner) {
 			return
 		}
 
+	case "limits": // a normal turn; Codex says where the plan's two windows stand
+		delta("Hi")
+		completed("Hi")
+		send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+			"limitId": "codex", "planType": "plus",
+			"primary":   map[string]any{"usedPercent": 14, "windowDurationMins": 300, "resetsAt": 1766275200},
+			"secondary": map[string]any{"usedPercent": 91, "windowDurationMins": 10080, "resetsAt": 1766700000},
+			"credits":   map[string]any{"hasCredits": false, "unlimited": false, "balance": "0"}}}})
+		turnDone("completed", nil)
+
+	case "limit-full": // the weekly window is used up and the turn fails
+		send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+			"primary":              map[string]any{"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1766275200},
+			"secondary":            map[string]any{"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1766700000},
+			"rateLimitReachedType": "rate_limit_reached"}}})
+		turnDone("failed", map[string]any{"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"})
+
 	case "limit":
 		delta("partial")
 		turnDone("failed", map[string]any{"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"})
@@ -476,6 +493,34 @@ func contains(list []any, s string) bool {
 
 func gone(pid int) bool {
 	return syscall.Kill(pid, 0) != nil
+}
+
+func TestRateLimitNotificationsAreReported(t *testing.T) {
+	a, _ := adapter(t, "limits")
+	res, err := a.Stream(context.Background(), llm.Credentials{}, llm.Turn{Model: "gpt-5", Messages: []llm.Message{{Role: "user", Text: "hi"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := res.Limits
+	if l == nil || l.Plan != "plus" || l.Source != "account/rateLimits/updated" {
+		t.Fatalf("limits %+v", l)
+	}
+	five, week := l.Window(llm.WindowFiveHour), l.Window(llm.WindowSevenDay)
+	if five == nil || week == nil || *five.Utilization != 0.14 || *week.Utilization != 0.91 || week.ResetsAt.Unix() != 1766700000 {
+		t.Fatalf("windows %+v", l.Windows)
+	}
+	if l.Credits == nil || l.Credits.HasCredits || l.Credits.Balance != "0" {
+		t.Fatalf("credits %+v", l.Credits)
+	}
+}
+
+func TestUsedUpWindowIsALimitError(t *testing.T) {
+	a, _ := adapter(t, "limit-full")
+	_, err := a.Stream(context.Background(), llm.Credentials{}, llm.Turn{Model: "gpt-5", Messages: []llm.Message{{Role: "user", Text: "hi"}}}, nil)
+	le, ok := llm.AsLimit(err)
+	if !ok || le.Window != llm.WindowSevenDay || le.ResetsAt.Unix() != 1766700000 {
+		t.Fatalf("err %v, limit %+v", err, le)
+	}
 }
 
 // A tool round's image reaches Codex as an image input of the turn, with the

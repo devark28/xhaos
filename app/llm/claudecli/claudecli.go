@@ -151,6 +151,10 @@ type event struct {
 	StopReason string          `json:"stop_reason"`
 	Result     string          `json:"result"`
 	Usage      json.RawMessage `json:"usage"`
+	// APIErrorStatus is the HTTP status of the API error that ended the turn.
+	APIErrorStatus *int `json:"api_error_status"`
+	// rate_limit_event
+	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
 }
 
 type usage struct {
@@ -487,6 +491,7 @@ func (a Adapter) run(ctx context.Context, program string, args, env []string, cw
 		emitted            strings.Builder
 		stopReason         string
 		result             *event
+		limits             *llm.Limits // from rate_limit_event lines
 	)
 read:
 	for {
@@ -522,6 +527,8 @@ read:
 			case ev.Event.Type == "message_delta" && d.StopReason != "":
 				stopReason = d.StopReason
 			}
+		case "rate_limit_event":
+			limits = mergeLimits(limits, readRateLimit(ev.RateLimitInfo))
 		case "result":
 			result = ev
 			break read
@@ -542,7 +549,11 @@ read:
 			}
 			return llm.Result{}, fmt.Errorf("%w (Claude Code said: %s)", ErrLoggedOut, nativeErr)
 		}
-		return llm.Result{}, fail(fmt.Sprintf("Claude Code: %s%s", nativeErr, codeNote(errCode)))
+		err := fail(fmt.Sprintf("Claude Code: %s%s", nativeErr, codeNote(errCode)))
+		if le := limitError(limits, errCode, err.Error(), 0); le != nil && ctx.Err() == nil {
+			return llm.Result{}, le
+		}
+		return llm.Result{}, err
 	}
 	if result == nil {
 		return llm.Result{}, fail("Claude Code ended without an answer")
@@ -577,7 +588,15 @@ read:
 		if detail == "" {
 			detail = "the turn failed (" + result.Subtype + ")"
 		}
-		return llm.Result{}, fail("Claude Code: " + detail)
+		err := fail("Claude Code: " + detail)
+		status := 0
+		if result.APIErrorStatus != nil {
+			status = *result.APIErrorStatus
+		}
+		if le := limitError(limits, "", err.Error(), status); le != nil && ctx.Err() == nil {
+			return llm.Result{}, le
+		}
+		return llm.Result{}, err
 	}
 	if len(assistants) == 0 {
 		return llm.Result{}, fail("Claude Code ended without an answer")
@@ -611,6 +630,7 @@ read:
 		CacheReadTokens:  u.CacheReadInputTokens,
 		CacheWriteTokens: u.CacheCreationInputTokens,
 		OutputTokens:     u.OutputTokens,
+		Limits:           limits,
 		ContextTokens:    contextTokens(assistants, u),
 	}, nil
 }

@@ -9,6 +9,7 @@ import { Button, Info } from './kit.tsx';
 import { call, pushAppearance } from './state/backend.ts';
 import { errorText, update, useApp } from './state/store.ts';
 import { setSamples } from './state/composer.ts';
+import { EventLog } from './EventLog.tsx';
 
 // A choice is a dropdown; one with `toggle` [off, on] is a switch.
 type Choice<K extends keyof Appearance> = { key: K; label: string; hint?: string; options?: [Appearance[K], string][]; toggle?: [Appearance[K], Appearance[K]] };
@@ -71,6 +72,7 @@ export function DeveloperSettings() {
       )}
       {a.developer === 'on' && <KeepRecordings />}
       {a.developer === 'on' && <ClassifierLog />}
+      {a.developer === 'on' && <EventLog />}
     </div>
   );
 }
