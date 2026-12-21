@@ -69,6 +69,7 @@ func (t *Tools) Specs(string) []llm.Tool {
 	search["scope"] = map[string]any{"type": "string", "enum": []string{"self", "project"}, "description": "self (default): your own conversation; project: every agent in your project."}
 	search["limit"] = map[string]any{"type": "integer", "description": "How many hits (default 8, at most 20)."}
 	search["agent"] = map[string]any{"type": "integer", "description": "Search only this agent's history: yours, or any agent in your project (a subagent can name its parent)."}
+	search["mode"] = map[string]any{"type": "string", "enum": []string{"hybrid", "meaning"}, "description": "hybrid (default): meaning and keywords together, newer first among close matches; best for names, files, commands, errors and decisions. meaning: by meaning alone, for code asked for by what it does (\"a function that retries a call with growing waits\") when its names may not say so."}
 	search["last"] = map[string]any{"type": "integer", "description": "Instead of the best matches, the newest N turns that pass the filters and contain every word of query (all turns when there is no query), newest first; at most 50. E.g. last 5 with kind bash: the last five commands you ran."}
 	read := window("turns")
 	read["agent"] = map[string]any{"type": "integer", "description": "The agent whose history to read (default: yours). Any agent in your project."}
@@ -80,7 +81,7 @@ func (t *Tools) Specs(string) []llm.Tool {
 	read["after"] = map[string]any{"type": "integer", "description": "With seq: turns after it (default 2, at most 10)."}
 	read["last"] = map[string]any{"type": "integer", "description": "Without seq: how many turns of the window (default 10, at most 50), shown oldest first: the first ones from seq_from, the newest ones otherwise."}
 	return []llm.Tool{
-		{Name: "history_search", Description: "Search past conversation turns by meaning and keyword: your own history, including what compaction took out of your context, or with scope \"project\" every agent's in your project (forks and siblings too). Use it to find an earlier decision, a file or command you used, or what was found before. Matches are ranked by how well they fit, newer first among close ones; narrow to recent turns with since or seq_from, to kinds with kind, or ask for the newest matches with last. Filter large outputs with tool and min_chars. Each hit gives an agent, a seq and its length: read around it, or a result in full, with history_read." + trustNote,
+		{Name: "history_search", Description: "Search past conversation turns by meaning and keyword: your own history, including what compaction took out of your context, or with scope \"project\" every agent's in your project (forks and siblings too). Use it to find an earlier decision, a file or command you used, or what was found before. Matches are ranked by how well they fit, newer first among close ones; narrow to recent turns with since or seq_from, to kinds with kind, or ask for the newest matches with last. For code described by what it does rather than by name, use mode \"meaning\". Filter large outputs with tool and min_chars. Each hit gives an agent, a seq and its length: read around it, or a result in full, with history_read." + trustNote,
 			Schema: llm.ToolSchema{Properties: search}},
 		{Name: "history_read", Description: "Read conversation turns in full (tool outputs clipped): the turns around a seq from history_search, or without seq the newest turns of a window (since, seq_from, seq_to, kind, last), e.g. the last 10 turns before a compaction or every file you wrote in the last 2h; or one tool result in full, in parts (seq, result, offset). Works for your own history and any agent's in your project. Each answer is at most " + fmt.Sprint(maxOut) + " characters." + trustNote,
 			Schema: llm.ToolSchema{Properties: read}},
@@ -120,6 +121,7 @@ type input struct {
 	MaxChars int      `json:"max_chars"`
 	Result   int      `json:"result"`
 	Offset   int      `json:"offset"`
+	Mode     string   `json:"mode"`
 }
 
 // windowed reports whether in narrows the turns (other than by seq).
@@ -272,7 +274,19 @@ func (t *Tools) Prepare(ws string, a agent.Agent, c llm.ToolCall) (tool.Call, er
 		if in.Scope != "" && in.Scope != "self" && in.Scope != "project" {
 			return call, fmt.Errorf("scope is self or project, not %q", in.Scope)
 		}
+		switch in.Mode {
+		case "", "hybrid":
+		case "meaning":
+			if in.Last != 0 || strings.TrimSpace(in.Query) == "" {
+				return call, errors.New(`mode "meaning" ranks by a query: give query, without last`)
+			}
+		default:
+			return call, fmt.Errorf("mode %q is not hybrid or meaning", in.Mode)
+		}
 		call.Summary = firstLine(in.Query)
+		if in.Mode == "meaning" {
+			call.Summary += " (by meaning)"
+		}
 		if in.Last > 0 {
 			call.Summary = strings.TrimSpace(fmt.Sprintf("last %d %s", in.Last, call.Summary))
 		}
@@ -283,6 +297,9 @@ func (t *Tools) Prepare(ws string, a agent.Agent, c llm.ToolCall) (tool.Call, er
 			call.Summary += " (project)"
 		}
 	case "history_read":
+		if in.Mode != "" {
+			return call, errors.New("mode is for history_search")
+		}
 		if in.Seq != 0 && in.windowed() {
 			return call, errors.New("history_read reads either around a seq (with before and after) or a window (since, seq_from, seq_to, kind, tool, last), not both")
 		}
@@ -387,9 +404,19 @@ func (t *Tools) search(ctx context.Context, ws string, a agent.Agent, in input) 
 	if !q.Latest {
 		emb = t.index.Embedder()
 	}
+	meaning := in.Mode == "meaning"
+	if meaning {
+		q.Mode = MeaningOnly
+	}
 	hits, semantic, err := t.index.store.Search(ctx, ws, emb, q)
 	if err != nil {
 		return "", err
+	}
+	if meaning && !semantic { // no model to ask: the words are all there is
+		q.Mode = Hybrid
+		if hits, _, err = t.index.store.Search(ctx, ws, nil, q); err != nil {
+			return "", err
+		}
 	}
 	var b strings.Builder
 	who := "your history"
@@ -406,9 +433,18 @@ func (t *Tools) search(ctx context.Context, ws string, a agent.Agent, in input) 
 		}
 		fmt.Fprintf(&b, "(%s · %s · %s, newest first)\n", who, in.describe(), how)
 	} else {
-		fmt.Fprintf(&b, "(%s · %s · best matches, newer first among close ones)\n", who, in.describe())
+		switch {
+		case meaning && semantic:
+			fmt.Fprintf(&b, "(%s · %s · best matches by meaning alone)\n", who, in.describe())
+		default:
+			fmt.Fprintf(&b, "(%s · %s · best matches, newer first among close ones)\n", who, in.describe())
+		}
 		if !semantic {
-			b.WriteString("(keyword search only: the embedding model is not available)\n")
+			if meaning {
+				b.WriteString("(mode meaning needs the embedding model, which is not available: these are keyword matches)\n")
+			} else {
+				b.WriteString("(keyword search only: the embedding model is not available)\n")
+			}
 		}
 		if st := t.index.Status(ws); semantic && st.Embedded < st.Chunks {
 			fmt.Fprintf(&b, "(%d of %d chunks have meaning vectors so far; the rest match by keyword)\n", st.Embedded, st.Chunks)

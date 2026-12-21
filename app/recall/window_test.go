@@ -447,3 +447,66 @@ func TestSearchOneAgent(t *testing.T) {
 		t.Fatalf("search agent:\n%s", out)
 	}
 }
+
+// mode "meaning" ranks by meaning alone: an older turn that says it in
+// other words beats a newer one that only shares the word, which the
+// default (keywords and recency fused in) puts first.
+func TestMeaningModeRanksByMeaningAlone(t *testing.T) {
+	e := setup(t, &fakeEmbedder{}, false)
+	a := e.agent(t, "a", 0)
+	e.sync(t)
+	e.say(t, a.ID, agent.FromAgent, "sqlite database, persist")
+	e.say(t, a.ID, agent.FromAgent, "storage of the button colour, the menu layout and the page title")
+	e.sync(t)
+	first := func(in map[string]any) string {
+		t.Helper()
+		out, err := e.run(t, a, "history_search", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := hitLines(out)
+		if len(lines) == 0 {
+			t.Fatalf("no hits:\n%s", out)
+		}
+		return out[strings.Index(out, lines[0]):]
+	}
+	if top := first(map[string]any{"query": "storage"}); !strings.HasPrefix(strings.SplitN(top, "\n", 3)[1], "storage of the button") {
+		t.Fatalf("hybrid: the newer keyword match should lead:\n%s", top)
+	}
+	out, err := e.run(t, a, "history_search", map[string]any{"query": "storage", "mode": "meaning"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "by meaning alone") {
+		t.Fatalf("the answer does not say how it ranked:\n%s", out)
+	}
+	if top := first(map[string]any{"query": "storage", "mode": "meaning"}); !strings.HasPrefix(strings.SplitN(top, "\n", 3)[1], "sqlite database") || !strings.Contains(strings.SplitN(top, "\n", 2)[0], "· meaning") {
+		t.Fatalf("meaning: the older turn that means it should lead:\n%s", top)
+	}
+
+	for _, bad := range []map[string]any{
+		{"query": "storage", "mode": "fuzzy"},
+		{"mode": "meaning", "last": 3},
+		{"mode": "meaning", "kind": "agent"},
+	} {
+		if _, err := e.run(t, a, "history_search", bad); err == nil {
+			t.Errorf("history_search %v: no error", bad)
+		}
+	}
+	if _, err := e.run(t, a, "history_read", map[string]any{"mode": "meaning"}); err == nil {
+		t.Error("history_read took a mode")
+	}
+
+	// With no model, meaning mode says so and falls back to the words.
+	e = setup(t, nil, false)
+	a = e.agent(t, "a", 0)
+	e.say(t, a.ID, agent.FromAgent, "storage of the button colour")
+	e.sync(t)
+	out, err = e.run(t, a, "history_search", map[string]any{"query": "storage", "mode": "meaning"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "mode meaning needs the embedding model") || len(hitLines(out)) != 1 {
+		t.Fatalf("no-model fallback:\n%s", out)
+	}
+}

@@ -611,7 +611,8 @@ func (s *Store) SetFusion(k, n int, kw, recency float32) {
 	s.rrfK, s.candidates, s.kwWeight, s.recency = k, n, kw, recency
 }
 
-// Mode is which halves of a search run (the evaluation compares them).
+// Mode is which halves of a search run. history_search offers Hybrid and
+// MeaningOnly; the evaluation compares all three.
 type Mode int
 
 const (
@@ -629,7 +630,7 @@ type Query struct {
 	// Latest returns the newest messages that pass the filter and contain
 	// every word of Text, newest first, instead of the best ranked.
 	Latest bool
-	Mode   Mode // which halves run (Hybrid by default)
+	Mode   Mode // which halves run (Hybrid by default); recency counts only in Hybrid
 }
 
 // Search finds the messages in scope and filter that best match the query:
@@ -712,7 +713,7 @@ func (s *Store) Search(ctx context.Context, ws string, emb Embedder, q Query) (h
 	for _, m := range msgs {
 		all = append(all, m)
 	}
-	if s.recency > 0 {
+	if s.recency > 0 && q.Mode == Hybrid { // by meaning alone, the cosine order stands
 		sort.Slice(all, func(i, j int) bool { return all[i].chunk.Seq > all[j].chunk.Seq })
 		for rank, m := range all {
 			m.score += s.recency / float32(s.rrfK+rank+1)
