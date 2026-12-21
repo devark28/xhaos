@@ -33,6 +33,17 @@ jobs:
         env:
           CGO_ENABLED: "1"
 
+  installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      # The runner image has shellcheck; install.sh runs under dash (Debian's sh).
+      - run: shellcheck -s sh install.sh scripts/test-install.sh
+      - run: sh scripts/test-install.sh
+      - run: XHAOS_TEST_SH=bash sh scripts/test-install.sh
+      # As root with a real /etc, useradd and install, in a throwaway container.
+      - run: XHAOS_TEST_ENGINE=docker sh scripts/test-install.sh --container debian:12
+
   frontend:
     runs-on: ubuntu-24.04
     steps:
