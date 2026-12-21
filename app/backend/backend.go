@@ -304,12 +304,14 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	tools := mcp.NewManager(db, box, opts.Version)
 	channels := channel.NewService(db, agents, store, opts.Publish)
 	memories := memory.NewService(db, opts.Publish)
-	runner.Memories = memories.Index
-	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memory.NewTools(memories)}
+	memories.Emit = hooks.Emit
+	memoryTools := memory.NewTools(memories)
+	runner.Memories = memoryTools.Index
+	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memoryTools}
 	side := btw.NewService(agents, providers)
 	side.Usage = counter
 	side.Context = func(ws string) string {
-		return strings.TrimSpace(channels.Digest(ws) + "\n\n## Memories\n" + memories.Index(ws))
+		return strings.TrimSpace(channels.Digest(ws) + "\n\n## Memories\n" + memories.WorkspaceIndex(ws))
 	}
 	secrets := secret.NewService(db, box, opts.Publish)
 	if vault != nil {

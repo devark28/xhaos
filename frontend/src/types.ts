@@ -157,7 +157,12 @@ export interface Memory {
   id: string;
   content: string;
   workspaceId: string;
-  source?: string;
+  source?: string; // "user", "agent #N" (kept when you share it), or "user (edited from agent #N's suggestion)"
+  scope?: 'workspace' | 'agent'; // agent: a private note of agentId; absent (prototype mode): workspace
+  agentId?: number;
+  replacesId?: number; // a suggested edit for this workspace memory
+  suggest?: boolean; // the agent asks you to share this note
+  unreviewed?: boolean; // an agent wrote this workspace memory before notes were private; not yet kept or made private
   createdAt?: string;
   updatedAt?: string;
 }
