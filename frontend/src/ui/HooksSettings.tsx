@@ -25,10 +25,10 @@ const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandb
 const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Build caches: git-ignored, at most 4 levels below a worktree’s root) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
 // The one-line help of each new action; $XHAOS_… are the names a command gets too.
-const TEMPLATE = 'Use $XHAOS_EVENT, $XHAOS_AGENT, $XHAOS_AGENT_TITLE, $XHAOS_DATA_PROVIDER, $XHAOS_PROJECT…';
-const NOTIFY_HINT = 'Shows a note on this page and, if you allow it, a browser notification; a webhook gets the same note as JSON.';
-const START_HINT = 'Starts a new agent like one you start yourself; one it started cannot start another from this hook.';
-const SWITCH_HINT = 'Moves running agents to another model; “back where they were” undoes what a hook moved.';
+const TEMPLATE = 'Names like $XHAOS_EVENT and $XHAOS_AGENT_TITLE work in the text.';
+const NOTIFY_HINT = 'A note on this page (and the browser, if allowed); a webhook gets it as JSON.';
+const START_HINT = 'Starts an agent like one you start yourself; it cannot start another from this hook.';
+const SWITCH_HINT = 'Moves agents to another model; “back where they were” undoes what a hook moved.';
 
 interface Draft {
   id: number; name: string; event: string; after: string; projectId: number; action: HookAction; command: string; enabled: boolean; saved: string;
@@ -156,7 +156,7 @@ export function HooksSettings() {
               <option value={0}>Every project</option>
               {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select></label>
-          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Action<Info text={CLEAN_HINT} /></span>
+          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Action{(draft.action === 'clean_caches') && <Info text={CLEAN_HINT} />}</span>
             <select data-hook-action value={draft.action} onChange={e => setDraft({ ...draft, action: e.target.value as HookAction })} {...stylex.props(s.input)}>
               {ACTIONS.map(a => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}
             </select></label>
