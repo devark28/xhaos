@@ -8,13 +8,15 @@ export interface HookKind { kind: string; label: string; delay?: boolean }
 // ($XHAOS_PROJECT_CACHE/…). requires: only where that file sits beside it.
 // whole: the size limit removes all of it at once, never the folders inside.
 export interface HookCache { path: string; requires?: string; whole?: boolean }
-export type HookAction = 'command' | 'clean_caches' | 'notify' | 'start_agent' | 'switch_model';
+export type HookAction = 'command' | 'clean_caches' | 'notify' | 'start_agent' | 'switch_model' | 'message_agent';
 // Who a Switch model hook moves: the agent the event is about, every agent of
 // the event's provider, or those a hook moved off it, back to where they were.
 export type SwitchWho = 'event_agent' | 'provider_agents' | 'move_back';
 // What the notify, start_agent and switch_model actions are set to (package hook, Options).
+// Whom a Message an agent hook writes to: the event's agent, its parent, or one agent by number.
+export type MessageTarget = 'event_agent' | 'parent' | 'agent';
 export interface HookOptions {
-  message?: string; webhookUrl?: string; task?: string; projectId?: number; provider?: string; model?: string; who?: SwitchWho;
+  target?: MessageTarget; targetAgent?: number; message?: string; webhookUrl?: string; task?: string; projectId?: number; provider?: string; model?: string; who?: SwitchWho;
 }
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
@@ -94,8 +96,9 @@ export function bytesText(n: number): string {
 }
 
 export const ACTION_LABEL: Record<HookAction, string> = {
-  command: 'Run a command', clean_caches: 'Clean build caches', notify: 'Notify me', start_agent: 'Start an agent', switch_model: 'Switch model',
+  command: 'Run a command', clean_caches: 'Clean build caches', notify: 'Notify me', start_agent: 'Start an agent', switch_model: 'Switch model', message_agent: 'Message an agent',
 };
+export const TARGET_LABEL: Record<MessageTarget, string> = { event_agent: 'The agent the event is about', parent: 'Its parent', agent: 'An agent by number' };
 export const ACTIONS = Object.keys(ACTION_LABEL) as HookAction[];
 
 export const WHO_LABEL: Record<SwitchWho, string> = {

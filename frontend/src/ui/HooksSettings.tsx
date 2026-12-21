@@ -18,7 +18,7 @@ import { toast, errorText, useApp } from './state/store.ts';
 import { RunLog } from './RunLog.tsx';
 import { modelOptions } from './state/composer.ts';
 import { allowNotifications, notificationState } from './state/notify.ts';
-import { ACTION_LABEL, ACTIONS, WHO_LABEL, modelKey, parseAfter, splitModelKey, webhookHost, when, type Hook, type HookAction, type HookKind, type HookOptions, type HookOverview, type SwitchWho } from '../hooks.ts';
+import { ACTION_LABEL, ACTIONS, TARGET_LABEL, WHO_LABEL, modelKey, parseAfter, splitModelKey, webhookHost, when, type Hook, type HookAction, type HookKind, type HookOptions, type HookOverview, type MessageTarget, type SwitchWho } from '../hooks.ts';
 
 const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown, and the scripts it names (bash x.sh, ./x.sh, python3 x.py) are approved by their content: if one changes, the hook does not run and switches itself off until you approve it again. Editing the command turns it off too. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
 const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command, or a script it names, turns the hook off and asks again.';
@@ -28,20 +28,22 @@ const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Bui
 const TEMPLATE = 'Names like $XHAOS_EVENT and $XHAOS_AGENT_TITLE work in the text.';
 const NOTIFY_HINT = 'A note on this page (and the browser, if allowed); a webhook gets it as JSON.';
 const START_HINT = 'Starts an agent like one you start yourself; it cannot start another from this hook.';
+const MESSAGE_HINT = 'Wakes the agent like a message from you, shown as from the hook; chains are cut three deep.';
 const SWITCH_HINT = 'Moves agents to another model; “back where they were” undoes what a hook moved.';
 
 interface Draft {
   id: number; name: string; event: string; after: string; projectId: number; action: HookAction; command: string; enabled: boolean; saved: string;
-  message: string; webhookUrl: string; task: string; targetProject: number; model: string; who: SwitchWho;
+  message: string; webhookUrl: string; task: string; targetProject: number; model: string; who: SwitchWho; target: MessageTarget; targetAgent: string;
 }
 const blank = (kinds: HookKind[]): Draft => ({
   id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', enabled: true, saved: '',
-  message: '', webhookUrl: '', task: '', targetProject: 0, model: '', who: 'event_agent',
+  message: '', webhookUrl: '', task: '', targetProject: 0, model: '', who: 'event_agent', target: 'event_agent', targetAgent: '',
 });
 // optionsOf is what the draft sends for its action (the server drops the rest).
 const optionsOf = (d: Draft): HookOptions => {
   const m = splitModelKey(d.model);
   if (d.action === 'notify') return { message: d.message, webhookUrl: d.webhookUrl };
+  if (d.action === 'message_agent') return { message: d.message, target: d.target, ...(d.target === 'agent' ? { targetAgent: Number(d.targetAgent) } : {}) };
   if (d.action === 'start_agent') return { task: d.task, projectId: d.targetProject, ...m };
   if (d.action === 'switch_model') return d.who === 'move_back' ? { who: d.who } : { who: d.who, ...m };
   return {};
@@ -50,6 +52,7 @@ const optionsOf = (d: Draft): HookOptions => {
 const summary = (h: Hook, projects: { id: number; name: string }[]): string => {
   const o = h.options ?? {};
   if (h.action === 'notify') return `${o.message || 'The event and the agent'}${o.webhookUrl ? ` · webhook: ${webhookHost(o.webhookUrl)}` : ''}`;
+  if (h.action === 'message_agent') return `To ${o.target === 'agent' ? `agent #${o.targetAgent}` : TARGET_LABEL[o.target ?? 'event_agent'].toLowerCase()}: ${o.message}`;
   if (h.action === 'start_agent') return `${o.provider} ${o.model} in ${o.projectId ? projects.find(p => p.id === o.projectId)?.name ?? `project ${o.projectId}` : 'the event’s project'}: ${o.task}`;
   if (h.action === 'switch_model') return o.who === 'move_back' ? WHO_LABEL.move_back : `${WHO_LABEL[o.who ?? 'event_agent']} → ${o.provider} ${o.model}`;
   return '';
@@ -74,7 +77,7 @@ export function HooksSettings() {
 
   const edit = (h: Hook) => { setError(''); setDraft({ id: h.id, name: h.name, event: h.event, after: h.afterSecs ? `${Math.round(h.afterSecs / 60)}m` : '24h', projectId: h.projectId, action: h.action, command: h.command ?? '', enabled: h.enabled, saved: h.command ?? '',
     message: h.options?.message ?? '', webhookUrl: h.options?.webhookUrl ?? '', task: h.options?.task ?? '', targetProject: h.options?.projectId ?? 0,
-    model: modelKey(h.options?.provider, h.options?.model), who: h.options?.who ?? 'event_agent' }); };
+    model: modelKey(h.options?.provider, h.options?.model), who: h.options?.who ?? 'event_agent', target: h.options?.target ?? 'event_agent', targetAgent: h.options?.targetAgent ? String(h.options.targetAgent) : '' }); };
   const save = async () => {
     if (!draft) return;
     const kind = over.kinds.find(k => k.kind === draft.event);
@@ -85,6 +88,8 @@ export function HooksSettings() {
       afterSecs = r.seconds;
     }
     if (draft.action === 'command' && !draft.command.trim()) { setError('Write the command to run.'); return; }
+    if (draft.action === 'message_agent' && !draft.message.trim()) { setError('Write the message the agent gets.'); return; }
+    if (draft.action === 'message_agent' && draft.target === 'agent' && !(Number(draft.targetAgent) > 0)) { setError('Give the number of the agent to message.'); return; }
     if (draft.action === 'start_agent' && !draft.task.trim()) { setError('Write the task the new agent is given.'); return; }
     if ((draft.action === 'start_agent' || (draft.action === 'switch_model' && draft.who !== 'move_back')) && !draft.model) { setError('Choose a model.'); return; }
     const name = draft.name.trim() || `${ACTION_LABEL[draft.action]}: ${when({ event: draft.event, afterSecs }, over.kinds).toLowerCase()}`;
@@ -114,7 +119,7 @@ export function HooksSettings() {
             {ACTION_LABEL[h.action]} · when: {when(h, over.kinds).toLowerCase()} · in {scope(h.projectId)}
           </span>
           {h.action === 'command' && <code {...stylex.props(s.code)}>{h.command}</code>}
-          {(h.action === 'notify' || h.action === 'start_agent' || h.action === 'switch_model') && <span data-hook-summary {...stylex.props(s.muted)}>{summary(h, projects)}</span>}
+          {(h.action === 'notify' || h.action === 'start_agent' || h.action === 'switch_model' || h.action === 'message_agent') && <span data-hook-summary {...stylex.props(s.muted)}>{summary(h, projects)}</span>}
           {h.action === 'command' && !!h.scripts?.length && <span data-hook-scripts {...stylex.props(s.muted)}>Scripts approved by content: {h.scripts.join(', ')}</span>}
           {h.action === 'command' && !h.approved && confirming !== h.id && <span data-hook-unapproved {...stylex.props(s.muted)}>Off: switch on to approve this command{h.scripts?.length ? ' and its scripts' : ''}.</span>}
           {h.action === 'command' && h.approved && changed(h) && confirming !== h.id && (
@@ -188,6 +193,18 @@ export function HooksSettings() {
               <textarea data-hook-task rows={3} value={draft.task} onChange={e => setDraft({ ...draft, task: e.target.value })}
                 placeholder="Look into why $XHAOS_AGENT_TITLE stopped" {...stylex.props(s.input)} /></label>
             <span data-hook-start-hint {...stylex.props(s.muted)}>{START_HINT} {TEMPLATE}</span>
+          </>}
+          {draft.action === 'message_agent' && <>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Agent</span>
+              <select data-hook-target value={draft.target} onChange={e => setDraft({ ...draft, target: e.target.value as MessageTarget })} {...stylex.props(s.input)}>
+                {(Object.keys(TARGET_LABEL) as MessageTarget[]).map(t => <option key={t} value={t}>{TARGET_LABEL[t]}</option>)}
+              </select></label>
+            {draft.target === 'agent' && <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Number</span>
+              <input data-hook-target-agent inputMode="numeric" value={draft.targetAgent} onChange={e => setDraft({ ...draft, targetAgent: e.target.value.replace(/\D/g, '') })} placeholder="12" {...stylex.props(s.input)} /></label>}
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Message</span>
+              <textarea data-hook-agent-message rows={3} value={draft.message} onChange={e => setDraft({ ...draft, message: e.target.value })}
+                placeholder="Agent $XHAOS_AGENT stopped: check on it" {...stylex.props(s.input)} /></label>
+            <span data-hook-message-hint {...stylex.props(s.muted)}>{MESSAGE_HINT} {TEMPLATE}</span>
           </>}
           {draft.action === 'switch_model' && <>
             <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Which</span>

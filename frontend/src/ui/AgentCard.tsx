@@ -213,6 +213,7 @@ function QuestionSummary({ agent }: { agent: Agent }) {
 
 // "via supervisor" (or "via MCP · token") on an agent that was not started by the owner's own hand.
 function StartedBy({ agent }: { agent: Agent }) {
+  if (agent.startedByHook) return <span data-started-by-hook={agent.startedByHook.id} title={`Started by a hook (Settings → Hooks)${agent.startedByHook.chain ? `: ${agent.startedByHook.chain}` : ''}`} {...stylex.props(header.startedBy)}>started by hook {agent.startedByHook.name}</span>;
   const by = startedBy(agent);
   if (!by) return null;
   return <span data-started-by={by} title={by === 'supervisor' ? 'Started by the supervisor chat' : `Started by an MCP client (token ${by})`} {...stylex.props(header.startedBy)}>{by === 'supervisor' ? 'via supervisor' : `via MCP · ${by}`}</span>;
