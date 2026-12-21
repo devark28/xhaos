@@ -25,7 +25,7 @@ const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandb
 const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Build caches: git-ignored, at most 4 levels below a worktree’s root) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
 // The one-line help of each new action; $XHAOS_… are the names a command gets too.
-const TEMPLATE = 'Use $XHAOS_EVENT, $XHAOS_AGENT, $XHAOS_AGENT_TITLE, $XHAOS_PROVIDER, $XHAOS_PROJECT…';
+const TEMPLATE = 'Use $XHAOS_EVENT, $XHAOS_AGENT, $XHAOS_AGENT_TITLE, $XHAOS_DATA_PROVIDER, $XHAOS_PROJECT…';
 const NOTIFY_HINT = 'Shows a note on this page and, if you allow it, a browser notification; a webhook gets the same note as JSON.';
 const START_HINT = 'Starts a new agent like one you start yourself; one it started cannot start another from this hook.';
 const SWITCH_HINT = 'Moves running agents to another model; “back where they were” undoes what a hook moved.';
