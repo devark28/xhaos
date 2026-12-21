@@ -144,8 +144,8 @@ token). The message is a template; empty means the event and the agent.
 **Start an agent.** Starts a new top-level agent you can see in the list, like
 one you start yourself: the workspace's default policy, your chosen provider
 and model, and a task. Its project is the one you choose, or the event's
-project. The task is a template. The agent's card says *started by hook
-<name>*. The loop guard (below) applies.
+project. The task is a template. The agent's card shows a small *hook* badge;
+hover it for the hook's name and the chain. The loop guard (below) applies.
 
 **Message an agent.** Sends an agent a message that wakes it, like one you
 type, shown in its transcript as *from hook <name>*. Choose the agent: the one

@@ -576,7 +576,7 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         <Section id="dictation" title="Dictation" summary="hints for the speech model" open={open.has('dictation')} onToggle={() => toggle('dictation')}>
           <DictationSettings />
         </Section>
-        <Section id="hooks" title="Hooks" summary="act when an agent ends" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
+        <Section id="hooks" title="Hooks" summary="do something when things happen" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
           <HooksSettings />
         </Section>
         <Section id="build-caches" title="Build caches" summary="cache folders, size limit" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
