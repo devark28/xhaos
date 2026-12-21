@@ -53,6 +53,9 @@ type Engine struct {
 	// (see Notice: the page reloads its first page, only while it is shown).
 	Live Notifier
 
+	startedMu sync.Mutex
+	started   startedHere // agents hooks started from the events being handled (guard.go)
+
 	mu      sync.Mutex
 	subs    []func(Event)
 	last    map[agentKey]string // each agent's last status seen
@@ -591,6 +594,8 @@ func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
 		status, msg = e.startAgent(h, ev)
 	case ActionSwitchModel:
 		status, msg = e.switchModel(h, ev)
+	case ActionMessageAgent:
+		status, msg = e.messageAgent(h, ev)
 	default:
 		msg = "unknown action " + h.Action
 	}

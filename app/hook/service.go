@@ -96,7 +96,7 @@ func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	switch req.Action {
 	case ActionCleanCaches:
 		req.Options = Options{}
-	case ActionNotify, ActionStartAgent, ActionSwitchModel:
+	case ActionNotify, ActionStartAgent, ActionSwitchModel, ActionMessageAgent:
 		var err error
 		if req.Options, err = s.validateOptions(req.WorkspaceID, req.Action, req.Options); err != nil {
 			return req, err
@@ -134,6 +134,8 @@ func defaultName(req SaveRequest, info KindInfo) string {
 		what = "Start an agent"
 	case ActionSwitchModel:
 		what = "Switch model"
+	case ActionMessageAgent:
+		what = "Message an agent"
 	}
 	when := strings.ToLower(info.Label)
 	if info.Delay {

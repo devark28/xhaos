@@ -17,11 +17,12 @@ import (
 
 // Actions a hook can run.
 const (
-	ActionCommand     = "command"
-	ActionCleanCaches = "clean_caches"
-	ActionNotify      = "notify"       // tell the owner (see actions.go)
-	ActionStartAgent  = "start_agent"  // start a new agent with a task
-	ActionSwitchModel = "switch_model" // move agents to another provider and model
+	ActionCommand      = "command"
+	ActionCleanCaches  = "clean_caches"
+	ActionNotify       = "notify"        // tell the owner (see actions.go)
+	ActionStartAgent   = "start_agent"   // start a new agent with a task
+	ActionSwitchModel  = "switch_model"  // move agents to another provider and model
+	ActionMessageAgent = "message_agent" // send an agent a message, as from the owner
 )
 
 // Run statuses.
@@ -180,15 +181,6 @@ CREATE TABLE IF NOT EXISTS hook_events (
 	paths        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);
-CREATE TABLE IF NOT EXISTS hook_agents (
-	workspace_id TEXT NOT NULL,
-	agent_id     INTEGER NOT NULL,
-	hook_id      INTEGER NOT NULL,
-	chain        TEXT NOT NULL, -- the hook ids that led to this agent, oldest first, comma separated
-	at           TEXT NOT NULL,
-	PRIMARY KEY (workspace_id, agent_id)
-);
-CREATE INDEX IF NOT EXISTS hook_agents_by_hook ON hook_agents (hook_id, at);
 CREATE TABLE IF NOT EXISTS hook_moves (
 	workspace_id  TEXT NOT NULL,
 	agent_id      INTEGER NOT NULL,

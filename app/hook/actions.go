@@ -13,7 +13,6 @@ package hook
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/apperr"
+	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/sqlitedb"
 )
@@ -54,16 +54,17 @@ type Options struct {
 	Model    string `json:"model,omitempty"`
 	// Who (switch_model): one of the Who constants.
 	Who string `json:"who,omitempty"`
+	// Target (message_agent): one of the Target constants; TargetAgent is the
+	// agent number for TargetAgent. The text is Message, a template.
+	Target      string `json:"target,omitempty"`
+	TargetAgent int64  `json:"targetAgent,omitempty"`
 }
 
-// The loop guard: an agent a hook started never starts another from the same
-// hook, however far down the chain, a chain of hooks is at most MaxChain long,
-// and a hook starts at most PerHookPerHour agents an hour (the workspace
-// PerWorkspacePerHour).
+// Who a message_agent hook writes to.
 const (
-	MaxChain            = 3
-	PerHookPerHour      = 10
-	PerWorkspacePerHour = 30
+	TargetEventAgent = "event_agent" // the agent the event is about
+	TargetParent     = "parent"      // its parent
+	TargetAgent      = "agent"       // the agent with the number in Options.TargetAgent
 )
 
 const (
@@ -76,6 +77,7 @@ const (
 type Actions interface {
 	Create(agent.CreateRequest) (agent.Agent, error)
 	SetModel(agent.ModelRequest) (agent.Agent, error)
+	Message(agent.MessageRequest) ([]eventlog.Event, error)
 	Roster(workspaceID string) (agent.Snapshot, error)
 }
 
@@ -92,7 +94,7 @@ type Models interface {
 func (s *Service) validateOptions(ws, action string, o Options) (Options, error) {
 	trim := strings.TrimSpace
 	o.Message, o.WebhookURL, o.Task = trim(o.Message), trim(o.WebhookURL), trim(o.Task)
-	o.Provider, o.Model, o.Who = trim(o.Provider), trim(o.Model), trim(o.Who)
+	o.Provider, o.Model, o.Who, o.Target = trim(o.Provider), trim(o.Model), trim(o.Who), trim(o.Target)
 	model := func() error {
 		if o.Provider == "" || o.Model == "" {
 			return fmt.Errorf("%w: choose a provider and a model", apperr.Invalid)
@@ -113,6 +115,28 @@ func (s *Service) validateOptions(ws, action string, o Options) (Options, error)
 			}
 		}
 		return Options{Message: o.Message, WebhookURL: o.WebhookURL}, nil
+	case ActionMessageAgent:
+		if o.Message == "" {
+			return o, fmt.Errorf("%w: write the message the agent gets", apperr.Invalid)
+		}
+		if len([]rune(o.Message)) > maxMessage {
+			return o, fmt.Errorf("%w: the message is too long (at most %d characters)", apperr.Invalid, maxMessage)
+		}
+		switch o.Target {
+		case "":
+			o.Target = TargetEventAgent
+		case TargetEventAgent, TargetParent:
+		case TargetAgent:
+			if o.TargetAgent <= 0 {
+				return o, fmt.Errorf("%w: give the number of the agent to message", apperr.Invalid)
+			}
+		default:
+			return o, fmt.Errorf("%w: unknown choice of agent %q", apperr.Invalid, o.Target)
+		}
+		if o.Target != TargetAgent {
+			o.TargetAgent = 0
+		}
+		return Options{Message: o.Message, Target: o.Target, TargetAgent: o.TargetAgent}, nil
 	case ActionStartAgent:
 		if o.Task == "" {
 			return o, fmt.Errorf("%w: write the task the new agent is given", apperr.Invalid)
@@ -349,12 +373,9 @@ func (e *Engine) startAgent(h Hook, ev Event) (status, msg string) {
 		return RunFailed, "Starting agents is not available here."
 	}
 	o := h.Options
-	chain, err := e.chainOf(ev)
-	if err != nil {
-		return RunFailed, err.Error()
-	}
-	if blocked := e.guard(h, chain); blocked != "" {
-		return RunBlocked, "Not started: " + blocked
+	origin, refused := e.guard(h, ev, ActionStartAgent)
+	if refused != "" {
+		return RunBlocked, "Not started. " + refused + " → (new agent)"
 	}
 	if e.Models != nil && !e.Models.Has(h.WorkspaceID, o.Provider, o.Model) {
 		return RunFailed, fmt.Sprintf("%s %s is not set up in Settings → Providers.", o.Provider, o.Model)
@@ -368,78 +389,75 @@ func (e *Engine) startAgent(h Hook, ev Event) (status, msg string) {
 	}
 	prompt := clipRunes(strings.TrimSpace(Expand(o.Task, e.templateVars(h, ev))), maxTask)
 	a, err := e.Actions.Create(agent.CreateRequest{IdempotencyKey: fmt.Sprintf("hook-%d-%s", h.ID, ev.ID), WorkspaceID: h.WorkspaceID,
-		ProjectID: projectID, Prompt: prompt, Provider: o.Provider, Model: o.Model})
+		ProjectID: projectID, Prompt: prompt, Provider: o.Provider, Model: o.Model, Hook: &origin})
 	if err != nil {
 		return RunFailed, err.Error()
 	}
-	if _, err := e.db.Exec(`INSERT OR REPLACE INTO hook_agents (workspace_id, agent_id, hook_id, chain, at) VALUES (?, ?, ?, ?, ?)`,
-		h.WorkspaceID, a.ID, h.ID, joinIDs(append(chain, h.ID)), sqlitedb.Stamp(e.Now())); err != nil {
-		slog.Warn("hook: remember started agent", "agent", a.ID, "err", err)
-	}
+	e.noteStarted(ev, a.ID)
 	return RunOK, fmt.Sprintf("Started agent #%d “%s” on %s %s.", a.ID, a.Title, o.Provider, o.Model)
 }
 
-// chainOf is the hooks that led to the event's agent: the chain of the agent
-// or of the nearest ancestor a hook started; empty when none did.
-func (e *Engine) chainOf(ev Event) ([]int64, error) {
-	id := ev.AgentID
-	for hops := 0; id != 0 && hops < 20; hops++ {
-		var raw string
-		err := e.db.QueryRow(`SELECT chain FROM hook_agents WHERE workspace_id = ? AND agent_id = ?`, ev.WorkspaceID, id).Scan(&raw)
-		if err == nil {
-			return splitIDs(raw), nil
+// ---- message an agent --------------------------------------------------------------
+
+// messageAgent sends an agent an owner message, shown as coming from the hook,
+// which wakes the agent. The guard (guard.go) decides first.
+func (e *Engine) messageAgent(h Hook, ev Event) (status, msg string) {
+	h, why := e.current(h)
+	if why != "" {
+		return RunSkipped, why
+	}
+	if e.Actions == nil || e.agents == nil {
+		return RunFailed, "Messaging agents is not available here."
+	}
+	o := h.Options
+	var id int64
+	switch o.Target {
+	case TargetAgent:
+		id = o.TargetAgent
+	case TargetParent:
+		if ev.AgentID == 0 {
+			return RunSkipped, "The event has no agent, so it has no parent."
 		}
-		if err != sql.ErrNoRows {
-			return nil, err
+		a, err := e.agents.Get(h.WorkspaceID, ev.AgentID)
+		if err != nil {
+			return RunFailed, err.Error()
 		}
-		a, gerr := e.agents.Get(ev.WorkspaceID, id)
-		if gerr != nil {
-			return nil, nil // gone: nothing to follow
+		if a.ParentID == 0 {
+			return RunSkipped, fmt.Sprintf("Agent #%d has no parent.", a.ID)
 		}
 		id = a.ParentID
-	}
-	return nil, nil
-}
-
-// guard says why a hook may not start an agent now ("" when it may).
-func (e *Engine) guard(h Hook, chain []int64) string {
-	for _, id := range chain {
-		if id == h.ID {
-			return "this event comes from an agent that this hook, or one it started, began, so it would start agents without end. The hook did not start another."
+	default:
+		if ev.AgentID == 0 {
+			return RunSkipped, "The event has no agent."
 		}
+		id = ev.AgentID
 	}
-	if len(chain) >= MaxChain {
-		return fmt.Sprintf("hooks have started agents %d deep already (the most is %d).", len(chain), MaxChain)
+	a, err := e.agents.Get(h.WorkspaceID, id)
+	if err != nil {
+		return RunFailed, err.Error()
 	}
-	since := sqlitedb.Stamp(e.Now().Add(-time.Hour))
-	var perHook, perWorkspace int
-	_ = e.db.QueryRow(`SELECT COUNT(*) FROM hook_agents WHERE hook_id = ? AND at > ?`, h.ID, since).Scan(&perHook)
-	_ = e.db.QueryRow(`SELECT COUNT(*) FROM hook_agents WHERE workspace_id = ? AND at > ?`, h.WorkspaceID, since).Scan(&perWorkspace)
-	switch {
-	case perHook >= PerHookPerHour:
-		return fmt.Sprintf("this hook started %d agents in the last hour (the most is %d).", perHook, PerHookPerHour)
-	case perWorkspace >= PerWorkspacePerHour:
-		return fmt.Sprintf("hooks started %d agents in the last hour (the most is %d).", perWorkspace, PerWorkspacePerHour)
+	if a.Status == agent.StatusTerminated {
+		return RunSkipped, fmt.Sprintf("Agent #%d is terminated.", id)
 	}
-	return ""
-}
-
-func joinIDs(ids []int64) string {
-	s := make([]string, len(ids))
-	for i, id := range ids {
-		s[i] = strconv.FormatInt(id, 10)
+	if !inScope(h, a) && h.ProjectID != 0 && o.Target != TargetAgent {
+		return RunSkipped, fmt.Sprintf("Agent #%d is not in this hook's project.", id)
 	}
-	return strings.Join(s, ",")
-}
-
-func splitIDs(raw string) []int64 {
-	var out []int64
-	for _, p := range strings.Split(raw, ",") {
-		if n, err := strconv.ParseInt(p, 10, 64); err == nil {
-			out = append(out, n)
-		}
+	body := clipRunes(strings.TrimSpace(Expand(o.Message, e.templateVars(h, ev))), maxMessage)
+	if body == "" {
+		return RunSkipped, "The message came out empty."
 	}
-	return out
+	if e.wasStarted(ev, id) {
+		return RunBlocked, fmt.Sprintf("Not sent. Rule: a hook never messages an agent a hook just started from the same event. Chain: agent #%d, started by a hook from this event.", id)
+	}
+	origin, refused := e.guard(h, ev, ActionMessageAgent)
+	if refused != "" {
+		return RunBlocked, fmt.Sprintf("Not sent. %s → #%d", refused, id)
+	}
+	if _, err := e.Actions.Message(agent.MessageRequest{IdempotencyKey: fmt.Sprintf("hook-%d-%s-%d", h.ID, ev.ID, id), WorkspaceID: h.WorkspaceID,
+		AgentIDs: []int64{id}, Body: body, Hook: &origin}); err != nil {
+		return RunFailed, err.Error()
+	}
+	return RunOK, fmt.Sprintf("Sent to agent #%d “%s”: %s", id, a.Title, clipRunes(body, 200))
 }
 
 // ---- switch the model ------------------------------------------------------------------

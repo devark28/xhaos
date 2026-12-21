@@ -108,9 +108,10 @@ func TestEveryActionTakesEveryEventAndProject(t *testing.T) {
 	e := setup(t)
 	withG(t, e)
 	actions := map[string]hook.Options{
-		hook.ActionNotify:      {Message: "$XHAOS_EVENT"},
-		hook.ActionStartAgent:  {Task: "look at $XHAOS_AGENT", Provider: "f", Model: "m1"},
-		hook.ActionSwitchModel: {Provider: "g", Model: "m2", Who: hook.WhoProviderAgents},
+		hook.ActionNotify:       {Message: "$XHAOS_EVENT"},
+		hook.ActionStartAgent:   {Task: "look at $XHAOS_AGENT", Provider: "f", Model: "m1"},
+		hook.ActionSwitchModel:  {Provider: "g", Model: "m2", Who: hook.WhoProviderAgents},
+		hook.ActionMessageAgent: {Message: "hello $XHAOS_AGENT", Target: hook.TargetParent},
 	}
 	for action, opts := range actions {
 		for _, k := range hook.Kinds {
@@ -149,6 +150,9 @@ func TestActionOptionsAreChecked(t *testing.T) {
 		"webhook is ftp":                {Action: hook.ActionNotify, Options: hook.Options{WebhookURL: "ftp://x.example/hook"}},
 		"webhook has a password":        {Action: hook.ActionNotify, Options: hook.Options{WebhookURL: "https://u:p@x.example/hook"}},
 		"message too long":              {Action: hook.ActionNotify, Options: hook.Options{Message: strings.Repeat("x", 3000)}},
+		"message agent without text":    {Action: hook.ActionMessageAgent, Options: hook.Options{Target: hook.TargetParent}},
+		"message agent of nobody":       {Action: hook.ActionMessageAgent, Options: hook.Options{Message: "x", Target: "everyone"}},
+		"message agent without number":  {Action: hook.ActionMessageAgent, Options: hook.Options{Message: "x", Target: hook.TargetAgent}},
 	} {
 		req.WorkspaceID, req.Event = ws, hook.AgentCompleted
 		if _, err := e.s.Hooks.Save(req); err == nil {
@@ -163,6 +167,10 @@ func TestActionOptionsAreChecked(t *testing.T) {
 	n := e.save(hook.SaveRequest{Event: hook.AgentCompleted, Action: hook.ActionNotify, Options: hook.Options{Message: "hi", Task: "kept?", Provider: "f"}, Command: "echo x"})
 	if n.Options != (hook.Options{Message: "hi"}) || n.Command != "" {
 		t.Fatalf("notify = %+v", n)
+	}
+	m := e.save(hook.SaveRequest{Event: hook.AgentCompleted, Action: hook.ActionMessageAgent, Options: hook.Options{Message: "hi", Target: hook.TargetParent, TargetAgent: 7, Task: "x"}})
+	if m.Options != (hook.Options{Message: "hi", Target: hook.TargetParent}) || !strings.HasPrefix(m.Name, "Message an agent: ") {
+		t.Fatalf("message hook = %+v", m)
 	}
 	if !strings.HasPrefix(n.Name, "Notify me: ") || !strings.HasPrefix(h.Name, "Switch model: ") {
 		t.Fatalf("names %q, %q", n.Name, h.Name)
@@ -317,60 +325,220 @@ func TestStartAnAgentInAnotherProject(t *testing.T) {
 	}
 }
 
-func TestAHookStartedAgentDoesNotStartAnotherFromTheSameHook(t *testing.T) {
+func TestAHookChainStopsThreeDeep(t *testing.T) {
 	e := setup(t)
 	h := e.save(hook.SaveRequest{Event: hook.AgentCompleted, Action: hook.ActionStartAgent,
 		Options: hook.Options{Task: "Follow up on #$XHAOS_AGENT.", Provider: "f", Model: "m1"}})
-	e.agentWith("the first", auto)
-	e.flush()
-	// The started agent completed too, and that event came to the hook again.
-	for end := 0; end < 200 && len(e.runsOf(h)) < 2; end++ {
+	first := e.agentWith("the first", auto)
+	// Each agent that completes fires the hook again: three starts, then the fourth is refused.
+	for end := 0; end < 400 && len(e.runsOf(h)) < hook.MaxDepth+2; end++ {
 		e.flush()
 		sleepMs(20)
 	}
 	e.flush()
-	runs := e.runsOf(h)
-	if len(runs) != 2 {
-		t.Fatalf("runs = %+v", runs)
-	}
-	var ok, blocked int
-	for _, r := range runs {
+	var ok, blocked []hook.Run
+	for _, r := range e.runsOf(h) {
 		switch r.Status {
 		case hook.RunOK:
-			ok++
+			ok = append(ok, r)
 		case hook.RunBlocked:
-			blocked++
-			if !strings.Contains(r.Message, "Not started") || !strings.Contains(r.Message, "without end") {
-				t.Fatalf("message = %q", r.Message)
-			}
+			blocked = append(blocked, r)
 		}
 	}
-	if ok != 1 || blocked != 1 || len(e.agents()) != 2 {
-		t.Fatalf("ok %d, blocked %d, agents %d", ok, blocked, len(e.agents()))
+	if len(ok) != hook.MaxDepth || len(blocked) != 1 || len(e.agents()) != hook.MaxDepth+1 {
+		t.Fatalf("ok %d, blocked %d, agents %d, runs %+v", len(ok), len(blocked), len(e.agents()), e.runsOf(h))
+	}
+	// The refusal names the rule and the chain.
+	m := blocked[0].Message
+	for _, want := range []string{"Not started", "Rule:", "3 deep", "Chain:", fmt.Sprintf("#%d → hook “%s” → #%d", first.ID, h.Name, first.ID+1)} {
+		if !strings.Contains(m, want) {
+			t.Fatalf("message lacks %q:\n%s", want, m)
+		}
+	}
+	// Depths: the hand-started agent 0, then 1, 2, 3; each says which hook started it.
+	for id, a := range e.agents() {
+		want := int(id - first.ID)
+		if a.HookDepth != want || (want > 0 && (a.StartedByHook != h.ID || a.StartedByHookName != h.Name)) || (want == 0 && a.StartedByHook != 0) {
+			t.Fatalf("agent #%d: depth %d, started by %d %q", id, a.HookDepth, a.StartedByHook, a.StartedByHookName)
+		}
 	}
 }
 
-func TestStartedAgentsAreCappedByDepthAndRate(t *testing.T) {
-	e := setup(t)
-	h := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionStartAgent, Options: hook.Options{Task: "More.", Provider: "f", Model: "m1"}})
-	// An agent three hooks deep already, none of them this one.
-	deep := e.agentWith("deep", auto)
-	if _, err := e.s.DB().Exec(`INSERT INTO hook_agents (workspace_id, agent_id, hook_id, chain, at) VALUES (?, ?, 901, '901,902,903', '2026-12-21T00:00:00Z')`, ws, deep.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.terminate(deep)
-	if r := e.lastRun(h); r.Status != hook.RunBlocked || !strings.Contains(r.Message, "deep") || len(e.agents()) != 1 {
-		t.Fatalf("run = %+v, %d agents", r, len(e.agents()))
-	}
-	// One hook may start only so many an hour.
-	for i := 0; i < hook.PerHookPerHour; i++ {
-		if _, err := e.s.DB().Exec(`INSERT INTO hook_agents (workspace_id, agent_id, hook_id, chain, at) VALUES (?, ?, ?, ?, ?)`, ws, 1000+i, h.ID, fmt.Sprint(h.ID), sqlitedb.Stamp(time.Now())); err != nil {
-			t.Fatal(err)
+// fill logs n runs of an action for the hook in the last hour, as if it had done them.
+func (e *env) fill(h hook.Hook, action string, n int) {
+	e.t.Helper()
+	for i := 0; i < n; i++ {
+		if _, err := e.s.DB().Exec(`INSERT INTO hook_runs (workspace_id, hook_id, hook_name, event, agent_id, project_id, action, status, message, bytes_freed, at, millis)
+			VALUES (?, ?, ?, 'x', 0, 0, ?, 'ok', '', 0, ?, 0)`, ws, h.ID, h.Name, action, sqlitedb.Stamp(time.Now())); err != nil {
+			e.t.Fatal(err)
 		}
 	}
+}
+
+func TestStartsAreCappedPerHourPerHook(t *testing.T) {
+	e := setup(t)
+	h := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionStartAgent, Options: hook.Options{Task: "More.", Provider: "f", Model: "m1"}})
+	e.fill(h, hook.ActionStartAgent, hook.StartsPerHour)
 	e.terminate(e.agentWith("rate", auto))
-	if r := e.lastRun(h); r.Status != hook.RunBlocked || !strings.Contains(r.Message, "last hour") {
+	r := e.lastRun(h)
+	if r.Status != hook.RunBlocked || !strings.Contains(r.Message, "at most 10 agents an hour") || !strings.Contains(r.Message, "Chain:") || len(e.agents()) != 1 {
+		t.Fatalf("run = %+v, %d agents", r, len(e.agents()))
+	}
+	// Another hook is not held back by it, and the owner's own agents never count.
+	other := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionStartAgent, Options: hook.Options{Task: "Other.", Provider: "f", Model: "m1"}})
+	e.terminate(e.agentWith("rate 2", auto))
+	if r := e.lastRun(other); r.Status != hook.RunOK {
 		t.Fatalf("run = %+v", r)
+	}
+}
+
+// ---- message an agent ---------------------------------------------------------------------
+
+func TestMessageAnAgentFromTheHook(t *testing.T) {
+	e := setup(t)
+	b := e.agentWith("the one to tell", auto)
+	h := e.save(hook.SaveRequest{Event: hook.ProviderLimitReached, Action: hook.ActionMessageAgent,
+		Options: hook.Options{Message: "$XHAOS_EVENT: $XHAOS_DATA_PROVIDER ran out.", Target: hook.TargetAgent, TargetAgent: b.ID}})
+	e.emit(hook.ProviderLimitReached, 0, map[string]any{"provider": "f"})
+	r := e.lastRun(h)
+	if r.Status != hook.RunOK || !strings.Contains(r.Message, fmt.Sprintf("agent #%d", b.ID)) {
+		t.Fatalf("run = %+v", r)
+	}
+	var body string
+	for end := 0; end < 100 && body == ""; end++ {
+		e.mu.Lock()
+		for _, l := range e.log {
+			if strings.HasPrefix(l, "agent.message ") && strings.Contains(l, `"hookName":"`+h.Name+`"`) {
+				body = l
+			}
+		}
+		e.mu.Unlock()
+		sleepMs(10)
+	}
+	for _, want := range []string{`provider.limit_reached: f ran out.`, `"from":"owner"`, fmt.Sprintf(`"hookId":%d`, h.ID), `"hookDepth":1`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("the message lacks %s:\n%s", want, body)
+		}
+	}
+	e.wait(b.ID, agent.StatusComplete) // it was woken and answered
+	e.flush()
+	if got := e.agents()[b.ID]; got.HookDepth != 1 || got.StartedByHook != 0 {
+		t.Fatalf("agent = %+v", got)
+	}
+}
+
+func TestMessageTheParent(t *testing.T) {
+	e := setup(t)
+	parent := e.agentWith("the parent", auto)
+	child, err := e.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "child", WorkspaceID: ws, ParentID: parent.ID, Title: "child", Provider: "f", Model: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := e.save(hook.SaveRequest{Event: hook.AgentCompleted, Action: hook.ActionMessageAgent,
+		Options: hook.Options{Message: "Your helper #$XHAOS_AGENT is done.", Target: hook.TargetParent}})
+	e.emit(hook.AgentCompleted, child.ID, nil)
+	var sent hook.Run
+	for _, r := range e.runsOf(h) {
+		if r.AgentID == child.ID {
+			sent = r
+		}
+	}
+	if sent.Status != hook.RunOK || !strings.Contains(sent.Message, fmt.Sprintf("agent #%d", parent.ID)) {
+		t.Fatalf("runs = %+v", e.runsOf(h))
+	}
+	// An agent without a parent has nobody to tell, and an event without an agent neither.
+	e.emit(hook.AgentCompleted, parent.ID, nil)
+	var none hook.Run
+	for _, r := range e.runsOf(h) {
+		if r.AgentID == parent.ID && r.Status == hook.RunSkipped {
+			none = r
+		}
+	}
+	if !strings.Contains(none.Message, "no parent") {
+		t.Fatalf("runs = %+v", e.runsOf(h))
+	}
+}
+
+func TestAMessageLoopStopsThreeDeep(t *testing.T) {
+	e := setup(t)
+	h := e.save(hook.SaveRequest{Event: hook.AgentCompleted, Action: hook.ActionMessageAgent, Options: hook.Options{Message: "Anything more?"}})
+	a := e.agentWith("talkative", auto)
+	// Each answer completes the agent again, which fires the hook again.
+	for end := 0; end < 400 && len(e.runsOf(h)) < hook.MaxDepth+1; end++ {
+		e.flush()
+		sleepMs(20)
+	}
+	e.wait(a.ID, agent.StatusComplete)
+	e.flush()
+	sleepMs(200)
+	e.flush()
+	var ok, blocked []hook.Run
+	for _, r := range e.runsOf(h) {
+		switch r.Status {
+		case hook.RunOK:
+			ok = append(ok, r)
+		case hook.RunBlocked:
+			blocked = append(blocked, r)
+		}
+	}
+	if len(ok) != hook.MaxDepth || len(blocked) != 1 {
+		t.Fatalf("ok %d, blocked %d: %+v", len(ok), len(blocked), e.runsOf(h))
+	}
+	for _, want := range []string{"Not sent", "Rule:", "3 deep", "Chain:", fmt.Sprintf("#%d → hook “%s” → #%d", a.ID, h.Name, a.ID)} {
+		if !strings.Contains(blocked[0].Message, want) {
+			t.Fatalf("message lacks %q:\n%s", want, blocked[0].Message)
+		}
+	}
+	// The owner speaking to it starts the count again.
+	if got := e.agents()[a.ID]; got.HookDepth != hook.MaxDepth {
+		t.Fatalf("depth = %d", got.HookDepth)
+	}
+	if _, err := e.s.Agents.Message(agent.MessageRequest{IdempotencyKey: "owner", WorkspaceID: ws, AgentIDs: []int64{a.ID}, Body: "Carry on."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.agents()[a.ID]; got.HookDepth != 0 || got.HookChain != "" {
+		t.Fatalf("agent = %+v", got)
+	}
+}
+
+func TestMessagesAreCappedPerHourPerHook(t *testing.T) {
+	e := setup(t)
+	b := e.agentWith("target", auto)
+	h := e.save(hook.SaveRequest{Event: hook.ProviderUsage, Action: hook.ActionMessageAgent,
+		Options: hook.Options{Message: "ping", Target: hook.TargetAgent, TargetAgent: b.ID}})
+	e.fill(h, hook.ActionMessageAgent, hook.MessagesPerHour-1)
+	e.emit(hook.ProviderUsage, 0, map[string]any{"provider": "f"})
+	if r := e.lastRun(h); r.Status != hook.RunOK {
+		t.Fatalf("the last allowed message: %+v", r)
+	}
+	e.wait(b.ID, agent.StatusComplete)
+	e.emit(hook.ProviderUsage, 0, map[string]any{"provider": "f"})
+	r := e.lastRun(h)
+	if r.Status != hook.RunBlocked || !strings.Contains(r.Message, "at most 30 messages an hour") || !strings.Contains(r.Message, fmt.Sprintf("→ #%d", b.ID)) {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
+func TestAHookNeverMessagesTheAgentItJustStarted(t *testing.T) {
+	e := setup(t)
+	e.agentWith("one", auto)
+	victim := e.agentWith("two", auto)
+	next := victim.ID + 1 // the agent the start hook is about to make
+	start := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionStartAgent, Options: hook.Options{Task: "Fresh.", Provider: "f", Model: "m1"}})
+	tell := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionMessageAgent,
+		Options: hook.Options{Message: "Welcome.", Target: hook.TargetAgent, TargetAgent: next}})
+	e.terminate(victim)
+	if r := e.lastRun(start); r.Status != hook.RunOK {
+		t.Fatalf("start = %+v", r)
+	}
+	r := e.lastRun(tell)
+	if r.Status != hook.RunBlocked || !strings.Contains(r.Message, "never messages an agent a hook just started from the same event") {
+		t.Fatalf("message = %+v", r)
+	}
+	// From another event it may.
+	e.terminate(e.agentWith("three", auto))
+	if r := e.lastRun(tell); r.Status != hook.RunOK && r.Status != hook.RunBlocked {
+		t.Fatalf("message = %+v", r)
 	}
 }
 
