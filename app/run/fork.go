@@ -88,7 +88,10 @@ func BriefFork(source agent.Agent, at int64, history []agent.MessageData) (agent
 	body := fmt.Sprintf("This agent was forked from #%d at event %d and started brief: the last %d messages are shown in full; %d messages before them are left out (anything older is in the summary above, if there is one). Use history_search to find them (scope self reaches #%d's history up to the fork point) and history_read to read around a hit.",
 		source.ID, at, len(conv)-cut, cut-from, source.ID)
 	if last != nil {
-		body = last.Body + "\n\n" + body
+		body = stripAttachmentLine(last.Body) + "\n\n" + body
 	}
+	// The files line goes last, written from the log like compact's, so the
+	// next compaction can strip it without taking this note with it.
+	body += attachmentLine(conv[:cut])
 	return agent.MessageData{From: agent.FromCompaction, Body: body, Covers: cut, Seen: len(conv)}, true
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/attachment"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/policy"
 	"github.com/devark28/xhaos/app/provider"
@@ -232,5 +233,39 @@ func TestForkPromptPointsToTheWorktreeConvention(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: feature-branch\ndescription: Start a feature branch in its own git worktree.\n---\nSteps."), 0o644)
 	if got := system("skill"); !strings.Contains(got, `load the skill "feature-branch" with skill_read`) {
 		t.Fatalf("skill: %q", got)
+	}
+}
+
+// A brief record keeps the files line compact writes (from the log, last in
+// the body), so the next compaction strips only that line and not the note.
+func TestBriefForkListsAttachedFilesLast(t *testing.T) {
+	src := agent.Agent{ID: 3}
+	old := "earlier summary\n\nAttached files you can still read with read_attachment (name, id): old.txt (f0)"
+	history := []agent.MessageData{
+		{From: agent.FromOwner, Body: "q0", Attachments: []attachment.Ref{{ID: "f0", Name: "old.txt", Type: "text/plain"}}},
+		{From: agent.FromAgent, Body: "a0", Seen: 1},
+		{From: agent.FromCompaction, Body: old, Covers: 2, Seen: 2},
+	}
+	for i := 1; i < 20; i++ {
+		m := agent.MessageData{From: agent.FromOwner, Body: fmt.Sprintf("q%d", i)}
+		if i == 3 {
+			m.Attachments = []attachment.Ref{{ID: "f3", Name: "notes.md", Type: "text/markdown"}}
+		}
+		history = append(history, m, agent.MessageData{From: agent.FromAgent, Body: fmt.Sprintf("a%d", i), Seen: 2*i + 1})
+	}
+	rec, ok := run.BriefFork(src, 99, history)
+	if !ok {
+		t.Fatal("no brief record")
+	}
+	mark := "\n\nAttached files you can still read with read_attachment (name, id): "
+	i := strings.LastIndex(rec.Body, mark)
+	if i < 0 || strings.Count(rec.Body, mark) != 1 {
+		t.Fatalf("files line missing or doubled:\n%s", rec.Body)
+	}
+	if got := rec.Body[i+len(mark):]; got != "old.txt (f0); notes.md (f3)" {
+		t.Fatalf("files line = %q", got)
+	}
+	if !strings.Contains(rec.Body[:i], "earlier summary") || !strings.Contains(rec.Body[:i], "history_search") {
+		t.Fatalf("summary or note not before the files line:\n%s", rec.Body)
 	}
 }
