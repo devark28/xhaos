@@ -514,9 +514,11 @@ func (s *Service) WorkspaceIndex(workspaceID string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// Index is the memory part of an agent's system prompt: the workspace
-// memories, its own private notes, and a subagent's parent's notes.
-func (s *Service) Index(workspaceID string, a agent.Agent) string {
+// index is the memory part of an agent's system prompt: the workspace
+// memories, its own private notes, and a subagent's parent's notes. It is not
+// exported on the Service, which the page can call; the runner reaches it
+// through Tools.Index.
+func (s *Service) index(workspaceID string, a agent.Agent) string {
 	var b strings.Builder
 	b.WriteString(s.WorkspaceIndex(workspaceID))
 	own, _ := s.notesOf(workspaceID, a.ID)
@@ -561,6 +563,9 @@ type Tools struct{ s *Service }
 // NewTools is the agent-side toolset (a function, not a method, so binding
 // Service to the page does not expose it).
 func NewTools(s *Service) *Tools { return &Tools{s: s} }
+
+// Index is the memory part of the agent's system prompt (see Service.index).
+func (t *Tools) Index(workspaceID string, a agent.Agent) string { return t.s.index(workspaceID, a) }
 
 var effects = map[string]string{
 	"memory_list": tool.Read, "memory_read": tool.Read,

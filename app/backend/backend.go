@@ -305,8 +305,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	channels := channel.NewService(db, agents, store, opts.Publish)
 	memories := memory.NewService(db, opts.Publish)
 	memories.Emit = hooks.Emit
-	runner.Memories = memories.Index
-	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memory.NewTools(memories)}
+	memoryTools := memory.NewTools(memories)
+	runner.Memories = memoryTools.Index
+	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memoryTools}
 	side := btw.NewService(agents, providers)
 	side.Usage = counter
 	side.Context = func(ws string) string {
