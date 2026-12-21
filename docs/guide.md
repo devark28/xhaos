@@ -193,7 +193,7 @@ Settings → Skills holds skills in Claude Code's format (a `SKILL.md` with a na
 
 ## Hooks
 
-Settings → Hooks runs an action when an agent is created, completes, waits, is terminated or has been idle a while: a command you approve once (and the scripts it names, by content), or the built-in cleaner of build caches in the worktrees the agent created; nothing is on until you add it. A third action, Set environment variables, adds NAME=value lines (they may use `$XHAOS_PROJECT_CACHE`, `$XHAOS_AGENT`…) to the agent's commands as each one starts, which is how a project's worktrees share one build cache; it runs nothing and needs no approval. Settings → Build caches holds the cleaner's folder list and a size limit for a project's cache folders. See [docs/hooks.md](hooks.md).
+Settings → Hooks runs an action when an agent is created, completes, waits, is terminated or has been idle a while: a command you approve once (and the scripts it names, by content), or the built-in cleaner of build caches in the worktrees the agent created; nothing is on until you add it. Settings → Command environment is not a hook: it holds NAME=value lines (they may use `$XHAOS_PROJECT_CACHE`, `$XHAOS_AGENT`…) that every command of an agent gets as it starts, for every project or for one, which is how a project's worktrees share one build cache. Settings → Build caches holds the cleaner's folder list and a size limit for a project's cache folders. See [docs/hooks.md](hooks.md).
 
 ## Dangerously allow
 
