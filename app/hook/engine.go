@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,6 +41,14 @@ type Engine struct {
 	ProjectRoot func(workspaceID string, projectID int64) (string, error)
 	// Now is the clock (tests).
 	Now func() time.Time
+	// Actions starts agents and moves them (the start_agent and switch_model
+	// actions); Models says which models exist; Webhook is the client that
+	// calls a notify hook's webhook (it must refuse private addresses, see
+	// web.Client); BaseURL is the server's public address, for links to agents.
+	Actions Actions
+	Models  Models
+	Webhook *http.Client
+	BaseURL string
 	// Live, when set, is told whenever a run is logged or an event stored
 	// (see Notice: the page reloads its first page, only while it is shown).
 	Live Notifier
@@ -576,6 +585,12 @@ func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
 		status, msg, freed = e.cleanCaches(ctx, h, ev)
 	case ActionCommand:
 		status, msg = e.command(ctx, h, ev)
+	case ActionNotify:
+		status, msg = e.notify(ctx, h, ev)
+	case ActionStartAgent:
+		status, msg = e.startAgent(h, ev)
+	case ActionSwitchModel:
+		status, msg = e.switchModel(h, ev)
 	default:
 		msg = "unknown action " + h.Action
 	}

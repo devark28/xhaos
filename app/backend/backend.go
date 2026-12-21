@@ -29,6 +29,7 @@ import (
 	"github.com/devark28/xhaos/app/tool"
 	"github.com/devark28/xhaos/app/usage"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -83,6 +84,9 @@ type Options struct {
 	// cannot be added); NodeLive gets nodes' live changes (package node).
 	NodeURL  string
 	NodeLive node.Notifier
+	// HookWebhook calls the webhooks of notify hooks (nil: web.Client, which
+	// refuses local and private addresses). Tests give one that allows them.
+	HookWebhook *http.Client
 	// HookLive hears that a hook run was logged or an event stored (hook.Notice).
 	HookLive hook.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
@@ -419,6 +423,12 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	commandEnv.ProjectCache = runner.Sandbox.ProjectCache
 	runner.CommandEnv = commandEnv.For
 	hooks.Live = opts.HookLive
+	hooks.Actions = agents
+	hooks.Models = hookModels{providers: providers, limits: limits}
+	hooks.BaseURL = opts.NodeURL
+	if hooks.Webhook = opts.HookWebhook; hooks.Webhook == nil {
+		hooks.Webhook = web.Client(false)
+	}
 	runner.OnTool = hooks.OnTool
 	runner.Worktrees = func(ws string, id int64) []string {
 		wt, err := hook.Worktrees(db, ws, id)
