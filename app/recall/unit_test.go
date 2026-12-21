@@ -99,6 +99,23 @@ func TestClientPrefixesQueries(t *testing.T) {
 	if inputs[0][0] != "a" || !strings.HasPrefix(inputs[1][0], "Represent this sentence") {
 		t.Fatalf("inputs %q", inputs)
 	}
+
+	// The default model, CodeRankEmbed: its card's query instruction, and
+	// passages (code) as they are.
+	inputs = nil
+	c = NewClient(srv.URL, DefaultModel)
+	if c.Model() != "CodeRankEmbed" {
+		t.Fatalf("default model %q", c.Model())
+	}
+	if _, err := c.Embed(context.Background(), []string{"func bar(n int) int"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Embed(context.Background(), []string{"nth fibonacci number"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if inputs[0][0] != "func bar(n int) int" || inputs[1][0] != "Represent this query for searching relevant code: nth fibonacci number" {
+		t.Fatalf("CodeRankEmbed inputs %q", inputs)
+	}
 }
 
 // A text longer than the model's context (llama-server refuses the whole

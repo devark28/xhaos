@@ -40,6 +40,7 @@ import (
 	"github.com/devark28/xhaos/app/llm/claudecli"
 	"github.com/devark28/xhaos/app/localhttp"
 	"github.com/devark28/xhaos/app/node"
+	"github.com/devark28/xhaos/app/recall"
 	"github.com/devark28/xhaos/app/run"
 	"github.com/devark28/xhaos/app/sandbox"
 	"github.com/devark28/xhaos/app/serve"
@@ -100,7 +101,7 @@ func main() {
 	maxArtifact := flag.Int64("artifact-max-file", 0, "largest file one agent can save in its artifact tray, in bytes (default 25 MiB)")
 	maxArtifacts := flag.Int64("artifact-max-agent", 0, "most bytes one agent's artifact tray can hold in all (default 250 MiB); the owner frees space by deleting entries")
 	recallURL := flag.String("recall-url", "", "history search's embedding model, a llama-server started with --embedding: a Unix socket, unix:/run/xhaos-recall/recall.sock, or a base URL (optional; without it history_search matches by keyword only)")
-	recallModel := flag.String("recall-model", "bge-small-en-v1.5", "the embedding model -recall-url runs; vectors of another model are dropped and made again")
+	recallModel := flag.String("recall-model", recall.DefaultModel, "the embedding model -recall-url runs; vectors of another model are dropped and made again")
 	recallBackfill := flag.Bool("recall-backfill", false, "also embed the history from before history search was first enabled (keyword search covers it anyway; embedding it takes CPU for hours)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()

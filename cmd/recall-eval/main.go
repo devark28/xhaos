@@ -102,7 +102,7 @@ var from = map[string]string{"owner": agent.FromOwner, "agent": agent.FromAgent,
 func main() {
 	corpusPath := flag.String("corpus", "cmd/recall-eval/testdata/synthetic.json", "the corpus (README.md)")
 	url := flag.String("url", "", "llama-server --embedding base URL (or unix:/path.sock); empty: keyword only")
-	model := flag.String("model", "bge-small-en-v1.5", "the model the server runs (recall.Models names its prefixes)")
+	model := flag.String("model", recall.DefaultModel, "the model the server runs (recall.Models names its prefixes)")
 	jsonOut := flag.String("json", "", "append the result as one JSON line to this file")
 	events := flag.String("events", "", "a folder of event-log exports (<agent>.jsonl): real histories, loaded instead of the corpus's agents; their messages are named <agent>:<seq>")
 	cachePath := flag.String("cache", "", "a file keeping embeddings between runs (per model: name it after the model); embed time then counts only what was new")

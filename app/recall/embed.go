@@ -30,8 +30,16 @@ type Model struct {
 	DocPrefix   string // in front of a passage
 }
 
+// DefaultModel is the embedding model a server runs unless told otherwise
+// (-recall-model): agent histories are mostly code (commands, writes, tool
+// output), and of the models tried it is the one that finds code asked for
+// by what it does. docs/recall.md has the evaluation.
+const DefaultModel = "CodeRankEmbed"
+
 // Models are the embedding models recall knows; others run with no prefix.
-// The evaluation that chose the default is in docs/recall.md.
+// A query prefix is what the model's card says to put before a search
+// query (CodeRankEmbed's: "Represent this query for searching relevant
+// code: "); passages go in as they are.
 var Models = map[string]Model{
 	"bge-small-en-v1.5":            {Name: "bge-small-en-v1.5", QueryPrefix: "Represent this sentence for searching relevant passages: "},
 	"jina-embeddings-v2-base-code": {Name: "jina-embeddings-v2-base-code"},
