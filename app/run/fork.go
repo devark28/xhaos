@@ -12,18 +12,48 @@ import (
 // ForkPrompt tells a fork what it is (package agent, fork.go): whose history
 // it starts with, that what was in flight is not its own, where to find how
 // to make its own worktree, and what it did not inherit. worktree is
-// worktreeGuide's sentence.
+// worktreeGuide's sentence; theirs are the worktrees its sources created,
+// which it must leave alone.
 //
 // How to make a worktree is not left to the inherited history: the brief
 // that said so may have been compacted away. It points to a durable source
 // instead.
-func ForkPrompt(a agent.Agent, worktree string) string {
+func ForkPrompt(a agent.Agent, worktree string, theirs []string) string {
+	if len(theirs) > 0 {
+		worktree += fmt.Sprintf(" These worktrees belong to the agents you were forked from; do not write in them: %s.", strings.Join(theirs, ", "))
+	}
 	return fmt.Sprintf("You are a fork of agent #%[1]d: your conversation up to event %[2]d is #%[1]d's, and #%[1]d keeps running on its own. "+
 		"Anything #%[1]d had in flight belongs to #%[1]d: such calls show as not run here; do not repeat them, and do not answer #%[1]d's channels or questions for it. "+
 		"Before you change any file, make your own branch and git worktree, and never write in #%[1]d's worktree or branch. %[3]s "+
 		"Grants were not inherited (secrets, nodes, dangerously allow): ask the user for any you need. "+
 		"Older turns, including any lost to compaction, can be found with history_search and read with history_read.",
 		a.ForkOf, a.ForkSeq, worktree)
+}
+
+// sourceWorktrees lists the worktrees every agent a's history comes from
+// created (its source, the source's source...), each once, oldest agent last.
+func (r *Runner) sourceWorktrees(ws string, a agent.Agent) []string {
+	if r.Worktrees == nil {
+		return nil
+	}
+	segs, err := r.agents.Lineage(ws, a.ID)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range segs {
+		if s[0] == a.ID {
+			continue
+		}
+		for _, w := range r.Worktrees(ws, s[0]) {
+			if !seen[w] {
+				seen[w] = true
+				out = append(out, w)
+			}
+		}
+	}
+	return out
 }
 
 // conventionFiles are where a project documents how its agents work.

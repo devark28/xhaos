@@ -418,6 +418,13 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	hooks.Sandbox = runner.Sandbox
 	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
+	runner.Worktrees = func(ws string, id int64) []string {
+		wt, err := hook.Worktrees(db, ws, id)
+		if err != nil {
+			slog.Warn("fork: source worktrees", "agent", id, "err", err)
+		}
+		return wt
+	}
 	catalog.More = func() []tool.Info {
 		all := append(append(append(append(runner.Catalog(), secret.NewTools(secrets).Catalog()...), skill.NewTools(skills).Catalog()...), append(web.NewTools(webs).Catalog(), channels.Tools().Catalog()...)...), append(append(memory.NewTools(memories).Catalog(), boardTools.Catalog()...), append(nodeTools.Catalog(), recallTools.Catalog()...)...)...)
 		return append(all, trayTools.Catalog()...)

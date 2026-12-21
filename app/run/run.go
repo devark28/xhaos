@@ -93,6 +93,9 @@ type Runner struct {
 	// Skills lists skills in the system prompt and gives bash calls their
 	// folders (package skill).
 	Skills *skill.Service
+	// Worktrees, when set, lists the git worktrees an agent created (package
+	// hook records them), so a fork is told which are its sources'.
+	Worktrees func(workspaceID string, agentID int64) []string
 	// Secrets and Egress give bash calls secrets, in a sealed environment
 	// whose network goes through the proxy (package secret, egress).
 	Secrets *secret.Sealer
@@ -693,7 +696,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			system = p.System(a)
 		}
 		if a.ForkOf != 0 {
-			system += "\n\n" + ForkPrompt(a, r.worktreeGuide(ws, a, root))
+			system += "\n\n" + ForkPrompt(a, r.worktreeGuide(ws, a, root), r.sourceWorktrees(ws, a))
 		}
 		if r.Memories != nil {
 			system += "\n\n" + r.Memories(ws)

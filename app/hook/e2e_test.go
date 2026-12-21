@@ -37,8 +37,9 @@ func TestMain(m *testing.M) {
 
 // model runs a script per prompt: the calls of the first reply, then "done".
 type model struct {
-	mu    sync.Mutex
-	calls map[string][]llm.ToolCall
+	mu      sync.Mutex
+	calls   map[string][]llm.ToolCall
+	systems []string // each turn's system prompt
 }
 
 func (*model) Kind() string { return "fake" }
@@ -48,6 +49,7 @@ func (m *model) Stream(_ context.Context, _ llm.Credentials, t llm.Turn, onDelta
 	}
 	m.mu.Lock()
 	calls := m.calls[strings.TrimSpace(t.Messages[0].Text)]
+	m.systems = append(m.systems, t.System)
 	m.mu.Unlock()
 	replies := 0
 	for _, msg := range t.Messages {
@@ -676,6 +678,50 @@ func TestEventsAreEmittedInOrder(t *testing.T) {
 	}
 	if last.AgentID != a.ID || last.ProjectID != e.proj.ID || last.ProjectRoot != e.root || len(last.Paths.Worktrees) != 1 || last.Paths.Worktrees[0] != filepath.Join(e.root, ".worktrees/ev") {
 		t.Fatalf("terminated event = %+v", last)
+	}
+}
+
+// A fork gets agent.forked after its agent.created, naming its source, the
+// fork point and the worktrees the source made; its prompt names them too,
+// so it does not write there.
+func TestForkIsAnEventAndIsToldItsSourcesWorktrees(t *testing.T) {
+	e := setup(t)
+	var mu sync.Mutex
+	var forked []hook.Event
+	e.s.HookEngine.Subscribe(func(ev hook.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.Kind == hook.AgentForked {
+			forked = append(forked, ev)
+		}
+	})
+	src := e.agentWith("source agent", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b src .worktrees/src"}))
+	e.flush()
+	e.m.mu.Lock()
+	e.m.calls["fork task"] = nil
+	e.m.mu.Unlock()
+	f, err := e.s.Agents.Fork(agent.ForkRequest{IdempotencyKey: "fork", WorkspaceID: ws, SourceID: src.ID, Prompt: "fork task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.wait(f.ID, agent.StatusComplete)
+	e.flush()
+	wt := filepath.Join(e.root, ".worktrees/src")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(forked) != 1 {
+		t.Fatalf("agent.forked events = %+v", forked)
+	}
+	ev := forked[0]
+	srcWT, _ := ev.Data["sourceWorktrees"].([]string)
+	if ev.AgentID != f.ID || ev.Data["source"] != src.ID || ev.Data["forkSeq"] != f.ForkSeq || f.ForkSeq == 0 || len(srcWT) != 1 || srcWT[0] != wt {
+		t.Fatalf("agent.forked = %+v", ev)
+	}
+	e.m.mu.Lock()
+	defer e.m.mu.Unlock()
+	last := e.m.systems[len(e.m.systems)-1]
+	if !strings.Contains(last, "fork of agent #") || !strings.Contains(last, "do not write in them: "+wt+".") {
+		t.Fatalf("the fork's prompt does not name its source's worktree:\n%s", last)
 	}
 }
 
