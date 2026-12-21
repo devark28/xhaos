@@ -273,7 +273,7 @@ func TestTextTurnStreamsAndMapsUsage(t *testing.T) {
 		t.Error("the OpenAI API key reached Codex")
 	}
 	ts := params(expect(t, msgs, "thread/start"))
-	if ts["baseInstructions"] != "be brief" || ts["sandbox"] != "read-only" || ts["approvalPolicy"] != "never" || ts["ephemeral"] != true {
+	if ts["baseInstructions"] != "be brief\n\n"+sandboxNote || ts["sandbox"] != "read-only" || ts["approvalPolicy"] != "never" || ts["ephemeral"] != true {
 		t.Errorf("thread/start %v", ts)
 	}
 	dt := ts["dynamicTools"].([]any)
@@ -562,5 +562,19 @@ func TestToolResultImageIsAnImageInput(t *testing.T) {
 	}
 	if got := strings.Join(kinds, " "); !strings.Contains(got, "function_call_output message:input_image") {
 		t.Errorf("items = %s", got)
+	}
+}
+
+func TestCodexIsToldItsSandboxIsNotItsLimit(t *testing.T) {
+	// Agent #346 refused to write through Xhaos's tools because Codex reported
+	// a read-only sandbox and the correction came only in the conversation.
+	if got := withSandboxNote(""); got != sandboxNote {
+		t.Errorf("no system prompt: %q", got)
+	}
+	if got := withSandboxNote("sys"); !strings.HasPrefix(got, "sys\n\n") || !strings.HasSuffix(got, sandboxNote) {
+		t.Errorf("with a system prompt: %q", got)
+	}
+	if !strings.Contains(sandboxNote, "read-only") || !strings.Contains(sandboxNote, "real permissions") {
+		t.Error("the note no longer says what the sandbox is and where the real limit is")
 	}
 }
