@@ -29,19 +29,34 @@
 # Environment (mostly for testing): XHAOS_VERSION, XHAOS_BASE_URL (where
 # release archives are downloaded from), XHAOS_MODEL_BASE (the dictation
 # model's folder), XHAOS_LLAMA_BASE (where the llama.cpp release tarball is
-# downloaded from), XHAOS_CLASSIFIER_MODEL_BASE (the classifier model's folder).
+# downloaded from), XHAOS_CLASSIFIER_MODEL_BASE (the classifier model's folder),
+# XHAOS_TEST_ROOT (a folder standing for / for the files Xhaos's service uses;
+# only for scripts/test-install.sh).
+#
+# Xhaos's service file is written from /etc/xhaos/install.conf. Settings found
+# in it that install.conf lacks (it was edited by hand) are kept: the ones the
+# installer knows are saved to install.conf, the others are carried over and saved as EXTRA_ARGS and
+# EXTRA_UNIT_LINES, with a warning. A change shows a diff first, and the old
+# file is kept as xhaos.service.bak-YYYYMMDD-HHMMSS.
 # The dictation part also runs the speech model as a warm service on a private
 # Unix socket (xhaos-dictation.service, /run/xhaos-dictation); Xhaos sends takes there.
 # Checksums are pinned in this file: a download from elsewhere must match them.
 set -eu
 
 REPO=devark28/xhaos
-BIN=/usr/local/bin/xhaos
-HOME_DIR=/var/lib/xhaos
+R=${XHAOS_TEST_ROOT:-}
+BIN=$R/usr/local/bin/xhaos
+HOME_DIR=$R/var/lib/xhaos
 DATA=$HOME_DIR/data
-CONF_DIR=/etc/xhaos
+CONF_DIR=$R/etc/xhaos
 CONF=$CONF_DIR/install.conf
-UNIT=/etc/systemd/system/xhaos.service
+UNIT=$R/etc/systemd/system/xhaos.service
+# The SHA-256 of the service file as this installer last wrote it: a file that
+# differs was edited by hand since.
+UNIT_SUM=$CONF_DIR/xhaos.service.sha256
+STAMP=$(date +%Y%m%d-%H%M%S)
+NL='
+'
 MARK="# Managed by the Xhaos installer (install.sh). Change settings in $CONF and re-run it."
 BASE_URL=${XHAOS_BASE_URL:-https://github.com/$REPO/releases/download}
 VERSION=${XHAOS_VERSION:-latest}
@@ -73,6 +88,12 @@ say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
+
+case $R in
+  "") ;;
+  /?*) [ -d "$R" ] || die "XHAOS_TEST_ROOT is not a folder: $R" ;;
+  *) die "XHAOS_TEST_ROOT must be an absolute path" ;;
+esac
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -152,7 +173,7 @@ curl --help all 2>/dev/null | grep -q -- --retry-all-errors && RETRY="$RETRY --r
 # shellcheck disable=SC2086
 dl() { curl $RETRY "$@"; }
 SYSTEMD=no
-[ -d /run/systemd/system ] && has systemctl && SYSTEMD=yes
+[ -d "$R/run/systemd/system" ] && has systemctl && SYSTEMD=yes
 APT=no
 has apt-get && APT=yes
 
@@ -177,14 +198,17 @@ CLS_MODEL=$CLS/models/$CLS_MODEL_FILE
 # place (an "allow" from the classifier).
 CLS_RUN=/run/xhaos-classifier
 CLS_SOCK=$CLS_RUN/classifier.sock
-CLS_UNIT=/etc/systemd/system/xhaos-classifier.service
+CLS_UNIT=$R/etc/systemd/system/xhaos-classifier.service
 # The warm dictation service: the speech model loaded once, on a Unix socket.
 DICT_RUN=/run/xhaos-dictation
 DICT_SOCK=$DICT_RUN/dictation.sock
-DICT_UNIT=/etc/systemd/system/xhaos-dictation.service
+DICT_UNIT=$R/etc/systemd/system/xhaos-dictation.service
 
 # Settings kept between runs (written back at the end).
 PROJECTS="" PUBLIC_HOST="" TRUSTED_PROXY="" LISTEN=127.0.0.1 PORT=5180 NODE_URL=""
+# Kept from hand edits of the service file: more flags for ExecStart (in its
+# syntax), and more lines, one per line, as "[Section] Key=value".
+EXTRA_ARGS="" EXTRA_UNIT_LINES=""
 DEVTOOLS=no FLUTTER=no BROWSERS=no PODMAN=no DICTATION=no CLASSIFIER=no DICTATION_SERVICE=""
 # SAVED_PARTS lists the optional parts whose setting the settings file holds
 # (",classifier,"): a saved choice, yes or no, wins over --yes and the prompts.
@@ -217,6 +241,124 @@ else
   has podman && has docker-compose && PODMAN=yes
   xtest -x "$DICT/venv/bin/python" && xtest -f "$MODEL_DIR/model.bin" && DICTATION=yes && DICTATION_SERVICE=yes
   xtest -x "$LLAMA_DIR/llama-server" && xtest -f "$CLS_MODEL" && CLASSIFIER=yes
+fi
+conf_has() { grep -q "^$1=" "$CONF" 2>/dev/null; }
+
+# ---- what Xhaos's service file has now ---------------------------------------------
+# An update once dropped -public-host and -trusted-proxy that had been added
+# to the service file by hand (install.conf had neither), and the domain
+# answered 403. So the service file is read before it is rewritten.
+
+# unit_lines FILE: the file's settings as "[Section] Key=value", one per line,
+# without comments and blank lines, continued lines (ending in \) joined.
+unit_lines() {
+  awk '
+    { sub(/\r$/, ""); l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l) }
+    !cont && (l == "" || l ~ /^[#;]/) { next }
+    !cont && l ~ /^\[.*\]$/ { sec = l; next }
+    cont && l ~ /^[#;]/ { next }
+    { if (cont) buf = buf " " l; else { buf = l; sub(/[ \t]*=[ \t]*/, "=", buf) } }
+    buf ~ /\\$/ { sub(/[ \t]*\\$/, "", buf); cont = 1; next }
+    { print sec " " buf; cont = 0 }
+    END { if (cont) print sec " " buf }
+  ' sec="[]" "$1"
+}
+
+# exec_items: the ExecStart value on stdin as its program (first line), then
+# its arguments, a flag with its value on one line ("-public-host x"), each
+# as written (quotes kept; systemd's quoting rules).
+exec_items() {
+  awk '{
+    s = $0; n = length(s); tok = ""; q = ""; k = 0; on = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (q != "") {
+        tok = tok c
+        if (c == "\\" && q == "\"" && i < n) { i++; tok = tok substr(s, i, 1) }
+        else if (c == q) q = ""
+        continue
+      }
+      if (c == " " || c == "\t") { if (on) { t[++k] = tok; tok = ""; on = 0 }; continue }
+      on = 1; tok = tok c
+      if (c == "\"" || c == "\047") q = c
+      else if (c == "\\" && i < n) { i++; tok = tok substr(s, i, 1) }
+    }
+    if (on) t[++k] = tok
+    print t[1]
+    for (i = 2; i <= k; i++) {
+      if (t[i] ~ /^--?[A-Za-z]/ && t[i] !~ /=/ && t[i] !~ /^--?(verbose|version)$/ && i < k && t[i+1] !~ /^-/) { print t[i] " " t[i+1]; i++ }
+      else print t[i]
+    }
+  }'
+}
+
+# unq VALUE: VALUE without one pair of outer quotes.
+unq() {
+  case $1 in
+    \"*\") k_v=${1#\"}; k_v=${k_v%\"} ;;
+    \'*\') k_v=${1#\'}; k_v=${k_v%\'} ;;
+    *) k_v=$1 ;;
+  esac
+  printf '%s' "$k_v"
+}
+# item_name ITEM: a flag's name ("-public-host x" and "--public-host=x": public-host).
+item_name() { k_n=${1#-}; k_n=${k_n#-}; k_n=${k_n%%[ =]*}; printf '%s' "$k_n"; }
+# item_value ITEM: its value, unquoted (empty for a flag alone).
+item_value() {
+  k_f=${1%% *}
+  case $k_f in
+    *=*) unq "${1#*=}" ;;
+    *) if [ "$k_f" != "$1" ]; then unq "${1#* }"; fi ;;
+  esac
+}
+# unit_flag NAME: the value the service file gives -NAME (the last one).
+unit_flag() {
+  k_r=""
+  while IFS= read -r k_it; do
+    if [ "$(item_name "$k_it")" = "$1" ]; then k_r=$(item_value "$k_it"); fi
+  done <"$TMP/old.items"
+  printf '%s' "$k_r"
+}
+# env_assign VALUE: an Environment= value as NAME=value, when it holds one.
+env_assign() { k_a=$(unq "$1"); case $k_a in *" "*) ;; *=*) printf '%s' "$k_a" ;; esac; }
+# unit_env NAME: the value the service file gives the environment variable NAME.
+unit_env() {
+  k_r=""
+  sed -n 's/^\[Service\] Environment=//p' "$TMP/old.lines" >"$TMP/old.env"
+  while IFS= read -r k_e; do
+    k_a=$(env_assign "$k_e")
+    case $k_a in "$1="*) k_r=${k_a#"$1="} ;; esac
+  done <"$TMP/old.env"
+  printf '%s' "$k_r"
+}
+# unit_paths: the folders in the service file's ReadWritePaths, but Xhaos's own.
+unit_paths() {
+  sed -n 's/^\[Service\] ReadWritePaths=//p' "$TMP/old.lines" | tr '\t' ' ' | tr ' ' '\n' | grep '^/' | grep -vxF "$HOME_DIR" | tr '\n' ' ' | sed 's/ $//'
+}
+# adopt VAR LABEL VALUE DEFAULT: the service file gives LABEL VALUE. Saved as
+# VAR when install.conf leaves VAR at its DEFAULT; install.conf's otherwise.
+adopt() {
+  k_c=""; eval "k_c=\${$1}"
+  if [ -z "$3" ] || [ "$k_c" = "$3" ]; then return 0; fi
+  if [ "$k_c" = "$4" ]; then
+    eval "$1=\$3"
+    say "Kept $2$3 from $UNIT; saved to $CONF ($1)."
+  else
+    say "Warning: $UNIT has $2$3, but $CONF has $1='$k_c': the service gets $CONF's."
+  fi
+}
+
+# The service file's kind: none (not there), hand (written by hand), managed
+# (as this installer last wrote it), or edited (written by the installer, then
+# edited by hand, or written by an installer from before $UNIT_SUM).
+UNIT_KIND=none
+if [ -f "$UNIT" ]; then
+  if ! grep -qF "$MARK" "$UNIT"; then UNIT_KIND=hand
+  elif [ -r "$CONF" ] && [ "$(cat "$UNIT_SUM" 2>/dev/null)" = "$(sha256sum <"$UNIT" | cut -c1-64)" ]; then UNIT_KIND=managed
+  else UNIT_KIND=edited
+  fi
+  unit_lines "$UNIT" >"$TMP/old.lines"
+  sed -n 's/^\[Service\] ExecStart=//p' "$TMP/old.lines" | tail -n 1 | exec_items | sed 1d >"$TMP/old.items"
 fi
 
 # ---- the release -----------------------------------------------------------
@@ -261,11 +403,34 @@ if ! id xhaos >/dev/null 2>&1; then
   say "Created the xhaos user (home $HOME_DIR)."
 fi
 run install -d -m 700 -o xhaos -g xhaos "$HOME_DIR" "$DATA"
-if [ -z "$PROJECTS" ]; then
-  # An existing hand-made unit tells where projects live; else ask.
-  found=""
-  [ -r "$UNIT" ] && found=$(sed -n 's/^ReadWritePaths=//p' "$UNIT" | tr ' ' '\n' | grep -v "^$HOME_DIR\$" | tr '\n' ' ' | sed 's/ $//')
-  PROJECTS=$(prompt "Where will your projects live (folders, space-separated)?" "${found:-/srv/projects}")
+# The service file tells where projects live, when install.conf does not.
+if [ "$UNIT_KIND" != none ]; then
+  found=$(unit_paths)
+  if [ -z "$PROJECTS" ] && [ -n "$found" ]; then
+    PROJECTS=$found
+    say "Projects folders: $found (from $UNIT; saved to $CONF)."
+  elif [ "$UNIT_KIND" != managed ]; then
+    for p in $found; do
+      case " $PROJECTS " in
+        *" $p "*) ;;
+        *) PROJECTS="$PROJECTS $p"; say "Kept the projects folder $p from $UNIT (ReadWritePaths); saved to $CONF (PROJECTS)." ;;
+      esac
+    done
+  fi
+fi
+# Settings in a service file edited or written by hand.
+if [ "$UNIT_KIND" = hand ] || [ "$UNIT_KIND" = edited ]; then
+  adopt PUBLIC_HOST "-public-host " "$(unit_flag public-host)" ""
+  adopt TRUSTED_PROXY "-trusted-proxy " "$(unit_flag trusted-proxy)" ""
+  adopt NODE_URL "-node-url " "$(unit_flag node-url)" ""
+  adopt LISTEN "WAILS_SERVER_HOST=" "$(unit_env WAILS_SERVER_HOST)" 127.0.0.1
+  adopt PORT "WAILS_SERVER_PORT=" "$(unit_env WAILS_SERVER_PORT)" 5180
+fi
+# Asked on a first install only (or a binary with neither settings nor a
+# service file): an update keeps what install.conf and the service file say,
+# even none.
+if [ -z "$PROJECTS" ] && { [ "$FIRST" = yes ] || { [ "$UNIT_KIND" = none ] && ! conf_has PROJECTS; }; }; then
+  PROJECTS=$(prompt "Where will your projects live (folders, space-separated)?" "$R/srv/projects")
 fi
 for dir in $PROJECTS; do
   if [ ! -d "$dir" ]; then run install -d -m 755 -o xhaos -g xhaos "$dir"; say "Created $dir for projects."; fi
@@ -571,6 +736,8 @@ if [ "$DICTATION" = yes ]; then sync_stt; fi
 
 step "The service"
 run install -d -m 755 "$CONF_DIR"
+# q VALUE: VALUE quoted for the settings file (a shell file).
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # conf_part PART VALUE NAME: the settings line of an optional part. An undecided
 # part gets no line unless it is yes, so the next run asks about it again.
 conf_part() {
@@ -579,9 +746,130 @@ conf_part() {
   esac
   printf "%s='%s'\n" "$3" "$2"
 }
+
+# Never a folder sandboxed commands can write (the cache's Flutter is one):
+# the server would run what a command planted there. Commands find Flutter
+# on their own PATH (the sandbox adds it).
+path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# extra_lines SECTION: the kept lines of that section ("[Service]").
+extra_lines() {
+  [ -n "$EXTRA_UNIT_LINES" ] || return 0
+  printf '%s\n' "$EXTRA_UNIT_LINES" | while IFS= read -r k_e; do
+    case $k_e in "$1 "*) printf '%s\n' "${k_e#"$1 "}" ;; esac
+  done
+}
+# extra_sections: kept lines of sections the installer does not write.
+extra_sections() {
+  [ -n "$EXTRA_UNIT_LINES" ] || return 0
+  printf '%s\n' "$EXTRA_UNIT_LINES" | sed -n 's/^\(\[[^]]*\]\) .*/\1/p' | awk '!seen[$0]++' | while IFS= read -r k_s; do
+    case $k_s in "[Unit]"|"[Service]"|"[Install]") continue ;; esac
+    printf '\n%s\n' "$k_s"
+    extra_lines "$k_s"
+  done
+}
+# build_unit: Xhaos's service file, in $TMP/xhaos.service (and its flags in $flags).
+build_unit() {
+  flags="-db $DATA/xhaos.db -sandbox on"
+  [ -n "$PUBLIC_HOST" ] && flags="$flags -public-host $PUBLIC_HOST"
+  [ -n "$TRUSTED_PROXY" ] && flags="$flags -trusted-proxy $TRUSTED_PROXY"
+  [ -n "$NODE_URL" ] && flags="$flags -node-url $NODE_URL"
+  if [ "$DICTATION" = yes ]; then
+    flags="$flags -dictation-cmd $DICT/venv/bin/python -dictation-model $MODEL_DIR -dictation-args \"$DICT/stt.py {wav} --model {model} --language={language} --prompt={prompt}\""
+  fi
+  [ "$WARM" = yes ] && flags="$flags -dictation-url unix:$DICT_SOCK"
+  [ "$CLASSIFIER" = yes ] && flags="$flags -classifier-url unix:$CLS_SOCK"
+  [ -n "$EXTRA_ARGS" ] && flags="$flags $EXTRA_ARGS"
+  {
+    printf '%s\n' "$MARK"
+    printf '[Unit]\nDescription=Xhaos agent workspace\nAfter=network-online.target\nWants=network-online.target\n'
+    # Wanted, not required: Xhaos starts even if the classifier fails (commands then ask).
+    [ "$CLASSIFIER" = yes ] && printf 'Wants=xhaos-classifier.service\nAfter=xhaos-classifier.service\n'
+    [ "$WARM" = yes ] && printf 'Wants=xhaos-dictation.service\nAfter=xhaos-dictation.service\n'
+    extra_lines "[Unit]"
+    printf '\n'
+    printf '[Service]\nUser=xhaos\nGroup=xhaos\nWorkingDirectory=%s\nUMask=0002\n' "$HOME_DIR"
+    printf 'Environment=WAILS_SERVER_HOST=%s\nEnvironment=WAILS_SERVER_PORT=%s\nEnvironment=PATH=%s\n' "$LISTEN" "$PORT" "$path"
+    [ "$DEVTOOLS" = yes ] && printf 'Environment=RUSTUP_HOME=/opt/rust/rustup\n'
+    printf 'ExecStart=%s %s\nRestart=on-failure\n' "$BIN" "$flags"
+    printf '# Hardening that leaves the sandbox working.\nProtectSystem=strict\nReadWritePaths=%s %s\n' "$HOME_DIR" "$PROJECTS"
+    printf 'PrivateTmp=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\n'
+    extra_lines "[Service]"
+    printf '\n[Install]\nWantedBy=multi-user.target\n'
+    extra_lines "[Install]"
+    extra_sections
+  } >"$TMP/xhaos.service"
+}
+
+# installer_item ITEM: a flag this installer (or an older one) writes itself,
+# from the optional parts; it follows them, so it is not kept on its own.
+installer_item() {
+  case "$(item_name "$1") $(item_value "$1")" in
+    "db $DATA/xhaos.db"|"sandbox on"|"dictation-cmd $DICT/venv/bin/python"|"dictation-model $MODEL_DIR"|\
+    "dictation-args $DICT/stt.py {wav} --model {model} --language={language} --prompt={prompt}"|\
+    "dictation-url unix:$DICT_SOCK"|"dictation-url http://127.0.0.1:8190"|\
+    "classifier-url unix:$CLS_SOCK"|"classifier-url http://127.0.0.1:8189") return 0 ;;
+  esac
+  return 1
+}
+# installer_line LINE: a line this installer (or an older one) writes itself.
+installer_line() {
+  case $1 in
+    "[Unit] Description=Xhaos agent workspace"|"[Unit] After=network-online.target"|"[Unit] Wants=network-online.target"|\
+    "[Unit] Wants=xhaos-classifier.service"|"[Unit] After=xhaos-classifier.service"|\
+    "[Unit] Wants=xhaos-dictation.service"|"[Unit] After=xhaos-dictation.service"|\
+    "[Service] User=xhaos"|"[Service] Group=xhaos"|"[Service] WorkingDirectory=$HOME_DIR"|"[Service] UMask=0002"|\
+    "[Service] Environment=PATH=$path"|"[Service] Environment=PATH=$path:$DATA/sandbox/flutter/bin"|\
+    "[Service] Environment=RUSTUP_HOME=/opt/rust/rustup"|"[Service] Restart=on-failure"|"[Service] ProtectSystem=strict"|\
+    "[Service] PrivateTmp=yes"|"[Service] ProtectKernelTunables=yes"|"[Service] ProtectControlGroups=yes"|\
+    "[Service] RestrictSUIDSGID=yes"|"[Install] WantedBy=multi-user.target") return 0 ;;
+  esac
+  return 1
+}
+# keep_hand_edits: what the service file has that the new one would drop, and
+# that is no setting of the installer's, is kept: flags in EXTRA_ARGS (after
+# the installer's, in their order), lines in EXTRA_UNIT_LINES (at the end of
+# their section), both saved in install.conf.
+keep_hand_edits() {
+  unit_lines "$TMP/xhaos.service" >"$TMP/new.lines"
+  sed -n 's/^\[Service\] ExecStart=//p' "$TMP/new.lines" | tail -n 1 | exec_items | sed 1d >"$TMP/new.items"
+  k_kept=no
+  while IFS= read -r k_it; do
+    if grep -qxF -e "$k_it" "$TMP/new.items"; then continue; fi
+    case $(item_name "$k_it") in public-host|trusted-proxy|node-url) continue ;; esac
+    if installer_item "$k_it"; then continue; fi
+    EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }$k_it"; k_kept=yes
+    say "Warning: kept $k_it in Xhaos's flags: $UNIT has it, and the installer does not set it. Saved to $CONF (EXTRA_ARGS)."
+  done <"$TMP/old.items"
+  while IFS= read -r k_l; do
+    k_sec="${k_l%%] *}]" k_body=${k_l#*] }
+    case $k_body in
+      ExecStart=*) continue ;;
+      ReadWritePaths=*)
+        # Its folders are projects folders (above); anything else is kept.
+        k_odd=$(printf '%s\n' "${k_body#ReadWritePaths=}" | tr '\t' ' ' | tr ' ' '\n' | grep -v '^/' | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')
+        [ -n "$k_odd" ] || continue
+        k_body="ReadWritePaths=$k_odd" k_l="$k_sec ReadWritePaths=$k_odd" ;;
+      Environment=*)
+        case $(env_assign "${k_body#Environment=}") in WAILS_SERVER_HOST=*|WAILS_SERVER_PORT=*) continue ;; esac ;;
+    esac
+    if grep -qxF -e "$k_l" "$TMP/new.lines"; then continue; fi
+    if installer_line "$k_l"; then continue; fi
+    if [ "$k_sec" = "[]" ]; then say "Warning: dropped $k_body from $UNIT: it is outside any [Section]."; continue; fi
+    EXTRA_UNIT_LINES="${EXTRA_UNIT_LINES:+$EXTRA_UNIT_LINES$NL}$k_l"; k_kept=yes
+    say "Warning: kept the line $k_body in $k_sec: $UNIT has it, and the installer does not write it. Saved to $CONF (EXTRA_UNIT_LINES)."
+  done <"$TMP/old.lines"
+  if [ "$k_kept" = yes ]; then
+    say "(Edit EXTRA_ARGS and EXTRA_UNIT_LINES in $CONF to change or drop them.)"
+    build_unit
+  fi
+}
+
+build_unit
+if [ "$UNIT_KIND" = hand ] || [ "$UNIT_KIND" = edited ]; then keep_hand_edits; fi
+
 {
   printf '# Xhaos installer settings: edit, then re-run install.sh to apply.\n'
-  printf "PROJECTS='%s'\nPUBLIC_HOST='%s'\nTRUSTED_PROXY='%s'\nLISTEN='%s'\nPORT='%s'\n" "$PROJECTS" "$PUBLIC_HOST" "$TRUSTED_PROXY" "$LISTEN" "$PORT"
+  printf 'PROJECTS=%s\nPUBLIC_HOST=%s\nTRUSTED_PROXY=%s\nLISTEN=%s\nPORT=%s\n' "$(q "$PROJECTS")" "$(q "$PUBLIC_HOST")" "$(q "$TRUSTED_PROXY")" "$(q "$LISTEN")" "$(q "$PORT")"
   conf_part devtools "$DEVTOOLS" DEVTOOLS
   conf_part flutter "$FLUTTER" FLUTTER
   conf_part browsers "$BROWSERS" BROWSERS
@@ -590,37 +878,38 @@ conf_part() {
   conf_part classifier "$CLASSIFIER" CLASSIFIER
   printf "DICTATION_SERVICE='%s'\n" "$DICTATION_SERVICE"
   printf '# The public HTTPS address nodes connect to (docs/nodes.md); empty: https:// and PUBLIC_HOST.\n'
-  printf "NODE_URL='%s'\n" "$NODE_URL"
+  printf 'NODE_URL=%s\n' "$(q "$NODE_URL")"
+  printf '# More flags for Xhaos (ExecStart syntax), and more lines for its service file, one per\n'
+  printf '# line as "[Section] Key=value"; hand edits of the service file are kept here.\n'
+  printf 'EXTRA_ARGS=%s\nEXTRA_UNIT_LINES=%s\n' "$(q "$EXTRA_ARGS")" "$(q "$EXTRA_UNIT_LINES")"
 } > "$TMP/install.conf"
 run install -m 644 "$TMP/install.conf" "$CONF"
 
-flags="-db $DATA/xhaos.db -sandbox on"
-[ -n "$PUBLIC_HOST" ] && flags="$flags -public-host $PUBLIC_HOST"
-[ -n "$TRUSTED_PROXY" ] && flags="$flags -trusted-proxy $TRUSTED_PROXY"
-[ -n "$NODE_URL" ] && flags="$flags -node-url $NODE_URL"
-if [ "$DICTATION" = yes ]; then
-  flags="$flags -dictation-cmd $DICT/venv/bin/python -dictation-model $MODEL_DIR -dictation-args \"$DICT/stt.py {wav} --model {model} --language={language} --prompt={prompt}\""
-fi
-[ "$WARM" = yes ] && flags="$flags -dictation-url unix:$DICT_SOCK"
-[ "$CLASSIFIER" = yes ] && flags="$flags -classifier-url unix:$CLS_SOCK"
-# Never a folder sandboxed commands can write (the cache's Flutter is one):
-# the server would run what a command planted there. Commands find Flutter
-# on their own PATH (the sandbox adds it).
-path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-{
-  printf '%s\n' "$MARK"
-  printf '[Unit]\nDescription=Xhaos agent workspace\nAfter=network-online.target\nWants=network-online.target\n'
-  # Wanted, not required: Xhaos starts even if the classifier fails (commands then ask).
-  [ "$CLASSIFIER" = yes ] && printf 'Wants=xhaos-classifier.service\nAfter=xhaos-classifier.service\n'
-  [ "$WARM" = yes ] && printf 'Wants=xhaos-dictation.service\nAfter=xhaos-dictation.service\n'
-  printf '\n'
-  printf '[Service]\nUser=xhaos\nGroup=xhaos\nWorkingDirectory=%s\nUMask=0002\n' "$HOME_DIR"
-  printf 'Environment=WAILS_SERVER_HOST=%s\nEnvironment=WAILS_SERVER_PORT=%s\nEnvironment=PATH=%s\n' "$LISTEN" "$PORT" "$path"
-  [ "$DEVTOOLS" = yes ] && printf 'Environment=RUSTUP_HOME=/opt/rust/rustup\n'
-  printf 'ExecStart=%s %s\nRestart=on-failure\n' "$BIN" "$flags"
-  printf '# Hardening that leaves the sandbox working.\nProtectSystem=strict\nReadWritePaths=%s %s\n' "$HOME_DIR" "$PROJECTS"
-  printf 'PrivateTmp=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\n\n[Install]\nWantedBy=multi-user.target\n'
-} > "$TMP/xhaos.service"
+# show_diff OLD NEW: what changes in a service file.
+show_diff() {
+  if has diff; then diff -u -L "$1 (now)" -L "$1 (new)" "$1" "$2" | sed 's/^/  /'
+  else say "  (no diff program here; the new file is $2 until it is installed)"
+  fi
+}
+# backup_name NAME: NAME, or NAME-1, NAME-2... when it is taken.
+backup_name() {
+  k_b=$1 k_i=1
+  while [ -e "$k_b" ]; do k_b=$1-$k_i; k_i=$((k_i + 1)); done
+  printf '%s' "$k_b"
+}
+# put_unit NEW DEST: installs a service file of the installer's; a change is
+# shown first, the old file kept beside it. PUT says whether it changed.
+put_unit() {
+  PUT=no
+  if cmp -s "$1" "$2" 2>/dev/null; then return 0; fi
+  if [ -f "$2" ]; then
+    say "Changes to $2:"
+    show_diff "$2" "$1"
+    k_b=$(backup_name "$2.bak-$STAMP")
+    run cp -p "$2" "$k_b"; say "The old one is kept as $k_b."
+  fi
+  run install -m 644 "$1" "$2"; run systemctl daemon-reload; PUT=yes
+}
 
 # The classifier's service, set up before Xhaos's (which wants it).
 if [ "$CLASSIFIER" = yes ]; then
@@ -647,9 +936,8 @@ if [ "$CLASSIFIER" = yes ]; then
   else
     cls_changed=no
     [ -f "$TMP/classifier-changed" ] && cls_changed=yes
-    if ! cmp -s "$TMP/xhaos-classifier.service" "$CLS_UNIT" 2>/dev/null; then
-      run install -m 644 "$TMP/xhaos-classifier.service" "$CLS_UNIT"; run systemctl daemon-reload; cls_changed=yes
-    fi
+    put_unit "$TMP/xhaos-classifier.service" "$CLS_UNIT"
+    [ "$PUT" = no ] || cls_changed=yes
     if ! systemctl is-enabled xhaos-classifier >/dev/null 2>&1 || ! systemctl is-active xhaos-classifier >/dev/null 2>&1; then
       run systemctl enable --now xhaos-classifier; say "Classifier started ($CLS_SOCK; it loads its model in a few seconds)."
     elif [ "$cls_changed" = yes ]; then
@@ -685,9 +973,8 @@ if [ "$WARM" = yes ]; then
   else
     dict_changed=no
     [ -f "$TMP/dictation-changed" ] && dict_changed=yes
-    if ! cmp -s "$TMP/xhaos-dictation.service" "$DICT_UNIT" 2>/dev/null; then
-      run install -m 644 "$TMP/xhaos-dictation.service" "$DICT_UNIT"; run systemctl daemon-reload; dict_changed=yes
-    fi
+    put_unit "$TMP/xhaos-dictation.service" "$DICT_UNIT"
+    [ "$PUT" = no ] || dict_changed=yes
     if ! systemctl is-enabled xhaos-dictation >/dev/null 2>&1 || ! systemctl is-active xhaos-dictation >/dev/null 2>&1; then
       run systemctl enable --now xhaos-dictation; say "Dictation service started ($DICT_SOCK; it loads the speech model in a few seconds)."
     elif [ "$dict_changed" = yes ]; then
@@ -714,13 +1001,25 @@ if [ "$SYSTEMD" = no ]; then
   say "  sudo -u xhaos env WAILS_SERVER_HOST=$LISTEN WAILS_SERVER_PORT=$PORT $BIN $flags"
 else
   UNIT_CHANGED=no
-  if [ -f "$UNIT" ] && ! grep -qF "$MARK" "$UNIT"; then
-    say "$UNIT was written by hand. The installer manages it from now on (settings in $CONF);"
-    say "the old one is kept as $UNIT.bak. Its projects folders were kept: $PROJECTS"
-    if ask "  Replace it with the managed one?" y; then run cp "$UNIT" "$UNIT.bak"; else say "  Kept; the service file is not updated."; UNIT_CHANGED=skip; fi
+  if [ -f "$UNIT" ] && ! cmp -s "$TMP/xhaos.service" "$UNIT"; then
+    say "Changes to $UNIT:"
+    show_diff "$UNIT" "$TMP/xhaos.service"
+    # A changed service file is kept beside it; a hand-made one as .bak.
+    bak=$(backup_name "$UNIT.bak-$STAMP")
+    if [ "$UNIT_KIND" = hand ]; then
+      say "$UNIT was written by hand. The installer manages it from now on (settings in $CONF)."
+      [ -e "$UNIT.bak" ] || bak=$UNIT.bak
+      if ! ask "  Replace it with the managed one?" y; then say "  Kept; the service file is not updated."; UNIT_CHANGED=skip; fi
+    fi
+    if [ "$UNIT_CHANGED" != skip ]; then run cp -p "$UNIT" "$bak"; say "The old one is kept as $bak."; fi
   fi
   if [ "$UNIT_CHANGED" != skip ] && ! cmp -s "$TMP/xhaos.service" "$UNIT" 2>/dev/null; then
     run install -m 644 "$TMP/xhaos.service" "$UNIT"; run systemctl daemon-reload; UNIT_CHANGED=yes
+  fi
+  # What this run wrote, so the next one tells a hand edit from a settings change.
+  if [ "$UNIT_CHANGED" != skip ]; then
+    sha256sum <"$TMP/xhaos.service" | cut -c1-64 >"$TMP/xhaos.service.sha256"
+    cmp -s "$TMP/xhaos.service.sha256" "$UNIT_SUM" 2>/dev/null || run install -m 644 "$TMP/xhaos.service.sha256" "$UNIT_SUM"
   fi
   # The running service may be older than the binary even when this run did not
   # change it (an earlier install that was not restarted): compare the program
