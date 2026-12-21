@@ -86,6 +86,47 @@ Recency at half weight did not hurt and on the full corpus helped (0.87 best wit
 
 Some of the real queries' answer patterns match many messages, which makes them easier than they look. With 26 to 30 queries, one query is 0.03 to 0.04 of recall, so differences of one or two queries are noise.
 
+### Code under meaningless names (the owner's sanity test)
+
+`testdata/code.json` (`gen_code.py`) is an agent writing five well-known algorithms under names that say nothing, with no comment and none of the query words anywhere in the history: Fibonacci as `bar`, quicksort as `x`, retry with exponential backoff as `doIt`, an LRU cache as `box`, binary search as `look`. Around them are other writes (functions from this repository, and look-alikes such as a factorial and a sum of squares), commands and prose. Each algorithm is asked for by name ("fibonacci") and by what it does ("function that returns the nth fibonacci number"). The answer is the write. Keywords cannot find it by design.
+
+The rank of the write, from 1 (– means it is not in the first 20). The order is fibonacci, its description, quicksort, its description, retry, its description, LRU, its description, binary search, its description.
+
+Alone (56 messages, 58 chunks):
+
+| model | mode | ranks | recall@5 |
+|---|---|---|---|
+| keyword only | keyword | – – – – – 5 – 3 – – | 0.20 |
+| bge-small-en-v1.5 | meaning | 8 4 16 4 4 2 1 7 1 3 | 0.70 |
+| bge-small-en-v1.5 | hybrid, defaults | 13 6 – 6 6 4 1 6 2 8 | 0.30 |
+| CodeRankEmbed | meaning | 2 3 8 4 1 1 16 3 1 1 | 0.80 |
+| CodeRankEmbed | hybrid, defaults | 2 3 11 7 2 2 – 3 1 4 | 0.70 |
+| jina-embeddings-v2-base-code | meaning | 12 8 1 1 5 1 1 7 1 1 | 0.70 |
+| jina-embeddings-v2-base-code | hybrid, defaults | – 14 2 5 7 1 1 2 1 3 | 0.70 |
+
+With five of the real histories added to the same project as noise (`-distractors`; 3,724 messages, 6,846 chunks):
+
+| model | mode | ranks | recall@5 |
+|---|---|---|---|
+| keyword only | keyword | – – – – – – – – – – | 0.00 |
+| bge-small-en-v1.5 | meaning, and every hybrid | – – – – – – – – – – | 0.00 |
+| CodeRankEmbed | meaning | 2 3 – 6 – 4 – – 1 1 | 0.50 |
+| CodeRankEmbed | hybrid, no recency (k 10, keyword 0.5) | 2 3 – 7 – 5 – – 2 1 | 0.50 |
+| CodeRankEmbed | hybrid, defaults | 4 5 – 9 – 8 – – 4 1 | 0.40 |
+
+- **"fibonacci" finds `bar` with CodeRankEmbed (rank 2, with and without the noise) and not with bge-small** (rank 8 alone, rank 13 with the defaults, not in the first 20 among real histories). bge-small finds the description query at rank 4 alone, and nothing at all among real histories: real code (matrix maths, shell commands, Go from other projects) outranks every answer. With no embedding cache and a single real history as noise, bge-small already falls to 0.40.
+- The default hybrid does worse than meaning alone here (bge 0.70 to 0.30; CodeRankEmbed 0.80 to 0.70, and 0.50 to 0.40 with noise). The keyword list only adds noise when the words are not in the history, and the recency list pushes the older write down. On the real queries (prose, names) the same settings were the best, so the defaults stay as they are. History search has no mode for the agent to choose meaning only; a "how does X work" query worded only by behaviour is where that would help.
+- The noise is from Xhaos, the teleop station and the uploader, so it is much more like the answers than the synthetic distractors. It is the closer picture of a real workspace.
+
+**What two embedders would cost** (code chunks with CodeRankEmbed, prose with bge-small):
+- **Indexing:** code is most of a history. In the six real histories, bash calls, writes and tool results are 88% of the pieces and about 90% of the text (results alone are 46% and 75%). So nearly everything would go through CodeRankEmbed, which embeds about three times slower (1.1 against 3.4 chunks/s on real data): a backfill of 18,818 chunks takes about five hours instead of one to two. bge-small would add about 10% on top.
+- **Memory:** two llama-servers, about 105 MB plus 176 to 274 MB.
+- **Disk:** CodeRankEmbed's vectors are twice as wide (768 dims). recall.db for the five-agent subset was 20.1 MB with CodeRankEmbed and 16.6 MB with bge-small.
+- **Queries:** each search embeds the query twice, once per model (in parallel; the slower one, CodeRankEmbed at a p50 of about 196 ms, sets the time). It then fuses two meaning lists, since cosines from two models are not on one scale.
+- **Code:** a model per chunk kind, two vector tables or a model column, and two servers to start and watch, each with its own "vectors from another model are dropped" rule.
+
+On the real prose and name queries CodeRankEmbed alone matched bge-small (0.88 each on the subset). So two embedders would buy little over **CodeRankEmbed for everything**, which costs nearly as much indexing time with one server and simpler code. The choice is between bge-small (cheap; misses code asked for by behaviour) and CodeRankEmbed (about three times the indexing CPU and twice the memory; finds half of these). The owner decides. The default stays bge-small until then.
+
 ### The defaults
 
 - `rrfK = 10`, `candidates = 50`, `keywordWeight = 0.5`, `recencyWeight = 0.5` (`app/recall/store.go`).
