@@ -14,6 +14,7 @@ import (
 	"github.com/devark28/xhaos/app/btw"
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/classifier"
+	"github.com/devark28/xhaos/app/cmdenv"
 	"github.com/devark28/xhaos/app/dictation"
 	"github.com/devark28/xhaos/app/hook"
 	"github.com/devark28/xhaos/app/llm/openai"
@@ -133,6 +134,9 @@ type Services struct {
 	Dictation      *dictation.Service
 	Nodes          *node.Service
 	Hooks          *hook.Service
+	// CommandEnv is Settings → Command environment: the variables every
+	// agent command gets.
+	CommandEnv *cmdenv.Service
 	// Timers fire persistent timers (the hooks' "idle for" events; the cron
 	// scheduler can move onto it).
 	Timers *timer.Service
@@ -198,6 +202,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"classifier", classifier.Migrate},
 		{"mcpserver", mcpserver.Migrate},
 		{"timer", timer.Migrate},
+		{"cmdenv", cmdenv.Migrate},
 		{"hook", hook.Migrate},
 		{"limit", limit.Migrate},
 	}
@@ -410,7 +415,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
-	runner.CommandEnv = hooks.CommandEnv
+	commandEnv := cmdenv.NewService(db)
+	commandEnv.ProjectCache = runner.Sandbox.ProjectCache
+	runner.CommandEnv = commandEnv.For
 	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
 	runner.Worktrees = func(ws string, id int64) []string {
@@ -532,6 +539,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Dictation:     dictation.NewService(db, opts.Dictation),
 		Nodes:         nodes,
 		Hooks:         hook.NewService(db, hooks),
+		CommandEnv:    commandEnv,
 		HookEngine:    hooks,
 		Timers:        timers,
 		NodeHub:       nodeHub,

@@ -16,15 +16,15 @@ import (
 
 // A project's cache folders (in the project's cache in the sandbox folder,
 // <data>/sandbox/projects/<project>-<hash>) that the owner points tools at
-// with a "Set environment variables" hook (envhook.go) grow with every branch
+// with Settings → Command environment (package cmdenv) grow with every branch
 // built into them, and nothing else removes anything from them. When a
 // cleanup runs, the folders the owner lists under $XHAOS_PROJECT_CACHE in Settings
 // → Build caches are held to the workspace's cap (Settings.BuildCapGB): the
 // oldest folders go first, until they fit again.
 
 // ProjectCachePrefix starts a cache folder entry that is in the project's
-// cache, not in a worktree: the same $XHAOS_PROJECT_CACHE a "Set environment
-// variables" value uses. ${XHAOS_PROJECT_CACHE} is read too and saved in this form.
+// cache, not in a worktree: the same $XHAOS_PROJECT_CACHE a Command environment
+// value uses. ${XHAOS_PROJECT_CACHE} is read too and saved in this form.
 const ProjectCachePrefix = "$XHAOS_PROJECT_CACHE"
 
 // inProjectCache says whether an entry names a folder in the project's cache,

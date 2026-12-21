@@ -17,6 +17,7 @@ import (
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/apperr"
 	"github.com/devark28/xhaos/app/backend"
+	"github.com/devark28/xhaos/app/cmdenv"
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/hook"
@@ -495,12 +496,15 @@ func projectCache(e *env) string {
 	return sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.ProjectCache(e.root)
 }
 
-func setEnv(e *env, name string, enabled bool, vars ...hook.EnvVar) (hook.Hook, error) {
-	return e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Name: name, Action: hook.ActionSetEnv, Env: vars, Enabled: enabled})
+func setEnvLines(e *env, project int64, lines string) {
+	e.t.Helper()
+	if _, err := e.s.CommandEnv.SetCommandEnvironment(cmdenv.SetRequest{WorkspaceID: ws, ProjectID: project, Lines: lines}); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
-// A new database has no preset: no hook, no folder in the cache list.
-func TestANewInstallHasNoEnvironmentHook(t *testing.T) {
+// A new database has no preset: no hook, no lines, no folder in the cache list.
+func TestANewInstallHasNoCommandEnvironment(t *testing.T) {
 	e := setup(t)
 	set, err := e.s.Hooks.Hooks(ws)
 	if err != nil {
@@ -514,20 +518,44 @@ func TestANewInstallHasNoEnvironmentHook(t *testing.T) {
 			t.Fatalf("a project cache folder is listed by default: %+v", c)
 		}
 	}
+	if o, err := e.s.CommandEnv.CommandEnvironment(ws); err != nil || o.Every != "" || len(o.Projects) != 0 {
+		t.Fatalf("%+v %v", o, err)
+	}
+}
+
+// Hooks are every When × every In × every Action: nothing is held back for a
+// special case (the old "Set environment variables" kind is gone).
+func TestEveryEventTakesEveryAction(t *testing.T) {
+	e := setup(t)
+	for _, k := range hook.Kinds {
+		for _, action := range []string{hook.ActionCommand, hook.ActionCleanCaches} {
+			req := hook.SaveRequest{WorkspaceID: ws, Event: k.Kind, Action: action}
+			if k.Delay {
+				req.AfterSecs = 60
+			}
+			if action == hook.ActionCommand {
+				req.Command = "true"
+			}
+			if _, err := e.s.Hooks.Save(req); err != nil {
+				t.Errorf("%s + %s: %v", k.Kind, action, err)
+			}
+		}
+	}
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: "command.starting", Action: hook.ActionCleanCaches}); err == nil {
+		t.Error("the retired command.starting event was accepted")
+	}
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentCreated, Action: "set_env"}); err == nil {
+		t.Error("the retired set_env action was accepted")
+	}
 }
 
 // The agent's very first command already has the variables: nothing queues.
-func TestSetEnvHookReachesTheAgentsCommands(t *testing.T) {
+func TestCommandEnvironmentReachesTheAgentsCommands(t *testing.T) {
 	for _, v := range []string{"MY_CACHE", "MY_LABEL", "OTHER"} {
 		t.Setenv(v, "") // the server's own values must not decide the test
 	}
 	e := setup(t)
-	h, err := setEnv(e, "", true,
-		hook.EnvVar{Name: "MY_CACHE", Value: "$XHAOS_PROJECT_CACHE/mine"},
-		hook.EnvVar{Name: "MY_LABEL", Value: "a${XHAOS_AGENT}-p$XHAOS_PROJECT-$HOME-$NOPE-${XHAOS_AGENT"})
-	if err != nil || !h.Enabled || h.Event != hook.CommandStarting || h.Name != "Set environment variables: MY_CACHE, MY_LABEL" {
-		t.Fatalf("%+v %v", h, err)
-	}
+	setEnvLines(e, 0, "MY_CACHE=$XHAOS_PROJECT_CACHE/mine\nMY_LABEL=a${XHAOS_AGENT}-p$XHAOS_PROJECT-$HOME-$NOPE-${XHAOS_AGENT")
 	cmd := `printf '[%s][%s]\n' "$MY_CACHE" "$MY_LABEL" >> env.txt; (MY_CACHE=own; printf '<%s>\n' "$MY_CACHE" >> env.txt); env MY_CACHE=x sh -c 'printf "{%s}\n" "$MY_CACHE"' >> env.txt`
 	a := e.agentWith("env agent", auto, call("1", "bash", map[string]any{"command": cmd}))
 	cache := projectCache(e)
@@ -544,23 +572,20 @@ func TestSetEnvHookReachesTheAgentsCommands(t *testing.T) {
 		t.Fatalf("log = %+v", runs)
 	}
 
-	// Another hook, later: for a variable both set, the later hook's value wins.
-	if _, err := setEnv(e, "second", true, hook.EnvVar{Name: "MY_CACHE", Value: "second"}, hook.EnvVar{Name: "OTHER", Value: "$XHAOS_PROJECT_ROOT"}); err != nil {
-		t.Fatal(err)
-	}
+	// The project's own list wins for a name both set; the other names stay.
+	setEnvLines(e, e.proj.ID, "MY_CACHE=second\nOTHER=$XHAOS_PROJECT_ROOT")
 	os.Remove(filepath.Join(e.root, "env.txt"))
-	e.agentWith("env agent two", auto, call("1", "bash", map[string]any{"command": `printf '[%s][%s]' "$MY_CACHE" "$OTHER" > env.txt`}))
-	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); string(got) != "[second]["+e.root+"]" {
-		t.Fatalf("two hooks: %q", got)
+	e.agentWith("env agent two", auto, call("1", "bash", map[string]any{"command": `printf '[%s][%s][%s]' "$MY_CACHE" "$OTHER" "$MY_LABEL" > env.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); !strings.HasPrefix(string(got), "[second]["+e.root+"][a") {
+		t.Fatalf("two lists: %q", got)
 	}
 
-	// Off, a hook adds nothing; on again, it does at the next command.
-	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: false}); err != nil {
-		t.Fatal(err)
-	}
-	e.agentWith("env agent three", auto, call("1", "bash", map[string]any{"command": `printf '[%s]' "$MY_CACHE" > env.txt`}))
-	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); string(got) != "[second]" {
-		t.Fatalf("one hook off: %q", got)
+	// Edited, it applies at the next command; emptied, it adds nothing.
+	setEnvLines(e, e.proj.ID, "")
+	setEnvLines(e, 0, "MY_CACHE=edited")
+	e.agentWith("env agent three", auto, call("1", "bash", map[string]any{"command": `printf '[%s][%s]' "$MY_CACHE" "$MY_LABEL" > env.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); string(got) != "[edited][]" {
+		t.Fatalf("after editing: %q", got)
 	}
 	// Command hooks get the same names as real variables, the cache folder too.
 	e.approvedCommand(hook.AgentTerminated, `printf '%s' "$XHAOS_PROJECT_CACHE" > hookcache.txt`)
@@ -570,46 +595,40 @@ func TestSetEnvHookReachesTheAgentsCommands(t *testing.T) {
 	}
 }
 
-func TestSetEnvHookRefusesWhatWeakensTheSandbox(t *testing.T) {
+func TestCommandEnvironmentRefusesWhatWeakensTheSandbox(t *testing.T) {
 	e := setup(t)
-	ok := hook.EnvVar{Name: "GOOD", Value: "1"}
-	for name, v := range map[string]hook.EnvVar{
-		"PATH": {Name: "PATH", Value: "/x"}, "path lowercase": {Name: "path", Value: "/x"}, "HOME": {Name: "HOME", Value: "/x"}, "TMPDIR": {Name: "TMPDIR", Value: "/x"},
-		"LD_PRELOAD": {Name: "LD_PRELOAD", Value: "/x"}, "DYLD": {Name: "DYLD_INSERT_LIBRARIES", Value: "/x"}, "XHAOS_": {Name: "XHAOS_SANDBOX", Value: "0"},
-		"XHAOS_PROXY": {Name: "XHAOS_PROXY", Value: "x"}, "https proxy": {Name: "HTTPS_PROXY", Value: "x"}, "lowercase proxy": {Name: "no_proxy", Value: ""},
-		"GIT_": {Name: "GIT_CONFIG_GLOBAL", Value: "/x"}, "SSH_": {Name: "SSH_AUTH_SOCK", Value: "/x"}, "BASH_ENV": {Name: "BASH_ENV", Value: "/x"}, "XDG": {Name: "XDG_CACHE_HOME", Value: "/x"},
-		"skill folder": {Name: "SKILL_X", Value: "/x"}, "bad name": {Name: "A-B", Value: "x"}, "equals": {Name: "A=B", Value: "x"}, "empty": {Name: "", Value: "x"},
-		"newline": {Name: "A", Value: "x\ny"}, "nul": {Name: "A", Value: "x\x00"},
-	} {
-		if _, err := setEnv(e, "", true, ok, v); !errors.Is(err, apperr.Invalid) {
-			t.Errorf("%s was accepted (%v)", name, err)
+	for _, line := range []string{"PATH=/x", "path=/x", "HOME=/x", "TMPDIR=/x", "LD_PRELOAD=/x", "DYLD_INSERT_LIBRARIES=/x", "XHAOS_SANDBOX=0", "HTTPS_PROXY=x", "no_proxy=",
+		"GIT_CONFIG_GLOBAL=/x", "SSH_AUTH_SOCK=/x", "BASH_ENV=/x", "XDG_CACHE_HOME=/x", "SKILL_X=/x", "A-B=x", "=x", "just words"} {
+		_, err := e.s.CommandEnv.SetCommandEnvironment(cmdenv.SetRequest{WorkspaceID: ws, Lines: "GOOD=1\n" + line})
+		if !errors.Is(err, apperr.Invalid) {
+			t.Errorf("%q was accepted (%v)", line, err)
 		}
 	}
-	if _, err := setEnv(e, "", true, ok, ok); err == nil {
-		t.Error("a name set twice in one hook was accepted")
+	if _, err := e.s.CommandEnv.SetCommandEnvironment(cmdenv.SetRequest{WorkspaceID: ws, Lines: "A=1\nA=2"}); err == nil {
+		t.Error("a name set twice in one list was accepted")
 	}
-	if _, err := setEnv(e, "", true); err == nil {
-		t.Error("a hook with no variable was accepted")
-	}
-	// Its only event is command.starting; and nothing else can have that event.
-	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentCreated, Action: hook.ActionSetEnv, Env: []hook.EnvVar{ok}, Enabled: true}); err == nil {
-		t.Error("a variables hook on agent.created was accepted")
-	}
-	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.CommandStarting, Action: hook.ActionCleanCaches, Enabled: true}); err == nil {
-		t.Error("cleaning on command.starting was accepted")
-	}
-	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 || len(set.Refused) == 0 || len(set.Variables) == 0 {
-		t.Fatalf("nothing should be saved; the page needs the lists: %+v", set)
+	if o, _ := e.s.CommandEnv.CommandEnvironment(ws); o.Every != "" || len(o.Projects) != 0 {
+		t.Fatalf("nothing should be saved: %+v", o)
 	}
 }
 
-// An upgraded database whose workspace shared the Rust target (the old
-// switch, on unless turned off) gets the equivalent hook, once.
-func TestOldSharedTargetBecomesAHookOnce(t *testing.T) {
+// legacyHook inserts a 0.2.1 "Set environment variables" hook.
+func legacyHook(t *testing.T, e *env, project int64, name string, on bool, vars ...cmdenv.EnvVar) {
+	t.Helper()
+	raw, _ := json.Marshal(vars)
+	if _, err := e.s.DB().Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, action, env, enabled, created_at) VALUES (?, ?, ?, 'command.starting', 'set_env', ?, ?, '2026-12-20 00:00:00')`,
+		ws, project, name, string(raw), map[bool]int{true: 1, false: 0}[on]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An upgrade from 0.2.0: the workspace shared the Rust target (the old
+// switch, on unless turned off) and now has the equivalent line, once.
+func TestOldSharedTargetBecomesALineOnce(t *testing.T) {
 	e := setup(t)
 	db := e.s.DB()
 	old := func(share int) {
-		for _, q := range []string{`DELETE FROM hooks`, `DELETE FROM hook_settings`, `DELETE FROM hook_migrations`} {
+		for _, q := range []string{`DELETE FROM hooks`, `DELETE FROM hook_settings`, `DELETE FROM hook_migrations`, `DELETE FROM command_env`} {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatal(err)
 			}
@@ -628,12 +647,12 @@ func TestOldSharedTargetBecomesAHookOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(set.Hooks) != 1 {
-		t.Fatalf("hooks = %+v", set.Hooks)
+	if len(set.Hooks) != 0 {
+		t.Fatalf("a hook was made: %+v", set.Hooks)
 	}
-	h := set.Hooks[0]
-	if !h.Enabled || h.Action != hook.ActionSetEnv || h.Event != hook.CommandStarting || h.ProjectID != 0 || len(h.Env) != 1 || h.Env[0] != (hook.EnvVar{Name: "CARGO_TARGET_DIR", Value: "$XHAOS_PROJECT_CACHE/cargo-target"}) {
-		t.Fatalf("hook = %+v", h)
+	o, _ := e.s.CommandEnv.CommandEnvironment(ws)
+	if o.Every != "# Share one build folder per project\nCARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target" || len(o.Projects) != 0 {
+		t.Fatalf("lines = %+v", o)
 	}
 	if set.Settings.BuildCapGB != 30 || len(set.Settings.Caches) != len(hook.DefaultCaches)+1 || set.Settings.Caches[len(hook.DefaultCaches)].Path != "$XHAOS_PROJECT_CACHE/cargo-target" {
 		t.Fatalf("settings = %+v", set.Settings)
@@ -644,23 +663,84 @@ func TestOldSharedTargetBecomesAHookOnce(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(e.root, "target.txt")); string(got) != projectCache(e)+"/cargo-target" {
 		t.Fatalf("CARGO_TARGET_DIR = %q", got)
 	}
-	// Deleting it is final.
-	if err := e.s.Hooks.Delete(hook.DeleteRequest{WorkspaceID: ws, ID: h.ID}); err != nil {
-		t.Fatal(err)
-	}
+	// Deleting the lines is final.
+	setEnvLines(e, 0, "")
 	if err := hook.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 {
-		t.Fatalf("it came back: %+v", set.Hooks)
+	if o, _ := e.s.CommandEnv.CommandEnvironment(ws); o.Every != "" {
+		t.Fatalf("it came back: %+v", o)
 	}
 	// A workspace that had turned sharing off gets nothing, and keeps its cap.
 	old(0)
 	if err := hook.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 || set.Settings.BuildCapGB != 30 || len(set.Settings.Caches) != len(hook.DefaultCaches) {
-		t.Fatalf("switch off: %+v", set)
+	o, _ = e.s.CommandEnv.CommandEnvironment(ws)
+	if set, _ := e.s.Hooks.Hooks(ws); o.Every != "" || len(set.Hooks) != 0 || set.Settings.BuildCapGB != 30 || len(set.Settings.Caches) != len(hook.DefaultCaches) {
+		t.Fatalf("switch off: %+v %+v", o, set)
+	}
+}
+
+// An upgrade from 0.2.1: its set_env hooks (the one that came from the switch
+// too) become lines with the scope they had, and are deleted.
+func TestEnvironmentHooksBecomeLinesOnUpgrade(t *testing.T) {
+	e := setup(t)
+	db := e.s.DB()
+	for _, q := range []string{`DELETE FROM hooks`, `DELETE FROM hook_settings`, `DELETE FROM hook_migrations`, `DELETE FROM command_env`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 0.2.1 had already moved the switch over: that migration is recorded.
+	if _, err := db.Exec(`INSERT INTO hook_migrations (name) VALUES ('set-env-from-shared-target')`); err != nil {
+		t.Fatal(err)
+	}
+	legacyHook(t, e, 0, "Share one build folder per project", true, cmdenv.EnvVar{Name: "CARGO_TARGET_DIR", Value: "$XHAOS_PROJECT_CACHE/cargo-target"})
+	legacyHook(t, e, 0, "Mine", true, cmdenv.EnvVar{Name: "UV_CACHE_DIR", Value: "$XHAOS_PROJECT_CACHE/uv"}, cmdenv.EnvVar{Name: "CARGO_TARGET_DIR", Value: "/mnt/target"})
+	legacyHook(t, e, 0, "Switched off", false, cmdenv.EnvVar{Name: "CCACHE_DIR", Value: "/mnt/ccache"})
+	legacyHook(t, e, e.proj.ID, "Only here", true, cmdenv.EnvVar{Name: "RUSTFLAGS", Value: "-C debuginfo=0"})
+	// A hook of another action stays.
+	if _, err := db.Exec(`INSERT INTO hooks (workspace_id, name, event, action, created_at) VALUES (?, 'Clean', 'agent.completed', 'clean_caches', '2026-12-20 00:00:00')`, ws); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := hook.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, _ := e.s.Hooks.Hooks(ws)
+	if len(set.Hooks) != 1 || set.Hooks[0].Action != hook.ActionCleanCaches {
+		t.Fatalf("hooks = %+v", set.Hooks)
+	}
+	o, _ := e.s.CommandEnv.CommandEnvironment(ws)
+	wantEvery := strings.Join([]string{
+		"# Share one build folder per project",
+		"# CARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target   (replaced by a later hook)",
+		"# Mine",
+		"UV_CACHE_DIR=$XHAOS_PROJECT_CACHE/uv",
+		"CARGO_TARGET_DIR=/mnt/target",
+		"# Switched off (it was off)",
+		"# CCACHE_DIR=/mnt/ccache",
+	}, "\n")
+	// The lines read back as before: the later hook won, the off one adds nothing.
+	if o.Every != wantEvery {
+		t.Fatalf("every project:\n%s\nwant:\n%s", o.Every, wantEvery)
+	}
+	if len(o.Projects) != 1 || o.Projects[0].ProjectID != e.proj.ID || o.Projects[0].Lines != "# Only here\nRUSTFLAGS=-C debuginfo=0" {
+		t.Fatalf("project lists = %+v", o.Projects)
+	}
+	for _, t2 := range []string{o.Every, o.Projects[0].Lines} {
+		if _, err := cmdenv.Parse(t2); err != nil {
+			t.Fatalf("migrated text does not parse: %v", err)
+		}
+	}
+	t.Setenv("CARGO_TARGET_DIR", "")
+	t.Setenv("RUSTFLAGS", "")
+	t.Setenv("CCACHE_DIR", "")
+	e.agentWith("upgraded", auto, call("1", "bash", map[string]any{"command": `printf '[%s][%s][%s][%s]' "$CARGO_TARGET_DIR" "$UV_CACHE_DIR" "$RUSTFLAGS" "$CCACHE_DIR" > up.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "up.txt")); string(got) != "[/mnt/target]["+projectCache(e)+"/uv][-C debuginfo=0][]" {
+		t.Fatalf("commands see %q", got)
 	}
 }
 

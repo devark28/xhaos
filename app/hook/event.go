@@ -79,9 +79,7 @@
 // A hook names one action. "command" runs a shell command the owner
 // approved when saving it (see Hook.Command). "clean_caches" removes build
 // caches from the worktrees the agent created (see clean.go). Both write
-// their outcome to the run log. "set_env" adds environment variables to the
-// agent's commands (see envhook.go); it runs when a command starts, not from
-// the queue, and logs nothing (one line per command would drown the log).
+// their outcome to the run log.
 package hook
 
 import (
@@ -108,12 +106,6 @@ const (
 	// disk). Data: path (the new worktree), repo (the project's folder it
 	// belongs to), agent (the agent's number); Paths.Worktrees is [path].
 	WorktreeCreated = "worktree.created"
-
-	// CommandStarting is not emitted to the engine's queue like the others:
-	// Xhaos itself evaluates it, in the call that builds an agent's shell
-	// command, for the "Set environment variables" hooks (envhook.go). It
-	// is the only event such a hook has, and they are its only hooks.
-	CommandStarting = "command.starting"
 
 	// Memory kinds: what happens to agents' notes (package memory). Their data
 	// carries ids and the writer, never the note's text.
@@ -148,7 +140,6 @@ var Kinds = []KindInfo{
 	{AgentForked, "An agent is forked", false},
 	{WorktreeCreated, "An agent creates a git worktree", false},
 	{AgentCompacted, "An agent's conversation is compacted", false},
-	{CommandStarting, "An agent's command starts", false},
 	{AgentQuestionAnswered, "You answer an agent's question", false},
 	{MemorySaved, "An agent saves a private note", false},
 	{MemorySuggested, "An agent suggests an edit to a workspace memory", false},
