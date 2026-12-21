@@ -22,6 +22,7 @@
 //	agent.completed          a turn ended with its answer (status complete)
 //	agent.terminated         the owner ended it for good (and its subagents)
 //	agent.question_answered  the owner answered its ask_user question (Data.call)
+//	worktree.created         an agent made a git worktree (Data.path, repo, agent)
 //	agent.idle               it has rested (completed, paused or idle) for
 //	                         Data.after seconds; a timer event, see below
 //
@@ -39,6 +40,14 @@
 //	                        resetsAt, message)
 //	provider.limit_reset    a limit's reset time passed; a timer event
 //	                        (Data: provider, window)
+//
+// The memory kinds come from package memory through Engine.Emit (Data: id,
+// source; memory.suggested adds replaces, the workspace memory the edit is
+// for; memory.saved adds suggest when the agent asked the owner to share it):
+//
+//	memory.saved       an agent saved a private note
+//	memory.suggested   an agent proposed an edit to a workspace memory
+//	memory.shared      the owner shared an agent's note with the workspace
 //
 // An agent that is completed is not finished: the owner may send a follow-up.
 // Cleaning on agent.completed would throw a cache away just before it is
@@ -70,7 +79,9 @@
 // A hook names one action. "command" runs a shell command the owner
 // approved when saving it (see Hook.Command). "clean_caches" removes build
 // caches from the worktrees the agent created (see clean.go). Both write
-// their outcome to the run log.
+// their outcome to the run log. "set_env" adds environment variables to the
+// agent's commands (see envhook.go); it runs when a command starts, not from
+// the queue, and logs nothing (one line per command would drown the log).
 package hook
 
 import (
@@ -91,6 +102,24 @@ const (
 	AgentTerminated       = "agent.terminated"
 	AgentQuestionAnswered = "agent.question_answered"
 	AgentIdle             = "agent.idle"
+
+	// WorktreeCreated: an agent's command created a git worktree (the engine
+	// sees `git worktree add` in its bash calls and checks the folder on
+	// disk). Data: path (the new worktree), repo (the project's folder it
+	// belongs to), agent (the agent's number); Paths.Worktrees is [path].
+	WorktreeCreated = "worktree.created"
+
+	// CommandStarting is not emitted to the engine's queue like the others:
+	// Xhaos itself evaluates it, in the call that builds an agent's shell
+	// command, for the "Set environment variables" hooks (envhook.go). It
+	// is the only event such a hook has, and they are its only hooks.
+	CommandStarting = "command.starting"
+
+	// Memory kinds: what happens to agents' notes (package memory). Their data
+	// carries ids and the writer, never the note's text.
+	MemorySaved     = "memory.saved"
+	MemoryShared    = "memory.shared"
+	MemorySuggested = "memory.suggested"
 
 	// Provider kinds: what model providers report (package limit).
 	ProviderUsage        = "provider.usage"
@@ -117,8 +146,13 @@ var Kinds = []KindInfo{
 	{AgentStarted, "An agent starts a turn", false},
 	{AgentCreated, "An agent is created", false},
 	{AgentForked, "An agent is forked", false},
+	{WorktreeCreated, "An agent creates a git worktree", false},
 	{AgentCompacted, "An agent's conversation is compacted", false},
+	{CommandStarting, "An agent's command starts", false},
 	{AgentQuestionAnswered, "You answer an agent's question", false},
+	{MemorySaved, "An agent saves a private note", false},
+	{MemorySuggested, "An agent suggests an edit to a workspace memory", false},
+	{MemoryShared, "You share an agent's note with the workspace", false},
 	{ProviderLimitReached, "A provider's usage limit is reached", false},
 	{ProviderLimitWarning, "A provider's usage limit is nearly reached", false},
 	{ProviderLimitReset, "A provider's usage limit resets", false},

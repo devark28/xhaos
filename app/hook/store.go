@@ -18,6 +18,10 @@ import (
 const (
 	ActionCommand     = "command"
 	ActionCleanCaches = "clean_caches"
+	// ActionSetEnv adds environment variables to the agent's commands (see
+	// envhook.go). It runs nothing, so it needs no approval, and its only
+	// event is CommandStarting.
+	ActionSetEnv = "set_env"
 )
 
 // Run statuses.
@@ -42,7 +46,9 @@ type Hook struct {
 	AfterSecs int64  `json:"afterSecs,omitempty"`
 	Action    string `json:"action"`
 	Command   string `json:"command,omitempty"`
-	Enabled   bool   `json:"enabled"`
+	// Env is what a "Set environment variables" hook adds (see EnvVar).
+	Env     []EnvVar `json:"env,omitempty"`
+	Enabled bool     `json:"enabled"`
 	// Approved: the owner approved this very command (a command hook never
 	// runs otherwise, and its Enabled is false until then). Changing the
 	// command clears it and turns the hook off.
@@ -73,12 +79,18 @@ type Run struct {
 	Millis      int64     `json:"millis"`
 }
 
-// CachePath is a build cache folder, relative to a worktree (or a folder in
-// it). Requires, when set, names a file that must sit beside it: "target"
-// is Cargo's only where there is a Cargo.toml.
+// CachePath is a build cache folder: relative to a worktree (or a folder in
+// it), or, when it starts with $XHAOS_PROJECT_CACHE/, a folder in the project's
+// cache outside every worktree (see buildcache.go). Requires, when set, names
+// a file that must sit beside a worktree folder: "target" is Cargo's only
+// where there is a Cargo.toml.
 type CachePath struct {
 	Path     string `json:"path"`
 	Requires string `json:"requires,omitempty"`
+	// Whole: for a $XHAOS_PROJECT_CACHE folder, the cap may only remove all of it
+	// at once, never the folders inside it (for a cache its tool does not
+	// want edited by hand).
+	Whole bool `json:"whole,omitempty"`
 }
 
 // DefaultCaches are the cache folders cleaned unless the owner changes the list.
@@ -97,17 +109,14 @@ type Settings struct {
 	// KeepEventLog: every emitted event is stored (Settings → Developer, see
 	// eventlog.go). Off: only the run log is kept.
 	KeepEventLog bool `json:"keepEventLog"`
-	// ShareRustTarget: every command in every project of the workspace builds
-	// Rust into one folder per project (CARGO_TARGET_DIR, in the project's
-	// cache) instead of one per worktree. On unless the owner turns it off.
-	ShareRustTarget bool `json:"shareRustTarget"`
-	// TargetCapGB is the most a project's shared target may hold, in GB: a
-	// cleanup that finds more removes it (oldest build folders first). 0: no cap.
-	TargetCapGB int `json:"targetCapGB"`
+	// BuildCapGB is the most the $XHAOS_PROJECT_CACHE folders of the cache list
+	// may hold together, per project, in GB: a cleanup that finds more
+	// removes the oldest ones first. 0: no cap.
+	BuildCapGB int `json:"buildCapGB"`
 }
 
-// DefaultTargetCapGB is the cap of a project's shared target until the owner changes it.
-const DefaultTargetCapGB = 20
+// DefaultBuildCapGB is the cap of a project's cache folders until the owner changes it.
+const DefaultBuildCapGB = 20
 
 const schema = `
 CREATE TABLE IF NOT EXISTS hooks (
@@ -119,6 +128,7 @@ CREATE TABLE IF NOT EXISTS hooks (
 	after_secs    INTEGER NOT NULL DEFAULT 0,
 	action        TEXT NOT NULL,
 	command       TEXT NOT NULL DEFAULT '',
+	env           TEXT NOT NULL DEFAULT '',
 	enabled       INTEGER NOT NULL DEFAULT 1,
 	approved_hash TEXT NOT NULL DEFAULT '',
 	approved_files TEXT NOT NULL DEFAULT '',
@@ -154,7 +164,7 @@ CREATE TABLE IF NOT EXISTS hook_settings (
 	workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id),
 	caches       TEXT NOT NULL DEFAULT '',
 	event_log    INTEGER NOT NULL DEFAULT 0,
-	share_target INTEGER NOT NULL DEFAULT 1,
+	share_target INTEGER NOT NULL DEFAULT 1, -- no longer read: see migrateSharedTarget
 	target_cap_gb INTEGER NOT NULL DEFAULT 20
 );
 CREATE TABLE IF NOT EXISTS hook_events (
@@ -168,10 +178,16 @@ CREATE TABLE IF NOT EXISTS hook_events (
 	data         TEXT NOT NULL DEFAULT '',
 	paths        TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);`
+CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);
+CREATE TABLE IF NOT EXISTS hook_migrations (name TEXT PRIMARY KEY);`
 
 // Migrate creates the tables. Workspaces must exist.
 func Migrate(db *sql.DB) error {
+	// A database that has no hook_settings yet is new: nothing to carry over.
+	var had int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'hook_settings'`).Scan(&had); err != nil {
+		return err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		return err
 	}
@@ -188,7 +204,77 @@ func Migrate(db *sql.DB) error {
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN approved_files TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
-	return nil
+	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN env TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	return migrateSharedTarget(db, had > 0)
+}
+
+// migrateSharedTarget runs once per database. Before "Set environment
+// variables" existed, Xhaos pointed CARGO_TARGET_DIR at a folder in the
+// project's cache for every command of a workspace whose share_target switch
+// was on (it was on unless the owner turned it off). So that nothing changes
+// for them, each such workspace of an upgraded database gets the equivalent
+// hook and the folder in its cache list (the cap, target_cap_gb, already
+// carries over). A new database gets nothing. It is a hook like any other:
+// deleting it later is the owner's choice, and it does not come back.
+func migrateSharedTarget(db *sql.DB, upgrade bool) error {
+	const name = "set-env-from-shared-target"
+	var done int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM hook_migrations WHERE name = ?`, name).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	if !upgrade { // a new install has no preset: it is marked as done, with nothing created
+		_, err := db.Exec(`INSERT INTO hook_migrations (name) VALUES (?)`, name)
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT w.id, COALESCE(s.share_target, 1), COALESCE(s.caches, '') FROM workspaces w LEFT JOIN hook_settings s ON s.workspace_id = w.id`)
+	if err != nil {
+		return err
+	}
+	type old struct {
+		ws, caches string
+		share      int
+	}
+	var all []old
+	for rows.Next() {
+		var o old
+		if err := rows.Scan(&o.ws, &o.share, &o.caches); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, o)
+	}
+	rows.Close()
+	const folder = ProjectCachePrefix + "/cargo-target"
+	envJSON, _ := json.Marshal([]EnvVar{{Name: "CARGO_TARGET_DIR", Value: folder}})
+	for _, o := range all {
+		if o.share == 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, action, env, enabled, created_at) VALUES (?, 0, ?, ?, ?, ?, 1, ?)`,
+			o.ws, "Share one build folder per project", CommandStarting, ActionSetEnv, string(envJSON), sqlitedb.Stamp(time.Now())); err != nil {
+			return err
+		}
+		list := append([]CachePath(nil), DefaultCaches...)
+		if o.caches != "" {
+			list = nil
+			_ = json.Unmarshal([]byte(o.caches), &list)
+		}
+		raw, _ := json.Marshal(append(list, CachePath{Path: folder}))
+		if _, err := tx.Exec(`INSERT INTO hook_settings (workspace_id, caches) VALUES (?, ?) ON CONFLICT (workspace_id) DO UPDATE SET caches = excluded.caches`, o.ws, string(raw)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO hook_migrations (name) VALUES (?)`, name); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Path kinds in agent_paths.
@@ -216,13 +302,16 @@ func approvedFiles(q sqlitedb.Querier, id int64) Fingerprints {
 	return fp
 }
 
-const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at FROM hooks`
+const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, env, enabled, approved_hash, created_at FROM hooks`
 
 func scanHook(r interface{ Scan(...any) error }) (Hook, error) {
 	var h Hook
 	var enabled int
-	var hash, at string
-	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &enabled, &hash, &at)
+	var hash, at, env string
+	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &env, &enabled, &hash, &at)
+	if env != "" {
+		_ = json.Unmarshal([]byte(env), &h.Env)
+	}
 	h.Enabled = enabled != 0
 	h.Approved = h.Action == ActionCommand && hash != "" && hash == hashCommand(h.Command)
 	if h.Action == ActionCommand && !h.Approved {
@@ -271,41 +360,22 @@ func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, err
 }
 
 func settingsOf(q sqlitedb.Querier, ws string) (Settings, error) {
-	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...), ShareRustTarget: true, TargetCapGB: DefaultTargetCapGB}
+	s := Settings{WorkspaceID: ws, Caches: append([]CachePath(nil), DefaultCaches...), BuildCapGB: DefaultBuildCapGB}
 	var raw string
-	var keep, share int
-	err := q.QueryRow(`SELECT caches, event_log, share_target, target_cap_gb FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep, &share, &s.TargetCapGB)
+	var keep int
+	err := q.QueryRow(`SELECT caches, event_log, target_cap_gb FROM hook_settings WHERE workspace_id = ?`, ws).Scan(&raw, &keep, &s.BuildCapGB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil
 	}
 	if err != nil {
 		return s, err
 	}
-	s.KeepEventLog, s.ShareRustTarget = keep != 0, share != 0
+	s.KeepEventLog = keep != 0
 	var caches []CachePath
 	if raw != "" && json.Unmarshal([]byte(raw), &caches) == nil {
 		s.Caches = caches
 	}
 	return s, nil
-}
-
-// SharesRustTarget reports whether commands in the project at path build
-// Rust into the project's shared target: the setting of the workspace the
-// project belongs to (on when it has none). A folder that is no project's
-// gets none.
-func SharesRustTarget(q sqlitedb.Querier, path string) bool {
-	rows, err := q.Query(`SELECT COALESCE(s.share_target, 1) FROM projects p LEFT JOIN hook_settings s ON s.workspace_id = p.workspace_id WHERE p.path = ?`, path)
-	if err != nil {
-		return false
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var on int
-		if rows.Scan(&on) == nil && on != 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // remember records a path an agent made or touched.
@@ -329,6 +399,17 @@ func remember(db *sql.DB, ws string, agentID int64, kind, path string, now time.
 func Worktrees(q sqlitedb.Querier, ws string, agentID int64) ([]string, error) {
 	p, err := pathsOf(q, ws, agentID)
 	return p.Worktrees, err
+}
+
+// rememberNew is remember that also says whether the path was new.
+func rememberNew(db *sql.DB, ws string, agentID int64, kind, path string, now time.Time) (bool, error) {
+	res, err := db.Exec(`INSERT OR IGNORE INTO agent_paths (workspace_id, agent_id, kind, path, at) VALUES (?, ?, ?, ?, ?)`,
+		ws, agentID, kind, path, sqlitedb.Stamp(now))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func pathsOf(q sqlitedb.Querier, ws string, agentID int64) (Paths, error) {

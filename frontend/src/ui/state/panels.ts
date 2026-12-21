@@ -96,6 +96,18 @@ export async function deleteMemory(id: string) {
   saveMemories(); openPanel('memories');
 }
 
+// shareMemory puts an agent's note in every agent's prompt (or, on a memory an
+// agent wrote before notes were private, keeps it); unshareMemory takes it back
+// to its writer; applySuggestion writes an agent's suggested edit into the
+// workspace memory it is for. Dismissing a suggestion is deleteMemory.
+async function memoryAction(method: string, id: string, done: string, failed: string) {
+  try { await call('memory', method, get().active, Number(id)); toast(done); }
+  catch (error) { toast(`${failed}: ${errorText(error)}`); }
+}
+export const shareMemory = (id: string, kept = false) => memoryAction('Share', id, kept ? 'Kept. It stays in every agent\'s prompt.' : 'Shared. Every agent in the workspace sees it from its next turn.', 'Could not share the note');
+export const unshareMemory = (id: string) => memoryAction('Unshare', id, 'Private again: only the agent that wrote it sees it.', 'Could not make the note private');
+export const applySuggestion = (id: string) => memoryAction('ApplySuggestion', id, 'Applied. The memory now has the suggested text.', 'Could not apply the edit');
+
 // ---- files -------------------------------------------------------------------
 // showFiles opens the Files panel with the project list fresh from the server.
 export async function showFiles() {

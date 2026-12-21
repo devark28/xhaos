@@ -1,10 +1,11 @@
 // Settings → Hooks: what Xhaos does by itself when something happens (an
 // agent is terminated, has been idle a day...). A hook is "on this event,
 // run this action"; the action is a command (approved by you when you turn
-// its switch on, then run in the sandbox as the agent could) or the built-in cleaner of
-// build caches in the worktrees the agent created. Below the list: the
-// log of runs (RunLog.tsx). The cleaner's folders and the shared Rust target
-// are Settings → Build caches.
+// its switch on, then run in the sandbox as the agent could), the built-in
+// cleaner of build caches in the worktrees the agent created, or a list of
+// environment variables added to the agent's commands (runs nothing, so no
+// approval). Below the list: the log of runs (RunLog.tsx). The cleaner's
+// folders and size limit are Settings → Build caches.
 import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
@@ -14,14 +15,15 @@ import { call } from './state/backend.ts';
 import { openPanel } from './state/panels.ts';
 import { toast, errorText, useApp } from './state/store.ts';
 import { RunLog } from './RunLog.tsx';
-import { ACTION_LABEL, parseAfter, when, type Hook, type HookKind, type HookOverview } from '../hooks.ts';
+import { ACTION_LABEL, COMMAND_STARTING, envText, kindsFor, parseAfter, parseEnv, when, type Hook, type HookAction, type HookKind, type HookOverview } from '../hooks.ts';
 
 const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown, and the scripts it names (bash x.sh, ./x.sh, python3 x.py) are approved by their content: if one changes, the hook does not run and switches itself off until you approve it again. Editing the command turns it off too. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
 const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command, or a script it names, turns the hook off and asks again.';
+const ENV_HINT = 'Adds environment variables to every command the agent runs in the project (every project, or the one you pick), as the command starts, so even its very first command has them. It runs nothing, so it needs no approval. A value may use the names listed below ($XHAOS_PROJECT_CACHE…); Xhaos fills them in itself, and any other $name stays as typed. A command that sets the variable itself keeps its own value. If two hooks set the same variable, the one saved later wins. Some names are refused because they would weaken the sandbox or the secrets: the list is below the field. Commands that hold secrets run in a sealed environment and do not get these variables.';
 const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Build caches: git-ignored, at most 4 levels below a worktree’s root) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
-interface Draft { id: number; name: string; event: string; after: string; projectId: number; action: Hook['action']; command: string; enabled: boolean; saved: string }
-const blank = (kinds: HookKind[]): Draft => ({ id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', enabled: true, saved: '' });
+interface Draft { id: number; name: string; event: string; after: string; projectId: number; action: HookAction; command: string; env: string; enabled: boolean; saved: string }
+const blank = (kinds: HookKind[]): Draft => ({ id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', env: '', enabled: true, saved: '' });
 
 export function HooksSettings() {
   const ws = useApp(s => s.active), projects = useApp(s => s.projects);
@@ -40,7 +42,7 @@ export function HooksSettings() {
     try { const out = await run(); await load(); return out; } catch (e) { toast(`Could not ${what}: ${errorText(e)}`); return null; }
   };
 
-  const edit = (h: Hook) => { setError(''); setDraft({ id: h.id, name: h.name, event: h.event, after: h.afterSecs ? `${Math.round(h.afterSecs / 60)}m` : '24h', projectId: h.projectId, action: h.action, command: h.command ?? '', enabled: h.enabled, saved: h.command ?? '' }); };
+  const edit = (h: Hook) => { setError(''); setDraft({ id: h.id, name: h.name, event: h.event, after: h.afterSecs ? `${Math.round(h.afterSecs / 60)}m` : '24h', projectId: h.projectId, action: h.action, command: h.command ?? '', env: envText(h.env ?? []), enabled: h.enabled, saved: h.command ?? '' }); };
   const save = async () => {
     if (!draft) return;
     const kind = over.kinds.find(k => k.kind === draft.event);
@@ -51,10 +53,19 @@ export function HooksSettings() {
       afterSecs = r.seconds;
     }
     if (draft.action === 'command' && !draft.command.trim()) { setError('Write the command to run.'); return; }
-    const name = draft.name.trim() || `${ACTION_LABEL[draft.action]}: ${when({ event: draft.event, afterSecs }, over.kinds).toLowerCase()}`;
+    let env: { name: string; value: string }[] = [];
+    if (draft.action === 'set_env') {
+      const r = parseEnv(draft.env);
+      if ('error' in r) { setError(r.error); return; }
+      if (!r.list.length) { setError('Write at least one NAME=value, like MY_CACHE_DIR=$XHAOS_PROJECT_CACHE/mine.'); return; }
+      env = r.list;
+    }
+    const name = draft.name.trim() || (draft.action === 'set_env'
+      ? `${ACTION_LABEL.set_env}: ${env.map(v => v.name).join(', ')}`
+      : `${ACTION_LABEL[draft.action]}: ${when({ event: draft.event, afterSecs }, over.kinds).toLowerCase()}`);
     const saved = await act('save the hook', () => call<Hook>('hook', 'Save', {
-      workspaceId: ws, id: draft.id, projectId: draft.projectId, name, event: draft.event, afterSecs, action: draft.action,
-      command: draft.action === 'command' ? draft.command : '', enabled: draft.enabled,
+      workspaceId: ws, id: draft.id, projectId: draft.projectId, name, event: draft.action === 'set_env' ? COMMAND_STARTING : draft.event, afterSecs, action: draft.action,
+      command: draft.action === 'command' ? draft.command : '', env, enabled: draft.enabled,
     }));
     if (saved) setDraft(null);
   };
@@ -70,7 +81,7 @@ export function HooksSettings() {
     <div data-hooks-settings {...stylex.props(s.root)}>
       <p {...stylex.props(s.muted)}>Do something when an agent’s life changes. <Info text={HINT} /></p>
 
-      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one with “Add a hook…”. To keep Rust builds from filling the disk, add one with the action “Clean build caches”, for example when an agent is terminated.</p>}
+      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one with “Add a hook…”. To keep build output from filling the disk, add one with the action “Clean build caches”, for example when an agent is terminated.</p>}
       {over.hooks.map(h => (
         <div key={h.id} data-hook={h.id} {...stylex.props(s.item)}>
           <Toggle name={`hook-${h.id}`} label={h.name} on={h.enabled} onChange={on => switchOf(h, on)} />
@@ -78,6 +89,7 @@ export function HooksSettings() {
             {ACTION_LABEL[h.action]} · when: {when(h, over.kinds).toLowerCase()} · in {scope(h.projectId)}
           </span>
           {h.action === 'command' && <code {...stylex.props(s.code)}>{h.command}</code>}
+          {h.action === 'set_env' && <code data-hook-env {...stylex.props(s.code)}>{envText(h.env ?? [])}</code>}
           {h.action === 'command' && !!h.scripts?.length && <span data-hook-scripts {...stylex.props(s.muted)}>Scripts approved by content: {h.scripts.join(', ')}</span>}
           {h.action === 'command' && !h.approved && confirming !== h.id && <span data-hook-unapproved {...stylex.props(s.muted)}>Off: switch on to approve this command{h.scripts?.length ? ' and its scripts' : ''}.</span>}
           {h.action === 'command' && h.approved && changed(h) && confirming !== h.id && (
@@ -110,7 +122,7 @@ export function HooksSettings() {
             <input data-hook-name value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Named after what it does and when" {...stylex.props(s.input)} /></label>
           <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>When</span>
             <select data-hook-event value={draft.event} onChange={e => setDraft({ ...draft, event: e.target.value })} {...stylex.props(s.input)}>
-              {over.kinds.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+              {kindsFor(draft.action, over.kinds).map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
             </select></label>
           {draftKind?.delay && <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Idle for<Info text="How long a completed agent must rest, with no new message, before the hook runs: 90m, 24h, 2d. Any new activity starts the count again." /></span>
             <input data-hook-after value={draft.after} onChange={e => setDraft({ ...draft, after: e.target.value })} placeholder="24h" {...stylex.props(s.input)} /></label>}
@@ -119,12 +131,20 @@ export function HooksSettings() {
               <option value={0}>Every project</option>
               {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select></label>
-          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Action<Info text={CLEAN_HINT} /></span>
-            <select data-hook-action value={draft.action} onChange={e => setDraft({ ...draft, action: e.target.value as Hook['action'] })} {...stylex.props(s.input)}>
+          <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Action<Info text={draft.action === 'set_env' ? ENV_HINT : CLEAN_HINT} /></span>
+            <select data-hook-action value={draft.action} onChange={e => { const action = e.target.value as HookAction; setDraft({ ...draft, action, event: kindsFor(action, over.kinds).some(k => k.kind === draft.event) ? draft.event : kindsFor(action, over.kinds)[0]?.kind ?? draft.event }); }} {...stylex.props(s.input)}>
               <option value="clean_caches">{ACTION_LABEL.clean_caches}</option>
               <option value="command">{ACTION_LABEL.command}</option>
+              <option value="set_env">{ACTION_LABEL.set_env}</option>
             </select></label>
           {draft.action === 'clean_caches' && <span data-hook-caches-link {...stylex.props(s.muted)}>Removes only git-ignored cache folders, up to 4 levels below the worktree. Folders and size limit: <button type="button" data-open-build-caches onClick={() => openPanel('settings', { section: 'build-caches' })} {...stylex.props(s.link)}>Settings → Build caches</button>.</span>}
+          {draft.action === 'set_env' && <>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Variables<Info text={ENV_HINT} /></span>
+              <textarea data-hook-env-input rows={4} value={draft.env} onChange={e => setDraft({ ...draft, env: e.target.value })} aria-label="Environment variables, one NAME=value per line" spellCheck={false}
+                placeholder={'MY_CACHE_DIR=$XHAOS_PROJECT_CACHE/mine'} {...stylex.props(s.input, s.mono)} /></label>
+            <span data-hook-env-names {...stylex.props(s.muted)}>One NAME=value per line. In a value, Xhaos fills in: {over.variables.map(v => `$${v.name} (${v.meaning})`).join('; ')}. Anything else with a $ stays as typed. It runs nothing and needs no approval; it applies as each command starts, and a command that sets the variable itself keeps its own value. With two hooks setting the same variable, the one saved later wins. Commands that hold secrets do not get these.</span>
+            <span data-hook-env-refused {...stylex.props(s.muted)}>Refused, because they would weaken the sandbox or the secrets: {over.refusedEnv.join(', ')}.</span>
+          </>}
           {draft.action === 'command' && <>
             <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Command</span>
               <textarea data-hook-command rows={3} value={draft.command} onChange={e => setDraft({ ...draft, command: e.target.value })}

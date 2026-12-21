@@ -320,12 +320,14 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	tools := mcp.NewManager(db, box, opts.Version)
 	channels := channel.NewService(db, agents, store, opts.Publish)
 	memories := memory.NewService(db, opts.Publish)
-	runner.Memories = memories.Index
-	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memory.NewTools(memories)}
+	memories.Emit = hooks.Emit
+	memoryTools := memory.NewTools(memories)
+	runner.Memories = memoryTools.Index
+	runner.Extras = []run.ExternalTools{tools, channels.Tools(), memoryTools}
 	side := btw.NewService(agents, providers)
 	side.Usage = counter
 	side.Context = func(ws string) string {
-		return strings.TrimSpace(channels.Digest(ws) + "\n\n## Memories\n" + memories.Index(ws))
+		return strings.TrimSpace(channels.Digest(ws) + "\n\n## Memories\n" + memories.WorkspaceIndex(ws))
 	}
 	secrets := secret.NewService(db, box, opts.Publish)
 	if vault != nil {
@@ -397,14 +399,6 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
-	// Rust builds into one folder per project, in its cache, unless the
-	// workspace turned that off (Settings → Build caches).
-	runner.Sandbox.ProjectEnv = func(root string) []string {
-		if hook.SharesRustTarget(db, root) {
-			return []string{"CARGO_TARGET_DIR=" + sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}.CargoTarget(root)}
-		}
-		return nil
-	}
 	// The server's own PATH must not reach into a folder commands can write
 	// (an older installer put the cache's Flutter there); each command's
 	// start checks again for its project.
@@ -416,6 +410,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
+	runner.CommandEnv = hooks.CommandEnv
 	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
 	runner.Worktrees = func(ws string, id int64) []string {

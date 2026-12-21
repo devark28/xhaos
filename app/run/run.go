@@ -67,9 +67,10 @@ type Runner struct {
 	// ProjectRoot, when set, maps an agent's project to the folder its tools
 	// work in. Agents in different projects cannot see each other's files.
 	ProjectRoot func(workspaceID string, projectID int64) (string, error)
-	// Memories, when set, returns the workspace's memory index for the system
-	// prompt (rebuilt every turn, so it survives compaction).
-	Memories func(workspaceID string) string
+	// Memories, when set, returns the memory index for the agent's system
+	// prompt: the workspace memories and the agent's own notes (rebuilt every
+	// turn, so it survives compaction).
+	Memories func(workspaceID string, a agent.Agent) string
 	// Files reads attachments sent with owner messages.
 	Files *attachment.Store
 	// Extras add tools beyond the built-in ones (MCP servers, channels and
@@ -87,6 +88,11 @@ type Runner struct {
 	OnTool func(ws string, a agent.Agent, root string, call tool.Call, err error)
 	// Sandbox confines agents' shell commands (package sandbox).
 	Sandbox sandbox.Config
+	// CommandEnv, when set, gives the environment variables the owner's
+	// "Set environment variables" hooks add to an agent's shell command (see
+	// hook.CommandEnv): the agent and its project's folder in, NAME=value
+	// out. It is called as each command is built, so nothing can run first.
+	CommandEnv func(workspaceID string, agentID, projectID int64, root string) []string
 	// Guard keeps protected git state as it was around a dangerously allowed
 	// agent's commands (package danger).
 	Guard *danger.Service
@@ -428,6 +434,11 @@ func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call t
 		return "", err
 	}
 	extra.NoNet = noNet
+	// The hooks' variables go first, so the skills' folders (SKILL_*) are
+	// never replaced; a command's own assignment beats them all.
+	if call.Name == "bash" && r.CommandEnv != nil {
+		extra.Env = append(r.CommandEnv(ws, a.ID, a.ProjectID, root), extra.Env...)
+	}
 	return tool.ExecuteWith(ctx, root, r.Sandbox, extra, call)
 }
 
@@ -699,7 +710,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			system += "\n\n" + ForkPrompt(a, r.worktreeGuide(ws, a, root), r.sourceWorktrees(ws, a))
 		}
 		if r.Memories != nil {
-			system += "\n\n" + r.Memories(ws)
+			system += "\n\n" + r.Memories(ws, a)
 		}
 		if r.Skills != nil {
 			if index := r.Skills.Index(ws, a.ProjectID); index != "" {

@@ -2,15 +2,17 @@
 
 A hook says: **when this event happens, run this action.** It is how Xhaos
 cleans up after itself without you remembering to. The first use is build
-caches: an agent that works in git worktrees leaves a Rust `target/` behind
-in each one, and a few dozen of them fill a disk.
+caches: an agent that works in git worktrees leaves a build output folder
+(`target/`, `node_modules/.cache`, `.next/cache`…) behind in each one, and a few
+dozen of them fill a disk.
 
 Open **Settings → Hooks**. Each hook has an event, an optional project (else
 every project in the workspace), an action, and a switch. The **Runs** list
 at the bottom logs every run: when, which hook, for which agent, the result,
-and how many bytes it freed. The folders the cleaner may remove, the shared
-Rust output and its size limit are their own section, **Settings → Build
-caches** (below).
+and how many bytes it freed. The folders the cleaner may remove and their size
+limit are their own section, **Settings → Build caches** (below). Making
+worktrees share a build cache is a hook too, with the action *Set environment
+variables* (below).
 
 ### Run log
 
@@ -68,6 +70,108 @@ hooks by hand with **Add a hook…** (Action: *Clean build caches*):
 
 They can be switched off, edited or deleted like any other hook.
 
+**Set environment variables.** A list of `NAME=value` lines added to the
+environment of the agent's shell commands. It runs nothing, so unlike *Run a
+command* it needs no approval: it only decides what a command that Xhaos is
+about to start gets. It has one event, **An agent's command starts**
+(`command.starting`), and no other action can use that event.
+
+*When it applies.* `command.starting` is the one **synchronous** event. Every
+other event goes through a queue (the event log, then the matching hooks, on
+another goroutine), so a hook on `agent.created` or `agent.started` could lose
+the race against the agent's first command, which would then build in the
+wrong place and never use the shared cache. So Xhaos does not queue this one:
+while it builds a command's environment (`Runner.run`, one call before the
+sandbox starts the process) it reads the enabled hooks of the workspace from
+the database and adds their variables. Nothing is stored per agent, the very
+first command already has them, and a hook switched on or edited applies to the
+next command. A *Set environment variables* hook on any other event is refused
+when you save it. The same applies to `bash` commands only: other tools do
+not run your tools' builds. Commands that hold secrets run in a sealed
+environment of their own (throwaway home and caches, project read-only) and
+do not get these variables.
+
+*Values.* A value may use `$XHAOS_PROJECT_CACHE`, `$XHAOS_PROJECT_ROOT`,
+`$XHAOS_PROJECT`, `$XHAOS_AGENT` and `$XHAOS_WORKSPACE` (also `${…}`): the
+same names a command hook receives as real environment variables. Xhaos fills
+them in itself; no shell is involved, so a value is never executed, and
+`$(…)` or `` `…` `` stay as typed. Only these names are expanded, and the whole
+name is read (`$XHAOS_PROJECT_CACHE` is not `$XHAOS_PROJECT` followed by
+`_CACHE`); `$HOME`, `$NOPE` and `${XHAOS_AGENT` (no closing brace) stay
+literal. `XHAOS_PROJECT_CACHE` is the project's folder in Xhaos's sandbox
+cache, `<data>/sandbox/projects/<project>`, outside every worktree and
+writable by the project's commands; Xhaos makes it before the first command
+that uses it. Command hooks get the same variable.
+
+*Order and conflicts.* Every enabled hook for the agent's project (or for every
+project) contributes its lines, hooks in the order they were created. If two
+lines set the same variable, **the later hook's value wins**; a hook may not
+list a name twice. A command that sets the variable itself
+(`CARGO_TARGET_DIR=$TMPDIR/t cargo build`, `env X=… cmd`) always wins over every
+hook: the shell's own assignment is the last word. That is also the way to get a
+clean build for one command.
+
+*Refused names.* A hook may not set a name that decides what a command runs, or
+that the sandbox and the secrets rely on: `PATH`, `HOME`, `TMPDIR`, `SHELL`,
+`PWD`, `USER`, `LOGNAME`, `IFS`, `ENV`, `BASH_ENV`, `BASH_FUNC_*`, `CDPATH`,
+`PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`, and every name starting `LD_`,
+`DYLD_`, `XDG_`, `XHAOS_`, `GIT_`, `SKILL_` or `SSH_`, or ending `_PROXY`. Saving
+one says which and why. Values are one line, at most 4000 characters, at most
+32 variables per hook.
+
+### Sharing a build cache between worktrees
+
+Nothing is preset: a new workspace has no such hook. One agent's worktrees each
+get their own build output, and a few dozen of them fill a disk, so a project
+often wants one cache per tool instead. With **Add a hook…**, Action *Set
+environment variables*, In: every project (or one), add:
+
+```
+CARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target
+UV_CACHE_DIR=$XHAOS_PROJECT_CACHE/uv
+CCACHE_DIR=$XHAOS_PROJECT_CACHE/ccache
+```
+
+and list the same folders in *Settings → Build caches → Cache folders*
+(`$XHAOS_PROJECT_CACHE/cargo-target`, …) so the size limit covers them. Which
+variable to point where is a question about the tool, not about Xhaos. These are
+the ones checked:
+
+| Variable | Safe to share? | Why |
+| --- | --- | --- |
+| `CARGO_TARGET_DIR` | yes | cargo takes a lock on a build folder while it builds, so two builds in one folder wait for each other and do not corrupt it. |
+| `UV_CACHE_DIR` | yes | uv's docs: "It's safe to run multiple uv commands concurrently… uv's cache supports multiple concurrent readers and writers." It is never edited by hand (uv says that is not safe), so the size limit should remove it whole (`\| whole`). |
+| `CCACHE_DIR` | yes | ccache's manual has a section on sharing a local cache between processes and users; it is content-addressed. Keep its `hard_link` off (the default), which sharing requires. |
+| `GOCACHE`, `GOMODCACHE`, `npm_config_cache` | not needed | Every project already has its own, shared by its worktrees (Go's cache is documented as safe for concurrent `go` commands). Sealed commands use scratch ones. |
+| `SCCACHE_DIR` | no | sccache's local storage "only supports a single sccache server at a time. Multiple concurrent servers will race and cause spurious build failures." The server is one background process for the machine, so the first command's environment would decide where it caches for every project. |
+| `PIP_CACHE_DIR`, `PUB_CACHE` | not confirmed | Their docs say nothing about concurrent use, and pip's says a cached wheel is reused whatever it was built for. Add them if you have checked. |
+| `GRADLE_USER_HOME` | no | It holds more than a cache: `init.d` scripts and `gradle.properties` that every Gradle build runs or reads, JDKs and the daemon registry. |
+| `node_modules`, virtualenvs, CMake `build/`, `.next` | never | They are a worktree's own install or build tree, not a cache; sharing one between branches mixes their contents. |
+
+Trade-offs, worth knowing before you add a tool:
+
+- Two builds with the same tool at once in one project wait on its lock (cargo
+  builds one after the other, where separate `target/` folders would build in
+  parallel).
+- A broken or poisoned cache affects every worktree of that project, and never
+  another project: each project has its own folder, as it has its own `HOME`
+  and Go and npm caches. To start again, delete the folder
+  (`<data>/sandbox/projects/<project>/<folder>`) or use a clean build for one
+  command.
+- Different branches rebuild some of what another branch left in a cache
+  (artifacts depend on the source), so the first build on a branch is not
+  always free.
+- The size limit bounds the disk the folders use, only when a *Clean build
+  caches* hook runs.
+
+**Upgrading.** Before this action existed, Xhaos pointed `CARGO_TARGET_DIR` at
+`$XHAOS_PROJECT_CACHE/cargo-target` for every command of a workspace whose
+*Share one build folder* switch was on (the default). On the first start after
+the upgrade each such workspace gets the equivalent hook, *Share one build
+folder per project*, and the folder in its cache list, so nothing changes. It
+is made once (`hook_migrations`): if you delete it, it does not come back. A
+fresh install gets nothing. The size limit carries over.
+
 **Run a command.** A shell command, run in the agent's project inside the
 sandbox, with the agent's own access: a read-only agent's hook cannot write,
 and no secrets are passed. The switch and the approval are one thing: a
@@ -111,6 +215,7 @@ cannot become code:
 | `XHAOS_WORKSPACE` | the workspace |
 | `XHAOS_AGENT`, `XHAOS_AGENT_TITLE`, `XHAOS_PARENT` | the agent, its title, its parent (0: none) |
 | `XHAOS_PROJECT`, `XHAOS_PROJECT_ROOT` | the project's id and folder |
+| `XHAOS_PROJECT_CACHE` | the project's folder in Xhaos's sandbox cache, outside every worktree |
 | `XHAOS_WORKTREES` | worktrees the agent created, one per line |
 | `XHAOS_TOUCHED` | files it wrote with its file tools, one per line |
 | `XHAOS_EVENT_JSON` | the whole event as JSON |
@@ -129,13 +234,19 @@ cannot become code:
 | `agent.compacted` | its older conversation was summarized |
 | `agent.question_answered` | you answered its question |
 | `agent.terminated` | you ended it |
+| `worktree.created` | an agent made a git worktree (once per worktree): `path`, `repo` (the project's folder), `agent` |
+| `command.starting` | an agent's shell command is being built; only *Set environment variables* uses it, and it is evaluated at once rather than queued |
 | `agent.idle` | it has rested (completed, paused or idle) for the hook's delay |
+| `memory.saved` | an agent saved a private note (data: `id`, `source`; `suggest` when it asked you to share it) |
+| `memory.suggested` | an agent proposed an edit to a workspace memory (data: `id`, `source`, `replaces`) |
+| `memory.shared` | you shared an agent's note with the workspace (data: `id`, `source`) |
 | `provider.usage` | a model call finished: `provider`, `kind`, `model`, `purpose`, `ok`, `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, and `cost` (USD) with `costSource` when it can be priced; the agent is the event's agent |
 | `provider.limit_warning` | a limit window passed the warning share (Settings, 80% by default) or the provider said `allowed_warning`: `window`, `utilization`, `resetsAt`; once per window per reset |
 | `provider.limit_reached` | a call was refused for a used-up limit or an empty balance: `window`, `credit`, `resetsAt`, `message`; once per block |
 | `provider.limit_reset` | a window's reset time came (a timer, so it also fires after a restart): `provider`, `window`, `resetsAt` |
 
-The `provider.*` kinds are made by `app/limit` and handed to `Engine.Emit`. See
+The `memory.*` kinds are made by `app/memory`; their data has ids and the writer
+but never the note's text. The `provider.*` kinds are made by `app/limit` and handed to `Engine.Emit`. See
 [provider-limits.md](provider-limits.md).
 
 Every event carries the workspace, agent, project, and the paths the agent
@@ -172,31 +283,27 @@ so the cron scheduler can move onto it later.
 
 ## Build caches
 
-*Settings → Build caches* holds three things, per workspace:
+*Settings → Build caches* is the cleaning side only, per workspace. Sharing a
+cache is the *Set environment variables* hook above.
 
-**Share Rust build output per project** (on by default). Every command in
-every project, hook commands included, gets `CARGO_TARGET_DIR=<project
-cache>/cargo-target` (the project's folder in the sandbox cache, outside any
-worktree). It is only an environment variable, so there is no language
-detection and nothing for other languages to trip over. Worktrees of a project
-then share one build and removing a worktree frees nothing, because it holds
-none. It applies to commands started afterwards; targets already in worktrees
-stay until cleaned. There is no per-project override. Trade-offs:
+**Cache folders.** The list the cleaner reads. A plain line is a folder name
+relative to a worktree (see *Clean build caches*; `target | Cargo.toml` means
+"only where a `Cargo.toml` sits beside it"). A line starting
+`$XHAOS_PROJECT_CACHE/` is a folder in the project's own cache, the place a
+*Set environment variables* hook points a tool at, for example
+`$XHAOS_PROJECT_CACHE/cargo-target`. `${XHAOS_PROJECT_CACHE}` is accepted and
+saved in this form; only that name and one or two path parts after it are
+allowed (no `..`, no `$HOME`). Add `| whole` to a line to remove that folder
+only in one piece (for a cache its tool does not want edited by hand, such as
+uv's); without it the size limit may remove the folders inside it, oldest first
+(`debug`, `release`, a target triple…). No language is named or detected: the
+list is data you edit.
 
-- Cargo builds that run at the same time in one project wait on the lock of the
-  shared target folder, one after the other, where separate `target/` folders
-  would build in parallel.
-- Different branches rebuild some of what another branch left in the folder
-  (artifacts depend on the source), so the first build on a branch is not
-  always free.
-
-**Size limit** (GB, default 20, 0 for none). When a *Clean build caches*
-hook runs for a project, whether or not its agent made worktrees, and the
-project's shared Rust folder holds more than the limit, the oldest build
-folders in it (`debug`, `release`, a target triple…, by their latest change)
-are removed until it fits. A folder that cargo is building in (it holds the
-lock on its `.cargo-lock`) is left alone, and said so. The run log shows the
-folders removed and adds the bytes to what the run freed.
-
-**Cache folders.** The list the cleaner reads, see *Clean build caches*.
-
+**Size limit** (GB, default 20, 0 for none). One number for all of a project's
+`$XHAOS_PROJECT_CACHE` folders in the list, together. When a *Clean build
+caches* hook runs for a project, whether or not its agent made worktrees, and
+they hold more than the limit, the oldest go first, by their latest change,
+until it fits. A folder a build holds a lock on (cargo's `.cargo-lock`, uv's
+`.lock`), or that was written to in the last ten minutes, is left alone and
+said so. The run log shows the folders removed and adds the bytes to what the
+run freed. The limit carried over from the earlier setting.
