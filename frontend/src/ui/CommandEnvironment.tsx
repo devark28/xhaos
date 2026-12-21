@@ -26,7 +26,7 @@ function List({ id, label, saved, projectId, onSaved }: { id: string; label: str
   };
   return (
     <div {...stylex.props(s.list)}>
-      <textarea data-env-lines={id} rows={4} value={text} onChange={e => { setText(e.target.value); setNote(''); }} aria-label={label} spellCheck={false}
+      <textarea data-env-lines={id} rows={Math.min(10, Math.max(4, text.split("\n").length + 1))} value={text} onChange={e => { setText(e.target.value); setNote(''); }} aria-label={label} spellCheck={false}
         placeholder={'CARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target'} {...stylex.props(s.input, s.mono)} />
       {error && <p data-env-error {...stylex.props(s.warn)}>{error}</p>}
       <div {...stylex.props(s.actions)}>
