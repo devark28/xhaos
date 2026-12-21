@@ -96,3 +96,20 @@ func TestClampReadLowersTheLimit(t *testing.T) {
 		t.Errorf("a default that fits was changed: %s", got)
 	}
 }
+
+func TestOnlyAHistoryResultReadIsClamped(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"seq":12,"result":2}`:              true,
+		`{"seq":12,"result":1,"limit":9000}`: true,
+		`{"seq":12}`:                         false, // the turns around it: cut like any output
+		`{"since":"2h"}`:                     false,
+		`not json`:                           false,
+	} {
+		if got := ReadsResult(json.RawMessage(in)); got != want {
+			t.Errorf("ReadsResult(%s) = %v, want %v", in, got, want)
+		}
+	}
+	if got := string(ClampRead(json.RawMessage(`{"result":1,"seq":12}`), 6_000)); got != `{"limit":6000,"result":1,"seq":12}` {
+		t.Errorf("history_read result default not clamped: %s", got)
+	}
+}

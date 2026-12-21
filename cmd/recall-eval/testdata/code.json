@@ -1,0 +1,584 @@
+{
+ "scope_agent": "coder",
+ "agents": [
+  {
+   "key": "coder",
+   "title": "Small helpers",
+   "project": "xhaos",
+   "messages": [
+    {
+     "from": "owner",
+     "body": "Add a small set of helpers to app/misc and tools/, with tests later. Keep each file short."
+    },
+    {
+     "from": "agent",
+     "body": "I will add them one file at a time and build after each."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m1.go",
+        "content": "package misc\n\nfunc bar(n int) int {\n\ta, b := 0, 1\n\tfor i := 0; i < n; i++ {\n\t\ta, b = b, a+b\n\t}\n\treturn a\n}\n"
+       }
+      }
+     ],
+     "id": "w-bar"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 107 bytes to app/misc/m1.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next one.",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/tool/cap.go",
+        "content": "func Cap(name, s string, limit int) string {\n\ttotal, body := len(s), s\n\tif m := cutNote.FindStringSubmatchIndex(s); m != nil {\n\t\ttotal, _ = strconv.Atoi(s[m[2]:m[3]])\n\t\tbody = s[:m[0]]\n\t} else if len(s) <= limit {\n\t\treturn s\n\t}\n\tif len(body) > limit {\n\t\tbody = body[:limit]\n\t\t// End on a whole line when one is near, else on a whole character.\n\t\tif i := strings.LastIndexByte(body, '\\n'); i > limit*3/4 {\n\t\t\tbody = body[:i+1]\n\t\t}\n\t\tfor len(body) > 0 && !utf8.ValidString(body[max(0, len(body)-utf8.UTFMax):]) {\n\t\t\tbody = body[:len(body)-1]\n\t\t}\n\t}\n\treturn strings.TrimRight(body, \"\\n\") + \"\\n\" + cutAdvice(name, body, total)\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 624 bytes to app/copy/tool/cap.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m5.go",
+        "content": "package misc\n\nfunc foo(n int) int {\n\tr := 1\n\tfor i := 2; i <= n; i++ {\n\t\tr *= i\n\t}\n\treturn r\n}\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 95 bytes to app/misc/m5.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "go build ./app/... && go vet ./app/misc"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      ""
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "That builds. Moving on to the next helper."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "tools/x.py",
+        "content": "def x(a):\n    if len(a) <= 1:\n        return a\n    p = a[len(a) // 2]\n    lo = [v for v in a if v < p]\n    eq = [v for v in a if v == p]\n    hi = [v for v in a if v > p]\n    return x(lo) + eq + x(hi)\n"
+       }
+      }
+     ],
+     "id": "w-x"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 200 bytes to tools/x.py"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next one.",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/tool/cap.go",
+        "content": "func ClampRead(args json.RawMessage, max int) json.RawMessage {\n\tvar in map[string]any\n\tif json.Unmarshal(args, &in) != nil || in == nil {\n\t\treturn args\n\t}\n\tlimit, set := in[\"limit\"].(float64)\n\tswitch {\n\tcase set && limit > 0 && int(limit) <= max:\n\t\treturn args\n\tcase (!set || limit == 0) && max >= 40_000:\n\t\treturn args // the default fits\n\t}\n\tin[\"limit\"] = max\n\tout, err := json.Marshal(in)\n\tif err != nil {\n\t\treturn args\n\t}\n\treturn out\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 440 bytes to app/copy/tool/cap.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m6.go",
+        "content": "package misc\n\nfunc qux(n int) int {\n\ts := 0\n\tfor i := 1; i <= n; i++ {\n\t\ts += i * i\n\t}\n\treturn s\n}\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 99 bytes to app/misc/m6.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "go build ./app/... && go vet ./app/misc"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      ""
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "That builds. Moving on to the next helper."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m2.go",
+        "content": "package misc\n\nimport (\n\t\"errors\"\n\t\"time\"\n)\n\nfunc doIt(f func() error) error {\n\td := 100 * time.Millisecond\n\tfor i := 0; i < 5; i++ {\n\t\tif err := f(); err == nil {\n\t\t\treturn nil\n\t\t}\n\t\ttime.Sleep(d)\n\t\td *= 2\n\t}\n\treturn errors.New(\"gave up\")\n}\n"
+       }
+      }
+     ],
+     "id": "w-doIt"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 241 bytes to app/misc/m2.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next one.",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/recall/vec.go",
+        "content": "func quantize(v []float32) Vec {\n\tv = normalize(v)\n\tvar peak float32\n\tfor _, x := range v {\n\t\tpeak = max(peak, float32(math.Abs(float64(x))))\n\t}\n\tout := Vec{Q: make([]int8, len(v))}\n\tif peak == 0 {\n\t\treturn out\n\t}\n\tout.Scale = peak / 127\n\tfor i, x := range v {\n\t\tout.Q[i] = int8(math.Round(float64(x / out.Scale)))\n\t}\n\treturn out\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 331 bytes to app/copy/recall/vec.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "tools/y.py",
+        "content": "def y(a):\n    out = []\n    for v in a:\n        if v not in out:\n            out.append(v)\n    return out\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 105 bytes to tools/y.py"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "go build ./app/... && go vet ./app/misc"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      ""
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "That builds. Moving on to the next helper."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m3.go",
+        "content": "package misc\n\nimport \"container/list\"\n\ntype box struct {\n\tn int\n\tl *list.List\n\tm map[string]*list.Element\n}\n\ntype pair struct {\n\tk string\n\tv any\n}\n\nfunc newBox(n int) *box { return &box{n: n, l: list.New(), m: map[string]*list.Element{}} }\n\nfunc (b *box) get(k string) (any, bool) {\n\te, ok := b.m[k]\n\tif !ok {\n\t\treturn nil, false\n\t}\n\tb.l.MoveToFront(e)\n\treturn e.Value.(pair).v, true\n}\n\nfunc (b *box) put(k string, v any) {\n\tif e, ok := b.m[k]; ok {\n\t\te.Value = pair{k, v}\n\t\tb.l.MoveToFront(e)\n\t\treturn\n\t}\n\tb.m[k] = b.l.PushFront(pair{k, v})\n\tif b.l.Len() > b.n {\n\t\tlast := b.l.Back()\n\t\tb.l.Remove(last)\n\t\tdelete(b.m, last.Value.(pair).k)\n\t}\n}\n"
+       }
+      }
+     ],
+     "id": "w-box"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 644 bytes to app/misc/m3.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "Next one.",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/recall/chunk.go",
+        "content": "func split(text string) []string {\n\tif len(text) <= chunkChars {\n\t\treturn []string{text}\n\t}\n\tvar out []string\n\tfor start := 0; start < len(text); {\n\t\tend := min(start+chunkChars, len(text))\n\t\tif end < len(text) {\n\t\t\tif nl := strings.LastIndexByte(text[start:end], '\\n'); nl > chunkChars/2 {\n\t\t\t\tend = start + nl + 1\n\t\t\t} else if sp := strings.LastIndexByte(text[start:end], ' '); sp > chunkChars/2 {\n\t\t\t\tend = start + sp + 1\n\t\t\t}\n\t\t\tfor end > start && !utf8.RuneStart(text[end]) {\n\t\t\t\tend--\n\t\t\t}\n\t\t}\n\t\tout = append(out, strings.TrimSpace(text[start:end]))\n\t\tif end == len(text) {\n\t\t\tbreak\n\t\t}\n\t\tnext := end - overlapChars\n\t\tfor next > start && !utf8.RuneStart(text[next]) {\n\t\t\tnext--\n\t\t}\n\t\tif next <= start {\n\t\t\tnext = end\n\t\t}\n\t\tstart = next\n\t}\n\treturn out\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 758 bytes to app/copy/recall/chunk.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m7.go",
+        "content": "package misc\n\nimport \"time\"\n\nfunc tick(f func(), every time.Duration, stop <-chan struct{}) {\n\tt := time.NewTicker(every)\n\tdefer t.Stop()\n\tfor {\n\t\tselect {\n\t\tcase <-t.C:\n\t\t\tf()\n\t\tcase <-stop:\n\t\t\treturn\n\t\t}\n\t}\n}\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 211 bytes to app/misc/m7.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "go build ./app/... && go vet ./app/misc"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      ""
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "That builds. Moving on to the next helper."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m4.go",
+        "content": "package misc\n\nfunc look(a []int, v int) int {\n\tlo, hi := 0, len(a)-1\n\tfor lo <= hi {\n\t\tmid := (lo + hi) / 2\n\t\tswitch {\n\t\tcase a[mid] == v:\n\t\t\treturn mid\n\t\tcase a[mid] < v:\n\t\t\tlo = mid + 1\n\t\tdefault:\n\t\t\thi = mid - 1\n\t\t}\n\t}\n\treturn -1\n}\n"
+       }
+      }
+     ],
+     "id": "w-look"
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 235 bytes to app/misc/m4.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m8.go",
+        "content": "package misc\n\ntype ring struct {\n\tbuf  []int\n\thead int\n\tfull bool\n}\n\nfunc (r *ring) add(v int) {\n\tr.buf[r.head] = v\n\tr.head = (r.head + 1) % len(r.buf)\n\tif r.head == 0 {\n\t\tr.full = true\n\t}\n}\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 191 bytes to app/misc/m8.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/misc/m9.go",
+        "content": "package misc\n\nfunc rev(s []int) {\n\tfor i, j := 0, len(s)-1; i < j; i, j = i+1, j-1 {\n\t\ts[i], s[j] = s[j], s[i]\n\t}\n}\n"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 116 bytes to app/misc/m9.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/run/fork.go",
+        "content": "func BriefFork(source agent.Agent, at int64, history []agent.MessageData) (agent.MessageData, bool) {\n\tconv := Conversation(history)\n\tlast := latestCompaction(history)\n\tfrom := 0\n\tif last != nil {\n\t\tfrom = last.Covers\n\t}\n\tcut := cutPoint(conv, from)\n\tfor cut > from && len(conv)-cut < briefKeep {\n\t\tnext := cutPoint(conv[:cut], from)\n\t\tif next <= from {\n\t\t\tbreak\n\t\t}\n\t\tcut = next\n\t}\n\tif cut <= from || cut < 0 {\n\t\treturn agent.MessageData{}, false\n\t}\n\tbody := fmt.Sprintf(\"This agent was forked from #%d at event %d and started brief: the last %d messages are shown in full; %d messages before them are left out (anything older is in the summary above, if there is one). Use history_search to find them (scope self reaches #%d's history up to the fork point) and history_read to read around a hit.\",\n\t\tsource.ID, at, len(conv)-cut, cut-from, source.ID)\n\tif last != nil {\n\t\tbody = stripAttachmentLine(last.Body) + \"\\n\\n\" + body\n\t}\n\t// The files line goes last, written from the log like compact's, so the\n\t// next compaction can strip it without taking this note with it.\n\tbody += attachmentLine(conv[:cut])\n\treturn agent.MessageData{From: agent.FromCompaction, Body: body, Covers: cut, Seen: len(conv)}, true\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 1210 bytes to app/copy/run/fork.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/agent/elide.go",
+        "content": "func elideForPages(events []eventlog.Event) []eventlog.Event {\n\tlatest := map[string]int{} // agent+call -> index of its last event\n\tfor i, e := range events {\n\t\tif d, ok := toolOf(e); ok {\n\t\t\tlatest[fmt.Sprintf(\"%d/%s\", e.AgentID, d.CallID)] = i\n\t\t}\n\t}\n\tfor i, e := range events {\n\t\td, ok := toolOf(e)\n\t\tif !ok || d.Name == \"ask_user\" {\n\t\t\tcontinue\n\t\t}\n\t\tchanged := false\n\t\tif latest[fmt.Sprintf(\"%d/%s\", e.AgentID, d.CallID)] != i {\n\t\t\tchanged = d.Output != \"\" || d.Preview != \"\"\n\t\t\td.Output, d.Preview = \"\", \"\"\n\t\t} else if d.State != ToolPending && (!strings.HasPrefix(d.Name, \"board_\") || d.Name == \"board_read\" || d.Name == \"board_list\") {\n\t\t\tif len(d.Output) > ElideAbove {\n\t\t\t\td.Output, d.Elided, changed = \"\", true, true\n\t\t\t}\n\t\t\tif d.Effect == \"write\" && !strings.HasPrefix(d.Name, \"mcp__\") && len(d.Preview) > ElideAbove {\n\t\t\t\td.Preview, d.Elided, changed = \"\", true, true\n\t\t\t}\n\t\t}\n\t\tif !changed {\n\t\t\tcontinue\n\t\t}\n\t\tif data, err := json.Marshal(d); err == nil {\n\t\t\tevents[i].Data = data\n\t\t}\n\t}\n\treturn events\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 1019 bytes to app/copy/agent/elide.go"
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "write_file",
+       "input": {
+        "path": "app/copy/recall/tools.go",
+        "content": "func parseSince(s string, now time.Time) (time.Time, error) {\n\ts = strings.TrimSpace(s)\n\tif s == \"\" {\n\t\treturn time.Time{}, nil\n\t}\n\tif m := sinceUnit.FindStringSubmatch(strings.ToLower(s)); m != nil {\n\t\tn, _ := strconv.ParseFloat(m[1], 64)\n\t\tunit := map[string]time.Duration{\"s\": time.Second, \"m\": time.Minute, \"min\": time.Minute, \"h\": time.Hour, \"d\": 24 * time.Hour, \"w\": 7 * 24 * time.Hour}[m[2]]\n\t\treturn now.Add(-time.Duration(n * float64(unit))), nil\n\t}\n\tif d, err := time.ParseDuration(s); err == nil && d > 0 {\n\t\treturn now.Add(-d), nil\n\t}\n\tfor _, layout := range []string{time.RFC3339Nano, \"2006-01-02T15:04:05\", \"2006-01-02 15:04:05\", \"2006-01-02T15:04\", \"2006-01-02 15:04\", \"2006-01-02\"} {\n\t\tif t, err := time.ParseInLocation(layout, strings.TrimSuffix(s, \" UTC\"), time.UTC); err == nil {\n\t\t\treturn t, nil\n\t\t}\n\t}\n\treturn time.Time{}, fmt.Errorf(\"since %q is neither a span (30m, 2h, 1d, 1w) nor a time (2026-12-20 15:04)\", s)\n}"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      "wrote 937 bytes to app/copy/recall/tools.go"
+     ]
+    },
+    {
+     "from": "owner",
+     "body": "Thanks. Also check the CI config still runs go vet."
+    },
+    {
+     "from": "agent",
+     "body": "",
+     "calls": [
+      {
+       "name": "bash",
+       "input": {
+        "command": "grep -n vet .github/workflows/*.yml"
+       }
+      }
+     ]
+    },
+    {
+     "from": "tool",
+     "body": "",
+     "results": [
+      ".github/workflows/ci.yml:31:      - run: go vet ./..."
+     ]
+    },
+    {
+     "from": "agent",
+     "body": "CI already runs go vet on every push, so nothing to change there."
+    },
+    {
+     "from": "owner",
+     "body": "Good. Write a short note on what you added for the changelog."
+    },
+    {
+     "from": "agent",
+     "body": "Added five small helpers under app/misc and tools/, and copies of a few library functions under app/copy for the tests."
+    }
+   ]
+  }
+ ],
+ "queries": [
+  {
+   "q": "fibonacci",
+   "kind": "behaviour",
+   "answers": [
+    "w-bar"
+   ]
+  },
+  {
+   "q": "function that returns the nth fibonacci number",
+   "kind": "behaviour",
+   "answers": [
+    "w-bar"
+   ]
+  },
+  {
+   "q": "quicksort",
+   "kind": "behaviour",
+   "answers": [
+    "w-x"
+   ]
+  },
+  {
+   "q": "sort a list by splitting it around a middle element and recursing",
+   "kind": "behaviour",
+   "answers": [
+    "w-x"
+   ]
+  },
+  {
+   "q": "retry with exponential backoff",
+   "kind": "behaviour",
+   "answers": [
+    "w-doIt"
+   ]
+  },
+  {
+   "q": "call a function again after a failure, waiting twice as long each time",
+   "kind": "behaviour",
+   "answers": [
+    "w-doIt"
+   ]
+  },
+  {
+   "q": "LRU cache",
+   "kind": "behaviour",
+   "answers": [
+    "w-box"
+   ]
+  },
+  {
+   "q": "a map with a size limit that drops the entry used longest ago",
+   "kind": "behaviour",
+   "answers": [
+    "w-box"
+   ]
+  },
+  {
+   "q": "binary search",
+   "kind": "behaviour",
+   "answers": [
+    "w-look"
+   ]
+  },
+  {
+   "q": "find the position of a value in a sorted slice by halving the range",
+   "kind": "behaviour",
+   "answers": [
+    "w-look"
+   ]
+  }
+ ]
+}

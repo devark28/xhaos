@@ -121,7 +121,9 @@ func Env(h Hook, ev Event) []string {
 	}
 	for k, v := range ev.Data {
 		if s, ok := v.(string); ok || v != nil {
-			if !ok {
+			if list, isList := v.([]string); isList {
+				s = strings.Join(list, "\n") // paths, one per line like XHAOS_WORKTREES
+			} else if !ok {
 				s = fmt.Sprint(v)
 			}
 			name := strings.ToUpper(strings.Map(func(r rune) rune {

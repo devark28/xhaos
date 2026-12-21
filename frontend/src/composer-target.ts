@@ -60,3 +60,10 @@ export function takeMention(text: string, exists: (id: number) => boolean): { id
   return { id: Number(m[2]), text: text.slice(0, m.index! + m[1].length) };
 }
 export const unescapeMentions = (text: string): string => text.replace(/\\#(?=\d)/g, '#');
+
+// parseFork reads /fork's arguments: an agent ID (with or without #), then an
+// optional task. null when there is no ID first.
+export function parseFork(args: string): { id: number; task: string } | null {
+  const m = /^#?(\d+)(?:\s+([\s\S]*))?$/.exec(args.trim());
+  return m ? { id: Number(m[1]), task: (m[2] || '').trim() } : null;
+}

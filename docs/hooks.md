@@ -226,6 +226,7 @@ cannot become code:
 | Kind | When |
 | --- | --- |
 | `agent.created` | a new agent or subagent exists |
+| `agent.forked` | the new agent is a fork, right after its `agent.created`: `source` (the agent it was forked from), `forkSeq` (the fork point), `sourceWorktrees` (the worktrees the source created; one per line in `XHAOS_DATA_SOURCEWORKTREES`) |
 | `agent.started` | a turn began |
 | `agent.turn_ended` | a turn ended, whatever the outcome (`outcome`: complete, attention, paused, idle) |
 | `agent.completed` | a turn ended with its answer |

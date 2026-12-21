@@ -13,7 +13,7 @@ import { Transcript } from './Transcript.tsx';
 import { DecisionButtons, useNeedsDecision } from './Decisions.tsx';
 import { clearClick, onAttachKey, onToggleClick } from './clicks.ts';
 import { useApp, findAgentIn } from './state/store.ts';
-import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent, setAgentModel } from './state/agents.ts';
+import { toggleAgent, toggleRecipient, revealAgent, terminateAsk, stopAgent, setAgentModel, forkAgent } from './state/agents.ts';
 import { modelOptions } from './state/composer.ts';
 import { showQuestions } from './state/panels.ts';
 import { showArtifacts } from './state/artifacts.ts';
@@ -172,6 +172,8 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
         <Button variant="menu" data-menu-target={agent.id} onClick={event => { close(event); toggleRecipient(agent.id); }}>{attached ? 'Detach from' : 'Attach to'} composer</Button>
         {backend && !agent.sample && <Button variant="menu" data-menu-artifacts={agent.id} onClick={event => { close(event); showArtifacts(agent.id); }}>Artifacts{files > 0 ? ` (${files})` : ''}</Button>}
         {backend && !agent.sample && agent.status === 'running' && <Button variant="menu" data-stop={agent.id} onClick={event => { close(event); stopAgent(agent.id); }}>Stop</Button>}
+        {/* A new agent with this one's whole conversation; this one keeps running. */}
+        {backend && !agent.sample && agent.status !== 'terminated' && <Button variant="menu" data-fork={agent.id} title="A new agent that starts with this one's conversation; this one keeps running" onClick={event => { close(event); void forkAgent(agent.id); }}>Fork agent</Button>}
         {/* The model this agent runs on: its next turn uses the one chosen; the transcript stays. */}
         {showsModelMenu(agent) && <>
           <div role="separator" {...stylex.props(menu.divider)} />

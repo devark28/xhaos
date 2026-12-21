@@ -19,6 +19,8 @@
 //   - "lint": run `gofmt -l .` (not a read: it asks under manual review, and
 //     the command classifier's built-in list allows it under auto review);
 //   - "run": run `git status` (a read-only command);
+//   - "search history for <words>": history_search for them, then
+//     history_read around its first hit;
 //   - "board": list the boards (creating one if there are none), add a note
 //     and a small diagram to the first, plus the image at "image <path>"
 //     when the task names one, then read the board back.
@@ -71,9 +73,11 @@ var (
 	boardRE   = regexp.MustCompile(`#(\d+)`)
 	channelRE = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from agent #(\d+) \(([^)]*)\):\n`)
 	// "switch to <provider>/<model> because <reason>": ask to switch its own model.
-	switchRE = regexp.MustCompile(`(?i)\bswitch to\s+([\w.-]+)/([\w.:-]+)(?:\s+because\s+([^\n]+?))?\s*(?:\.|$)`)
-	renameRE = regexp.MustCompile(`(?i)\brename to\s+"?([^"\n]+?)"?\s*(?:[.;]|$)`)
-	clientRE = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from "([^"]*)", an MCP client[^\n]*\n`)
+	switchRE  = regexp.MustCompile(`(?i)\bswitch to\s+([\w.-]+)/([\w.:-]+)(?:\s+because\s+([^\n]+?))?\s*(?:\.|$)`)
+	renameRE  = regexp.MustCompile(`(?i)\brename to\s+"?([^"\n]+?)"?\s*(?:[.;]|$)`)
+	clientRE  = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from "([^"]*)", an MCP client[^\n]*\n`)
+	historyRE = regexp.MustCompile(`(?i)\bsearch history for\s+"?([^"\n]+?)"?\s*(?:[.;]|$)`)
+	hitRE     = regexp.MustCompile(`#(\d+) seq (\d+)`)
 )
 
 func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, onDelta func(string)) (llm.Result, error) {
@@ -265,6 +269,15 @@ func next(turn llm.Turn) llm.Result {
 			call(id("contact"), "channel_create", map[string]any{"subject": "coordination: " + firstLine(task), "members": []int{atoi(m[1])},
 				"message": "Hi, I'm working on: " + firstLine(task) + ". Anything I should know before I start?"}))
 	}
+	if m := historyRE.FindStringSubmatch(task); m != nil && has(turn, "history_search") {
+		if len(e.called("history_search")) == 0 {
+			return use("Searching my history first.", call(id("recall"), "history_search", map[string]any{"query": strings.TrimSpace(m[1])}))
+		}
+		found, _ := e.result("history_search")
+		if h := hitRE.FindStringSubmatch(found.Content); h != nil && has(turn, "history_read") && len(e.called("history_read")) == 0 {
+			return use("Reading around the first hit.", call(id("around"), "history_read", map[string]any{"agent": atoi(h[1]), "seq": atoi(h[2]), "before": 1, "after": 1}))
+		}
+	}
 	if m := renameRE.FindStringSubmatch(task); m != nil && has(turn, "propose_title") && len(e.called("propose_title")) == 0 {
 		return use("My task changed; proposing a title that fits it.", call(id("title"), "propose_title", map[string]any{"title": strings.TrimSpace(m[1]), "reason": "the task changed"}))
 	}
@@ -317,7 +330,7 @@ func next(turn llm.Turn) llm.Result {
 	}
 	// What it did, as a Markdown table (it also shows tables rendering).
 	rows := ""
-	for _, name := range []string{"list_dir", "read_file", "propose_title", "set_model", "channel_create", "ask_user", "write_file", "bash"} {
+	for _, name := range []string{"list_dir", "read_file", "history_search", "history_read", "propose_title", "set_model", "channel_create", "ask_user", "write_file", "bash"} {
 		if r, ok := e.result(name); ok {
 			state := "done"
 			if r.IsError {

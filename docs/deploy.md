@@ -187,6 +187,50 @@ Check its speed as the `xhaos` user: `curl -s --unix-socket /run/xhaos-classifie
 
 By hand, without the installer: run `llama-server` as above (its own unit; the socket's folder private to Xhaos's user) and add `-classifier-url unix:<the socket>` to Xhaos's `ExecStart` (an `http://` URL still works, with a warning in the log: a command could take that port while the classifier is down); remove the flag to turn it off. `-classifier-timeout` (15 s by default) limits each answer; past it the command asks. At start Xhaos sends the model one fixed command, in the background, and waits up to 120 s for the model to load (a first answer can be slow while it loads); this is logged as "classifier: warm-up failed" if it does not answer.
 
+## The history search model
+
+History search (`history_search`) ranks by words alone unless Xhaos has an embedding model, a `llama-server` started with `--embedding`. The installer does not set it up yet; this is how to run it by hand. [recall.md](recall.md#running-the-embedding-model) has the model's source, checksum, licence and measurements, and why it is the default.
+
+| | |
+|---|---|
+| llama.cpp | the classifier's build (`b12110`, above): `/var/lib/xhaos/classifier/llama-b12110/llama-server`, or the same release unpacked elsewhere |
+| model | `CodeRankEmbed-Q8_0.gguf` (146 MB, MIT), checked against its pinned SHA-256 (recall.md), e.g. in `/var/lib/xhaos/recall/models/` |
+| memory | about 180 to 280 MB resident while it embeds |
+| service | `xhaos-recall.service`, as the `xhaos` user, on a Unix socket in a fresh 0700 folder (`RuntimeDirectory=`). Two threads (`-t 2`) and normal priority: no `Nice=`. A lower priority starves its embedding behind agents' commands for no gain, and two threads leave the classifier's four alone on an 8-core VPS. |
+| Xhaos | gets `-recall-url unix:/run/xhaos-recall/recall.sock` (`-recall-model CodeRankEmbed` is the default); `Wants=` and `After=xhaos-recall.service`, not `Requires=`, so Xhaos starts without it and search falls back to words |
+
+```ini
+# /etc/systemd/system/xhaos-recall.service
+[Unit]
+Description=Xhaos history search embedding model
+After=network.target
+
+[Service]
+User=xhaos
+Group=xhaos
+RuntimeDirectory=xhaos-recall
+RuntimeDirectoryMode=0700
+ExecStart=/var/lib/xhaos/classifier/llama-b12110/llama-server \
+  -m /var/lib/xhaos/recall/models/CodeRankEmbed-Q8_0.gguf \
+  --embedding --pooling cls -t 2 -c 4096 -np 4 -b 2048 -ub 2048 \
+  --host /run/xhaos-recall/recall.sock
+Restart=on-failure
+ProtectSystem=strict
+ReadWritePaths=/run/xhaos-recall
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then add `-recall-url unix:/run/xhaos-recall/recall.sock` to Xhaos's `ExecStart`, and `Wants=xhaos-recall.service` and `After=xhaos-recall.service` to its `[Unit]`, and run `sudo systemctl daemon-reload && sudo systemctl enable --now xhaos-recall && sudo systemctl restart xhaos`. Check it:
+
+```sh
+sudo -u xhaos curl -s --unix-socket /run/xhaos-recall/recall.sock http://localhost/health
+```
+
+`/health` answers `{"status":"ok"}` once the model is loaded. A search answer says when it is by keyword only (no model) or how many chunks have meaning vectors so far. New turns are embedded as they come; the history from before is matched by words unless Xhaos runs with `-recall-backfill`, which takes the two threads for hours (about five for 19,000 chunks). Run that on a quiet machine: next to the classifier, an embedding model with two threads slowed the classifier's median verdict from about 3 to 5 s to about 6.4 s (measured with bge-small; CodeRankEmbed works longer per chunk, so expect at least as much while a backfill runs). To turn it off, remove `-recall-url` and restart Xhaos; `recall.db` stays, and its keyword index keeps working.
+
 ## Reverse proxy (HTTPS)
 
 The page needs HTTPS beyond localhost: browsers only allow some features (copy to clipboard, some storage locks) on secure pages, and the sign-in cookie should never cross the network in the clear.

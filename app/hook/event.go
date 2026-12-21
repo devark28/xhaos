@@ -12,6 +12,8 @@
 // Kinds are strings of the form "<subject>.<what>". The agent kinds are:
 //
 //	agent.created            a new agent (or subagent) exists
+//	agent.forked             the new agent is a fork (after its agent.created;
+//	                         Data: source, forkSeq, sourceWorktrees)
 //	agent.started            a turn began: the agent went from not running to running
 //	agent.turn_ended         a turn ended: running to anything but terminated
 //	                         (Data.outcome: complete, attention, paused or idle)
@@ -91,6 +93,7 @@ import (
 // Event kinds.
 const (
 	AgentCreated          = "agent.created"
+	AgentForked           = "agent.forked"
 	AgentStarted          = "agent.started"
 	AgentTurnEnded        = "agent.turn_ended"
 	AgentCompacted        = "agent.compacted"
@@ -142,6 +145,7 @@ var Kinds = []KindInfo{
 	{AgentWaiting, "An agent waits for you", false},
 	{AgentStarted, "An agent starts a turn", false},
 	{AgentCreated, "An agent is created", false},
+	{AgentForked, "An agent is forked", false},
 	{WorktreeCreated, "An agent creates a git worktree", false},
 	{AgentCompacted, "An agent's conversation is compacted", false},
 	{CommandStarting, "An agent's command starts", false},

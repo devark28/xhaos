@@ -604,6 +604,20 @@ func (s *Service) Index(ws string, projectID int64) string {
 	return strings.TrimSpace(b.String())
 }
 
+// Mentioning names the enabled skills an agent in projectID can use whose
+// name or description mentions word (any case). A fork's system prompt
+// points to the worktree skill this way (package run).
+func (s *Service) Mentioning(ws string, projectID int64, word string) []string {
+	word = strings.ToLower(word)
+	var out []string
+	for _, k := range s.forAgent(ws, projectID) {
+		if strings.Contains(strings.ToLower(k.Name+" "+k.Description), word) {
+			out = append(out, k.Name)
+		}
+	}
+	return out
+}
+
 // Read returns a skill's SKILL.md with the list of its other files, or one
 // of its files (text only, clipped).
 func (s *Service) Read(ws string, projectID int64, name, file string) (string, error) {

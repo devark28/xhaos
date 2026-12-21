@@ -632,6 +632,7 @@ const toolGroups: [string, string, string][] = [
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
   ['artifacts', 'Artifact tray', "Agents save files for you here (reports, exports, images, zips) with artifact_write. It runs at once for every agent, read-only ones too, because the tray is outside the project. An agent can only add: it can never edit or delete an entry, and the tray is not storage for its own working files. Entries stay when the agent ends; you download and delete them in the Artifacts tab."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
+  ['history', 'Conversation history', "Agents search and read their own history freely, compacted parts included, and with scope project every agent's in their project; never another project's. Secrets are removed before anything is indexed. Search is by meaning when the server runs an embedding model (-recall-url), otherwise by keyword."],
   ['mcp', 'This server’s MCP endpoint', 'The tools your MCP tokens and the supervisor chat call (see Settings → MCP access); agents never call them. A token sees only the tools its scopes allow. A tool marked both is also one agents have for themselves.'],
 ];
 // Who calls a tool: shown as a badge on every tool.

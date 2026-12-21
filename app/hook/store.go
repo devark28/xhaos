@@ -394,6 +394,13 @@ func remember(db *sql.DB, ws string, agentID int64, kind, path string, now time.
 	return err
 }
 
+// Worktrees lists the git worktrees the agent created (`git worktree add`, as
+// it ran them), oldest first.
+func Worktrees(q sqlitedb.Querier, ws string, agentID int64) ([]string, error) {
+	p, err := pathsOf(q, ws, agentID)
+	return p.Worktrees, err
+}
+
 // rememberNew is remember that also says whether the path was new.
 func rememberNew(db *sql.DB, ws string, agentID int64, kind, path string, now time.Time) (bool, error) {
 	res, err := db.Exec(`INSERT OR IGNORE INTO agent_paths (workspace_id, agent_id, kind, path, at) VALUES (?, ?, ?, ?, ?)`,

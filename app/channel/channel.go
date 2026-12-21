@@ -762,7 +762,9 @@ func (t *Tools) Specs(string) []llm.Tool {
 		{Name: "subagent_terminate", Description: "End one of your own subagents (and its subagents) that is no longer needed, e.g. when its task is done or went wrong. Only your subagents, never other agents.",
 			Schema: llm.ToolSchema{Properties: map[string]any{"agent": map[string]any{"type": "integer", "description": "The subagent's ID."}}, Required: []string{"agent"}}},
 		{Name: "spawn_agent", Description: "Start a subagent on a focused task. It works in your project with at most your permissions, and gets a channel with you; its final answer arrives in that channel. Use it to split independent work; keep the task self-contained. Choose its model with cost in mind: prefer the cheapest model (see models_list) that can do the task well, and keep larger models for hard reasoning.",
-			Schema: llm.ToolSchema{Properties: map[string]any{"task": str, "title": map[string]any{"type": "string", "description": "A short title for its card."}, "model": map[string]any{"type": "string", "description": "A model from models_list. Default: your own model."}}, Required: []string{"task"}}},
+			Schema: llm.ToolSchema{Properties: map[string]any{"task": str, "title": map[string]any{"type": "string", "description": "A short title for its card."}, "model": map[string]any{"type": "string", "description": "A model from models_list. Default: your own model."},
+				"fork":  map[string]any{"type": "boolean", "description": "Start it as a fork of you: with your whole conversation so far as its context, instead of only the task. Your calls in flight stay yours; it makes its own worktree before writing."},
+				"brief": map[string]any{"type": "boolean", "description": "With fork: start it from a summary and your last few turns only; it finds the rest with history_search. Keeps its context small."}}, Required: []string{"task"}}},
 	}
 }
 
@@ -776,6 +778,8 @@ type input struct {
 	Title   string  `json:"title"`
 	Model   string  `json:"model"`
 	Agent   int64   `json:"agent"`
+	Fork    bool    `json:"fork"`
+	Brief   bool    `json:"brief"`
 }
 
 func (t *Tools) Prepare(ws string, a agent.Agent, c llm.ToolCall) (tool.Call, error) {
@@ -823,6 +827,14 @@ func (t *Tools) Prepare(ws string, a agent.Agent, c llm.ToolCall) (tool.Call, er
 		}
 		call.Summary = firstLine(in.Title + " " + in.Task)
 		call.Preview = "Model: " + model + "\n\n" + in.Task
+		if in.Fork {
+			call.Summary = "fork: " + call.Summary
+			call.Preview = fmt.Sprintf("A fork of #%d, starting with its whole conversation", a.ID)
+			if in.Brief {
+				call.Preview = fmt.Sprintf("A brief fork of #%d, starting with a summary and its last turns", a.ID)
+			}
+			call.Preview += ". Model: " + model + "\n\n" + in.Task
+		}
 	default:
 		call.Summary = c.Name
 	}
@@ -915,7 +927,7 @@ func (t *Tools) Execute(_ context.Context, ws string, a agent.Agent, call tool.C
 		}
 		return tool.Clip(strings.TrimSpace(b.String())), nil
 	case "spawn_agent":
-		return s.spawn(a, in.Task, in.Title, in.Model)
+		return s.spawn(a, spawnRequest{task: in.Task, title: in.Title, model: in.Model, fork: in.Fork, brief: in.Brief, call: call.ID})
 	case "subagent_terminate":
 		target, err := s.descendant(a, in.Agent)
 		if err != nil {
@@ -993,8 +1005,17 @@ func (s *Service) modelsList(a agent.Agent) (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-func (s *Service) spawn(parent agent.Agent, task, title, model string) (string, error) {
-	model = strings.TrimSpace(model)
+// spawnRequest is a spawn_agent call: fork starts the subagent as a fork of
+// its parent (agent.Service.Fork); call is the spawn_agent call's ID.
+type spawnRequest struct {
+	task, title, model string
+	fork, brief        bool
+	call               string
+}
+
+func (s *Service) spawn(parent agent.Agent, req spawnRequest) (string, error) {
+	task, title := req.task, req.title
+	model := strings.TrimSpace(req.model)
 	if model == "" {
 		model = parent.Model
 	}
@@ -1029,11 +1050,20 @@ func (s *Service) spawn(parent agent.Agent, task, title, model string) (string, 
 	if title == "" {
 		title = agent.TitleFrom(task)
 	}
-	child, err := s.agents.Create(agent.CreateRequest{
-		IdempotencyKey: fmt.Sprintf("spawn-%d-%d", parent.ID, s.now().UnixNano()),
-		WorkspaceID:    parent.WorkspaceID, ParentID: parent.ID, Title: title, Role: "Subagent",
-		Provider: parent.Provider, Model: model,
-	})
+	var child agent.Agent
+	if req.fork {
+		child, err = s.agents.Fork(agent.ForkRequest{
+			IdempotencyKey: fmt.Sprintf("spawn-fork-%d-%d", parent.ID, s.now().UnixNano()),
+			WorkspaceID:    parent.WorkspaceID, SourceID: parent.ID, ParentID: parent.ID, Role: "Subagent",
+			Title: title, Provider: parent.Provider, Model: model, Brief: req.brief, Self: req.call,
+		})
+	} else {
+		child, err = s.agents.Create(agent.CreateRequest{
+			IdempotencyKey: fmt.Sprintf("spawn-%d-%d", parent.ID, s.now().UnixNano()),
+			WorkspaceID:    parent.WorkspaceID, ParentID: parent.ID, Title: title, Role: "Subagent",
+			Provider: parent.Provider, Model: model,
+		})
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1049,7 +1079,11 @@ func (s *Service) spawn(parent agent.Agent, task, title, model string) (string, 
 	if s.Wake != nil {
 		s.Wake(parent.WorkspaceID, child.ID)
 	}
-	return fmt.Sprintf("Started subagent #%d (%q, %s) in channel #%d. Its final answer will arrive in that channel.", child.ID, title, model, c.ID), nil
+	kind := "subagent"
+	if req.fork {
+		kind = "fork"
+	}
+	return fmt.Sprintf("Started %s #%d (%q, %s) in channel #%d. Its final answer will arrive in that channel.", kind, child.ID, title, model, c.ID), nil
 }
 
 func ids(list []int64) string {

@@ -110,6 +110,19 @@ export async function restore(id: number) {
   update(s => { restoreAgent(workspaceOf(s).agents, id); }); save();
 }
 
+// forkAgent makes a fork of an agent (its ⋯ menu, /fork): a new top-level agent that
+// starts with the agent's whole conversation; the agent keeps running. With a task the
+// fork starts on it; without one it waits, attached to the composer for the first message.
+export async function forkAgent(sourceId: number, task = ''): Promise<boolean> {
+  if (!connected() || isSample(sourceId)) { toast('Forking needs a backend agent.'); return false; }
+  try {
+    const fork = await call<Agent>('agent', 'Fork', { idempotencyKey: idempotencyKey(), workspaceId: get().active, sourceId, prompt: task });
+    if (!task) update(s => { s.selected.clear(); s.selected.add(fork.id); s.mode = 'message'; });
+    toast(task ? `Forked #${sourceId} as #${fork.id}; it is working on the task.` : `Forked #${sourceId} as #${fork.id}. It is attached to the composer: tell it what to do.`);
+    return true;
+  } catch (error) { toast(errorText(error)); return false; }
+}
+
 // setAgentModel switches an existing agent to another provider and model (an agent's
 // 3-dots menu): its next turn uses them; the transcript stays. A sample agent, or any
 // agent with no backend, has no server record: the choice is kept on the page only.

@@ -266,6 +266,18 @@ func (e *Engine) handle(in input) {
 	case agent.EventCreated:
 		e.setLast(k, agent.StatusIdle)
 		e.emit(a, AgentCreated, nil, nil)
+		if a.ForkOf != 0 {
+			// The fork's paths are still empty; its source's worktrees are
+			// what a hook may want (the fork must not write there).
+			wt, err := Worktrees(e.db, a.WorkspaceID, a.ForkOf)
+			if err != nil || wt == nil {
+				wt = []string{}
+				if err != nil {
+					slog.Warn("hook: source worktrees", "agent", a.ForkOf, "err", err)
+				}
+			}
+			e.emit(a, AgentForked, map[string]any{"source": a.ForkOf, "forkSeq": a.ForkSeq, "sourceWorktrees": wt}, nil)
+		}
 	case agent.EventMessage:
 		var m agent.MessageData
 		if json.Unmarshal(le.Data, &m) == nil && m.From == agent.FromCompaction {
