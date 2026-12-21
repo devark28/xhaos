@@ -165,6 +165,10 @@ never stop, so Xhaos tracks how deep a chain of hooks is and cuts it.
   carries the same depth, and the agent that gets it takes that depth if it is
   higher than its own, so what it does next is one step deeper. A message from
   you sets an agent's depth back to 0.
+- **Forks keep the depth.** A fork of an agent (Fork, `spawn_agent` with fork)
+  takes its source's `hook_depth` and chain, so forking a hook-started agent
+  cannot get out of the guard. The fork is not "started by" the hook (that stays
+  on the source), but its own events count as that deep.
 - **Refused when too deep.** A start or message whose depth would be more than
   **3** is refused.
 - **Refused when too often.** One hook starts at most **10** agents and sends
