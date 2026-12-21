@@ -236,12 +236,16 @@ cannot become code:
 | `worktree.created` | an agent made a git worktree (once per worktree): `path`, `repo` (the project's folder), `agent` |
 | `command.starting` | an agent's shell command is being built; only *Set environment variables* uses it, and it is evaluated at once rather than queued |
 | `agent.idle` | it has rested (completed, paused or idle) for the hook's delay |
+| `memory.saved` | an agent saved a private note (data: `id`, `source`; `suggest` when it asked you to share it) |
+| `memory.suggested` | an agent proposed an edit to a workspace memory (data: `id`, `source`, `replaces`) |
+| `memory.shared` | you shared an agent's note with the workspace (data: `id`, `source`) |
 | `provider.usage` | a model call finished: `provider`, `kind`, `model`, `purpose`, `ok`, `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, and `cost` (USD) with `costSource` when it can be priced; the agent is the event's agent |
 | `provider.limit_warning` | a limit window passed the warning share (Settings, 80% by default) or the provider said `allowed_warning`: `window`, `utilization`, `resetsAt`; once per window per reset |
 | `provider.limit_reached` | a call was refused for a used-up limit or an empty balance: `window`, `credit`, `resetsAt`, `message`; once per block |
 | `provider.limit_reset` | a window's reset time came (a timer, so it also fires after a restart): `provider`, `window`, `resetsAt` |
 
-The `provider.*` kinds are made by `app/limit` and handed to `Engine.Emit`. See
+The `memory.*` kinds are made by `app/memory`; their data has ids and the writer
+but never the note's text. The `provider.*` kinds are made by `app/limit` and handed to `Engine.Emit`. See
 [provider-limits.md](provider-limits.md).
 
 Every event carries the workspace, agent, project, and the paths the agent

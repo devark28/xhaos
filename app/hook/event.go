@@ -39,6 +39,14 @@
 //	provider.limit_reset    a limit's reset time passed; a timer event
 //	                        (Data: provider, window)
 //
+// The memory kinds come from package memory through Engine.Emit (Data: id,
+// source; memory.suggested adds replaces, the workspace memory the edit is
+// for; memory.saved adds suggest when the agent asked the owner to share it):
+//
+//	memory.saved       an agent saved a private note
+//	memory.suggested   an agent proposed an edit to a workspace memory
+//	memory.shared      the owner shared an agent's note with the workspace
+//
 // An agent that is completed is not finished: the owner may send a follow-up.
 // Cleaning on agent.completed would throw a cache away just before it is
 // needed again, so the suggested hooks clean on agent.terminated and on
@@ -104,6 +112,12 @@ const (
 	// is the only event such a hook has, and they are its only hooks.
 	CommandStarting = "command.starting"
 
+	// Memory kinds: what happens to agents' notes (package memory). Their data
+	// carries ids and the writer, never the note's text.
+	MemorySaved     = "memory.saved"
+	MemoryShared    = "memory.shared"
+	MemorySuggested = "memory.suggested"
+
 	// Provider kinds: what model providers report (package limit).
 	ProviderUsage        = "provider.usage"
 	ProviderLimitWarning = "provider.limit_warning"
@@ -132,6 +146,9 @@ var Kinds = []KindInfo{
 	{AgentCompacted, "An agent's conversation is compacted", false},
 	{CommandStarting, "An agent's command starts", false},
 	{AgentQuestionAnswered, "You answer an agent's question", false},
+	{MemorySaved, "An agent saves a private note", false},
+	{MemorySuggested, "An agent suggests an edit to a workspace memory", false},
+	{MemoryShared, "You share an agent's note with the workspace", false},
 	{ProviderLimitReached, "A provider's usage limit is reached", false},
 	{ProviderLimitWarning, "A provider's usage limit is nearly reached", false},
 	{ProviderLimitReset, "A provider's usage limit resets", false},

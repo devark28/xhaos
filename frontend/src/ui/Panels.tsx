@@ -41,7 +41,7 @@ import { restore } from './state/agents.ts';
 import { imagesOf, learnedNote, imageSettings, imageSettingLabel } from '../image-setting.ts';
 import { loadChannel, loadMemories, memoriesAreLoaded } from './state/backend.ts';
 import {
-  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
+  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, shareMemory, unshareMemory, applySuggestion, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
 } from './state/panels.ts';
 
 const html = (value: string) => ({ __html: value });
@@ -64,7 +64,16 @@ function P({ children, muted = false }: { children: ReactNode; muted?: boolean }
 function Memories({ editId }: { editId?: string }) {
   const memories = useApp(s => s.memories);
   const active = useApp(s => s.active);
-  const visible = memories.filter(memory => memory.workspaceId === active);
+  const here = memories.filter(memory => memory.workspaceId === active);
+  // Workspace memories (in every prompt), agents' suggested edits, and agents' private notes.
+  const visible = here.filter(memory => memory.scope !== 'agent');
+  const suggestions = here.filter(memory => memory.scope === 'agent' && memory.replacesId);
+  const notes = here.filter(memory => memory.scope === 'agent' && !memory.replacesId);
+  const w = useApp(s => workspaceOf(s));
+  const titleOf = (id: number) => flatten(w.agents).find(agent => agent.id === id)?.title || '';
+  const asks = (id: number) => notes.some(note => note.agentId === id && note.suggest);
+  const writers = [...new Set(notes.map(note => note.agentId || 0))].sort((a, b) => Number(asks(b)) - Number(asks(a)) || b - a); // agents asking for a share first
+  const asking = notes.filter(note => note.suggest).length;
   const editing = memories.find(memory => memory.id === editId);
   const open = Boolean(editing) || editId === 'new';
   const input = useRef<HTMLTextAreaElement>(null);
@@ -106,22 +115,69 @@ function Memories({ editId }: { editId?: string }) {
   useEffect(() => { if (backend) void loadMemories().then(() => setLoaded(true)); }, [backend]);
   return (
     <Shell title="Workspace memories" action={add}>
-      <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>
+      <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents keep private notes; share one to make it a workspace memory.</p>
       {editId === 'new' && form}
       <MoreList items={visible} keyOf={item => item.id} noun="memories" text={item => item.content} always={item => item.id === editId} listSx={memory.list}
         empty={editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
         render={item => item.id === editId ? <div>{form}</div> : (
-          <article data-memory={item.id} {...stylex.props(memory.row)}>
+          <article data-memory={item.id} {...stylex.props(memory.row, /^agent /.test(item.source || '') && memory.stack)}>
             <div {...stylex.props(memory.content)}>
               <Clamp lines={5} name="memory"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp>
-              {/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}
+              {/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}{item.unreviewed ? ' · not reviewed' : ' · shared'}</small>}
             </div>
-            <div {...stylex.props(memory.actions)}>
+            <div {...stylex.props(/^agent /.test(item.source || '') ? memory.buttons : memory.actions)}>
+              {item.unreviewed && <Button data-keep-memory={item.id} onClick={() => shareMemory(item.id, true)} sx={memory.small}>Keep</Button>}
+              {/^agent /.test(item.source || '') && <Button data-unshare-memory={item.id} onClick={() => unshareMemory(item.id)} sx={memory.small}>Make private</Button>}
               <Button data-edit-memory={item.id} onClick={() => openPanel('memories', { editId: item.id })} sx={memory.small}>Edit</Button>
               <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
             </div>
           </article>
         )} />
+      {suggestions.length > 0 && <section data-memory-section="suggestions" {...stylex.props(memory.section)}>
+        <h3 {...stylex.props(memory.heading)}>Suggested edits <span {...stylex.props(memory.count)}>{suggestions.length}</span></h3>
+        <p {...stylex.props(memory.note)}>An agent cannot change a workspace memory. It leaves its text here for you.</p>
+        <div {...stylex.props(memory.list)}>
+          {suggestions.map(item => {
+            const target = here.find(m => m.id === String(item.replacesId));
+            return (
+              <article key={item.id} data-memory-suggestion={item.id} {...stylex.props(memory.row, memory.stack)}>
+                <small {...stylex.props(shell.muted)}>{item.source}{titleOf(item.agentId || 0) ? ` · ${titleOf(item.agentId || 0)}` : ''} suggests changing #{item.replacesId}</small>
+                {target && <div {...stylex.props(memory.was)}><small {...stylex.props(shell.muted)}>Now</small><Clamp lines={3} name="memory"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(target.content))} /></Clamp></div>}
+                <div><small {...stylex.props(shell.muted)}>Suggested</small><Clamp lines={5} name="suggestion"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp></div>
+                <div {...stylex.props(memory.buttons)}>
+                  <Button data-apply-suggestion={item.id} disabled={!target} onClick={() => applySuggestion(item.id)} sx={memory.small}>Apply</Button>
+                  <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Dismiss</Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>}
+      {notes.length > 0 && <section data-memory-section="notes" {...stylex.props(memory.section)}>
+        <h3 {...stylex.props(memory.heading)}>Notes by agents <span {...stylex.props(memory.count)}>{notes.length}</span></h3>
+        <p {...stylex.props(memory.note)}>Private: only the agent that wrote a note sees it{asking > 0 ? `. ${asking} ${asking === 1 ? 'asks' : 'ask'} you to share` : ''}. Share one to put it in every agent's prompt; read it first.</p>
+        {writers.map(id => {
+          const mine = notes.filter(note => (note.agentId || 0) === id).sort((a, b) => Number(Boolean(b.suggest)) - Number(Boolean(a.suggest)) || Number(b.id) - Number(a.id));
+          return (
+            <div key={id} data-memory-writer={id} {...stylex.props(memory.writer)}>
+              <h4 {...stylex.props(memory.agent)}><a href="#" data-agent-link={id}>#{id}</a> <span {...stylex.props(memory.agentTitle)}>{titleOf(id)}</span> <span {...stylex.props(memory.count)}>{mine.length}</span></h4>
+              <MoreList items={mine} keyOf={item => item.id} noun="notes" text={item => item.content} first={5} listSx={memory.list}
+                render={item => (
+                  <article data-memory-note={item.id} {...stylex.props(memory.row, memory.stack)}>
+                    <div {...stylex.props(memory.content)}>
+                      <Clamp lines={5} name="note"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp>
+                      {item.suggest && <small data-memory-asks {...stylex.props(memory.asks)}>asks you to share this</small>}
+                    </div>
+                    <div {...stylex.props(memory.buttons)}>
+                      <Button data-share-memory={item.id} onClick={() => shareMemory(item.id)} sx={memory.small}>Share with workspace</Button>
+                      <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
+                    </div>
+                  </article>
+                )} />
+            </div>
+          );
+        })}
+      </section>}
       {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}
     </Shell>
   );
@@ -758,6 +814,16 @@ const memory = stylex.create({
   formActions: { display: 'flex', alignItems: 'center', gap: 10 },
   scope: { fontSize: 10, color: colors.textGhost },
   pushRight: { marginLeft: 'auto' },
+  section: { marginTop: 18 },
+  heading: { margin: 0, marginBottom: 2, fontSize: 11, fontWeight: 600, color: colors.textStrong },
+  count: { marginLeft: 4, fontSize: 9, fontWeight: 400, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
+  stack: { display: 'flex', flexDirection: 'column', gap: 6, paddingRight: 10 },
+  was: { opacity: 0.75 },
+  buttons: { display: 'flex', flexWrap: 'wrap', gap: 6 },
+  writer: { marginTop: 10 },
+  agent: { margin: 0, marginBottom: 4, fontSize: 10.5, fontWeight: 500, color: colors.textSub },
+  agentTitle: { fontWeight: 400, color: colors.textFaint },
+  asks: { color: colors.brand },
 });
 
 const channel = stylex.create({

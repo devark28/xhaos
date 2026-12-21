@@ -1989,7 +1989,8 @@ func TestLargeAttachmentsAreReadInParts(t *testing.T) {
 }
 
 // Memories: the user's and agents' notes reach every agent's system prompt
-// as an index; memory_read gives the full text; memory_save is gated.
+// as an index; memory_read gives the full text; an agent's note stays private
+// to it until the owner shares it.
 func TestMemoriesReachEveryAgent(t *testing.T) {
 	h := setup(t, func(turn llm.Turn) (llm.Result, error) {
 		last := turn.Messages[len(turn.Messages)-1]
@@ -2016,28 +2017,44 @@ func TestMemoriesReachEveryAgent(t *testing.T) {
 	if out := h.tools(t, a.ID)["r"].Output; !strings.Contains(out, "Details: no preamble.") || !strings.Contains(out, "from user") {
 		t.Fatalf("memory_read = %q", out)
 	}
-	// memory_save waits under manual review, then reaches another agent.
+	// memory_save never waits (the note is private to its writer): it is in the
+	// writer's next prompt, in nobody else's, until the owner shares it.
 	h.mu.Lock()
 	h.events = nil
 	h.mu.Unlock()
 	h.s.Agents.Message(agent.MessageRequest{IdempotencyKey: "m", WorkspaceID: ws, AgentIDs: []int64{a.ID}, Body: "remember"})
-	h.waitStatus(t, a.ID, agent.StatusAttention)
-	if st := h.tools(t, a.ID)["s"]; st.State != agent.ToolPending {
+	h.waitStatus(t, a.ID, agent.StatusComplete)
+	if st := h.tools(t, a.ID)["s"]; st.State != agent.ToolDone || !strings.Contains(st.Output, "private note #2") {
 		t.Fatalf("memory_save = %+v", st)
 	}
-	h.s.Agents.Decide(agent.DecideRequest{IdempotencyKey: "d", WorkspaceID: ws, AgentID: a.ID, CallID: "s", Allow: true})
-	h.waitStatus(t, a.ID, agent.StatusComplete)
+	h.fake.mu.Lock()
+	system = h.fake.turns[len(h.fake.turns)-1].System
+	h.fake.mu.Unlock()
+	if !strings.Contains(system, "Your own notes") || !strings.Contains(system, "- #2 Use tabs in Go files …") {
+		t.Fatalf("the writer's index:\n%s", system)
+	}
 	b, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "b", WorkspaceID: ws, Prompt: "hi", Provider: "f", Model: "m1"})
 	h.waitStatus(t, b.ID, agent.StatusComplete)
 	h.fake.mu.Lock()
 	system = h.fake.turns[len(h.fake.turns)-1].System
 	h.fake.mu.Unlock()
-	if !strings.Contains(system, "- #2 Use tabs in Go files …") {
-		t.Fatalf("the new agent's index:\n%s", system)
+	if strings.Contains(system, "Use tabs in Go files") {
+		t.Fatalf("another agent sees a private note:\n%s", system)
 	}
 	list, _ := h.s.Memories.Memories(ws)
-	if len(list) != 2 || list[0].Source != fmt.Sprintf("agent #%d", a.ID) {
+	if len(list) != 2 || list[0].Source != fmt.Sprintf("agent #%d", a.ID) || list[0].Scope != memory.ScopeAgent {
 		t.Fatalf("memories = %+v", list)
+	}
+	if _, err := h.s.Memories.Share(ws, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "c", WorkspaceID: ws, Prompt: "hi", Provider: "f", Model: "m1"})
+	h.waitStatus(t, c.ID, agent.StatusComplete)
+	h.fake.mu.Lock()
+	system = h.fake.turns[len(h.fake.turns)-1].System
+	h.fake.mu.Unlock()
+	if want := fmt.Sprintf("- #2 (agent #%d, shared by the owner) Use tabs in Go files …", a.ID); !strings.Contains(system, want) {
+		t.Fatalf("the shared note is not in a new agent's index (want %q):\n%s", want, system)
 	}
 	// Import skips what is already saved.
 	list, _ = h.s.Memories.Import(ws, []string{"brand new", "The user prefers short replies.\nDetails: no preamble."})
