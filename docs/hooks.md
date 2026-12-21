@@ -8,7 +8,7 @@ dozen of them fill a disk.
 
 Open **Settings → Hooks**. Each hook has an event, an optional project (else
 every project in the workspace), an action (run a command, clean build caches,
-notify you, start an agent, or switch agents to another model), and a switch. The **Runs** list
+notify you, start an agent, message an agent, or switch agents to another model), and a switch. The **Runs** list
 at the bottom logs every run: when, which hook, for which agent, the result,
 and how many bytes it freed. The folders the cleaner may remove and their size
 limit are their own section, **Settings → Build caches** (below). Making
@@ -144,11 +144,42 @@ token). The message is a template; empty means the event and the agent.
 **Start an agent.** Starts a new top-level agent you can see in the list, like
 one you start yourself: the workspace's default policy, your chosen provider
 and model, and a task. Its project is the one you choose, or the event's
-project. The task is a template. A hook never makes a loop: an agent that a
-hook started, or one that agent started in turn, never starts another from the
-same hook; a chain of hooks starting agents is at most 3 deep; and a hook
-starts at most 10 agents an hour (30 for the workspace). When the guard
-refuses, Runs shows a *blocked* row saying why.
+project. The task is a template. The agent's card says *started by hook
+<name>*. The loop guard (below) applies.
+
+**Message an agent.** Sends an agent a message that wakes it, like one you
+type, shown in its transcript as *from hook <name>*. Choose the agent: the one
+the event is about, its parent, or a fixed agent by number; and write the
+message (a template). The loop guard (below) applies. An event with no agent,
+an agent with no parent, or a terminated agent is logged as skipped.
+
+### Loop guard (Start an agent and Message an agent)
+
+A hook that starts or messages agents could set off its own events again and
+never stop, so Xhaos tracks how deep a chain of hooks is and cuts it.
+
+- **Depth.** Every agent has a `hook_depth`: 0 for an agent you start by hand.
+  An agent a hook starts stores `started_by_hook` (the hook's id and name) and
+  `hook_depth` = 1 + the depth of the agent whose event fired the hook (0 when
+  the event has no agent, such as a provider's limit). A message from a hook
+  carries the same depth, and the agent that gets it takes that depth if it is
+  higher than its own, so what it does next is one step deeper. A message from
+  you sets an agent's depth back to 0.
+- **Refused when too deep.** A start or message whose depth would be more than
+  **3** is refused.
+- **Refused when too often.** One hook starts at most **10** agents and sends
+  at most **30** messages an hour. These are counted from the hook's *ok* runs
+  in the Runs log in the last hour, so refusals do not count and the log is the
+  record. (The log keeps the newest 1000 runs of a workspace.)
+- **Never its own start.** A hook never messages an agent a hook started from
+  the same event.
+- **Every refusal is a Runs entry** with the status *blocked*, naming the rule
+  and the chain, for example: `Not started. Rule: hooks may start or message
+  agents at most 3 deep (this would be 4). Chain: #12 → hook “Follow up” → #13
+  → hook “Follow up” → #14 → hook “Follow up” → #15 → (new agent)`. Read it as
+  agent #12 fired the hook, which started #13, whose event fired it again, and so on.
+- **Where the numbers are.** `MaxDepth`, `StartsPerHour` and `MessagesPerHour`
+  at the top of `app/hook/guard.go`; nothing else holds them.
 
 **Switch model.** Moves agents to another provider and model with the same
 code as the model menu (`SetModel`): the agent's next turn uses it, and its
