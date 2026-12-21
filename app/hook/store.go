@@ -324,6 +324,13 @@ func remember(db *sql.DB, ws string, agentID int64, kind, path string, now time.
 	return err
 }
 
+// Worktrees lists the git worktrees the agent created (`git worktree add`, as
+// it ran them), oldest first.
+func Worktrees(q sqlitedb.Querier, ws string, agentID int64) ([]string, error) {
+	p, err := pathsOf(q, ws, agentID)
+	return p.Worktrees, err
+}
+
 func pathsOf(q sqlitedb.Querier, ws string, agentID int64) (Paths, error) {
 	p := Paths{Worktrees: []string{}, Touched: []string{}}
 	rows, err := q.Query(`SELECT kind, path FROM agent_paths WHERE workspace_id = ? AND agent_id = ? ORDER BY at, path`, ws, agentID)
