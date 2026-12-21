@@ -76,7 +76,7 @@ export interface State {
   chatFresh: boolean; // New chat: an empty chat, the next message starts it
   chatHistory: boolean; // the chat tab shows the list of earlier chats
   chatDelete: number | null; // the chat the delete dialog is open for
-  toast: { message: string; id: number } | null;
+  toast: { message: string; id: number; agentId?: number } | null;
 
   questionAgentId: number | null;
   knownQuestionBatches: Set<string>;
@@ -189,7 +189,8 @@ export const focusLater = (selector: string) => afterCommit(() => document.query
 
 // ---- toast -----------------------------------------------------------------
 let toastId = 0;
-export function toast(message: string) { update(s => { s.toast = { message, id: ++toastId }; }); }
+// A toast with an agent is a notification: it stays longer and opens that agent's card when clicked.
+export function toast(message: string, agentId?: number) { update(s => { s.toast = { message, id: ++toastId, agentId }; }); }
 export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 // ---- persistence (prototype mode only) -------------------------------------

@@ -12,6 +12,7 @@ import { workers } from '../supervisor.ts';
 import { useApp, workspaceOf, flushAfterCommit } from './state/store.ts';
 import { toggleCollapseAll, notifyAttention } from './state/agents.ts';
 import { setLayout, clearSearch, toggleAgentsOnly } from './state/panels.ts';
+import { showAgent } from './state/location.ts';
 import { SidePanel } from './SidePanel.tsx';
 import { useNarrow } from './narrow.ts';
 
@@ -77,10 +78,15 @@ function Toast() {
   useEffect(() => {
     if (!toast) return;
     setVisible(true);
-    const timer = setTimeout(() => setVisible(false), 4500);
+    const timer = setTimeout(() => setVisible(false), toast.agentId ? 12000 : 4500);
     return () => clearTimeout(timer);
   }, [toast]);
-  return <div id="toast" role="status" data-visible={visible || undefined} {...stylex.props(page.toast, visible && page.toastVisible)}>{toast?.message}</div>;
+  const agentId = toast?.agentId;
+  return (
+    <div id="toast" role="status" data-visible={visible || undefined} data-toast-agent={agentId} title={agentId ? `Open agent #${agentId}` : undefined}
+      onClick={agentId && visible ? () => { setVisible(false); showAgent(agentId); } : undefined}
+      {...stylex.props(page.toast, visible && page.toastVisible, visible && agentId !== undefined && page.toastLink)}>{toast?.message}</div>
+  );
 }
 
 export function App() {
@@ -162,6 +168,7 @@ const page = stylex.create({
     pointerEvents: 'none',
   },
   toastVisible: { opacity: 1 },
+  toastLink: { pointerEvents: 'auto', cursor: 'pointer' },
   workspace: { position: 'fixed', top: 16, left: '50%', transform: 'translateX(-50%)', zIndex: 6, maxWidth: { default: '30%', [breakpoints.narrow]: '45%' }, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontSize: 12, fontWeight: 500, color: colors.textSoft, pointerEvents: 'none' },
 });
 

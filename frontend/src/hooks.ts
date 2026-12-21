@@ -8,10 +8,17 @@ export interface HookKind { kind: string; label: string; delay?: boolean }
 // ($XHAOS_PROJECT_CACHE/…). requires: only where that file sits beside it.
 // whole: the size limit removes all of it at once, never the folders inside.
 export interface HookCache { path: string; requires?: string; whole?: boolean }
-export type HookAction = 'command' | 'clean_caches';
+export type HookAction = 'command' | 'clean_caches' | 'notify' | 'start_agent' | 'switch_model';
+// Who a Switch model hook moves: the agent the event is about, every agent of
+// the event's provider, or those a hook moved off it, back to where they were.
+export type SwitchWho = 'event_agent' | 'provider_agents' | 'move_back';
+// What the notify, start_agent and switch_model actions are set to (package hook, Options).
+export interface HookOptions {
+  message?: string; webhookUrl?: string; task?: string; projectId?: number; provider?: string; model?: string; who?: SwitchWho;
+}
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
-  action: HookAction; command?: string; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
+  action: HookAction; command?: string; options?: HookOptions; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
 }
 export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
@@ -34,7 +41,8 @@ export interface HookRunLog {
 export const RUN_PAGE = 10, RUN_FILTER_FROM = 10;
 
 // A tiny note from the server that a log changed (hook.Notice): never rows.
-export interface HookNotice { workspaceId: string; kind: 'runs' | 'events'; id: number }
+// A notify hook's note carries the line to show (and the agent it is about).
+export interface HookNotice { workspaceId: string; kind: 'runs' | 'events' | 'notify'; id: number; text?: string; agentId?: number }
 
 // mergeTop joins a reloaded first page to the rows the page already holds
 // (newest first, by id): the new ones go on top and the older pages stay where
@@ -85,7 +93,28 @@ export function bytesText(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export const ACTION_LABEL: Record<HookAction, string> = { command: 'Run a command', clean_caches: 'Clean build caches' };
+export const ACTION_LABEL: Record<HookAction, string> = {
+  command: 'Run a command', clean_caches: 'Clean build caches', notify: 'Notify me', start_agent: 'Start an agent', switch_model: 'Switch model',
+};
+export const ACTIONS = Object.keys(ACTION_LABEL) as HookAction[];
+
+export const WHO_LABEL: Record<SwitchWho, string> = {
+  event_agent: 'The agent the event is about',
+  provider_agents: 'Every agent on the event’s provider',
+  move_back: 'Agents a hook moved off the event’s provider, back where they were',
+};
+
+// modelKey is "provider|model", the value of the model menu; '' is none.
+export const modelKey = (provider?: string, model?: string) => (provider && model ? `${provider}|${model}` : '');
+export function splitModelKey(key: string): { provider: string; model: string } {
+  const at = key.indexOf('|');
+  return at < 0 ? { provider: '', model: '' } : { provider: key.slice(0, at), model: key.slice(at + 1) };
+}
+
+// webhookHost is where a webhook goes, without the path that may hold a secret.
+export function webhookHost(url: string): string {
+  try { return new URL(url).host; } catch { return ''; }
+}
 
 // when says what makes a hook run: its event, and for an idle hook, how long.
 export function when(h: Pick<Hook, 'event' | 'afterSecs'>, kinds: HookKind[]): string {

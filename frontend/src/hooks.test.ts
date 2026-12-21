@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, linesOf, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, linesOf, when, ACTIONS, ACTION_LABEL, WHO_LABEL, modelKey, splitModelKey, webhookHost } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
   const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }, { path: '$XHAOS_PROJECT_CACHE/uv', whole: true }, { path: '$XHAOS_PROJECT_CACHE/cargo-target' }];
@@ -99,4 +99,22 @@ test('a note reloads only a log that is shown, once per burst', () => {
   fire();
   assert.deepEqual([runs, events], [1, 1]);
   assert.equal(live.subscribers(), 0);
+});
+
+test('every action has a label, and the new ones are offered', () => {
+  assert.deepEqual(ACTIONS, ['command', 'clean_caches', 'notify', 'start_agent', 'switch_model']);
+  assert.ok(ACTIONS.every(a => ACTION_LABEL[a].length > 0));
+  assert.deepEqual(Object.keys(WHO_LABEL), ['event_agent', 'provider_agents', 'move_back']);
+});
+
+test('a model menu value round-trips, and keeps a model name with a bar', () => {
+  assert.equal(modelKey('claude', 'sonnet'), 'claude|sonnet');
+  assert.equal(modelKey('claude', ''), '');
+  assert.deepEqual(splitModelKey('openai|gpt|x'), { provider: 'openai', model: 'gpt|x' });
+  assert.deepEqual(splitModelKey(''), { provider: '', model: '' });
+});
+
+test('a webhook shows its host and never the path that may hold a secret', () => {
+  assert.equal(webhookHost('https://hooks.example.com/services/T0/B0/SECRET'), 'hooks.example.com');
+  assert.equal(webhookHost('not a url'), '');
 });

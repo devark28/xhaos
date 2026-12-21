@@ -2,8 +2,9 @@
 // agent is terminated, has been idle a day...). A hook is "on this event,
 // run this action"; the action is a command (approved by you when you turn
 // its switch on, then run in the sandbox as the agent could), the built-in
-// cleaner of build caches in the worktrees the agent created. Every event
-// can take every action. Below the list: the log of runs (RunLog.tsx). The
+// cleaner of build caches in the worktrees the agent created, a note to you
+// (Notify me, with an optional webhook), a new agent (Start an agent), or a
+// move of agents to another model (Switch model). Every event can take every action. Below the list: the log of runs (RunLog.tsx). The
 // cleaner's folders and size limit are Settings → Build caches; environment
 // variables for the agent's commands are Settings → Command environment.
 import { useEffect, useState } from 'react';
@@ -15,14 +16,44 @@ import { call } from './state/backend.ts';
 import { openPanel } from './state/panels.ts';
 import { toast, errorText, useApp } from './state/store.ts';
 import { RunLog } from './RunLog.tsx';
-import { ACTION_LABEL, parseAfter, when, type Hook, type HookAction, type HookKind, type HookOverview } from '../hooks.ts';
+import { modelOptions } from './state/composer.ts';
+import { allowNotifications, notificationState } from './state/notify.ts';
+import { ACTION_LABEL, ACTIONS, WHO_LABEL, modelKey, parseAfter, splitModelKey, webhookHost, when, type Hook, type HookAction, type HookKind, type HookOptions, type HookOverview, type SwitchWho } from '../hooks.ts';
 
 const HINT = 'A hook runs by itself when its event happens. A command hook is off until you switch it on and approve the exact command shown, and the scripts it names (bash x.sh, ./x.sh, python3 x.py) are approved by their content: if one changes, the hook does not run and switches itself off until you approve it again. Editing the command turns it off too. It runs inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables (XHAOS_AGENT, XHAOS_WORKTREES, XHAOS_EVENT…), never inside the command text.';
 const SANDBOX_NOTE = 'It runs by itself when the event happens, inside the sandbox, in the agent’s project, with the agent’s own access (a read-only agent’s hook cannot write) and no secrets. What happened reaches it only as environment variables. Editing the command, or a script it names, turns the hook off and asks again.';
 const CLEAN_HINT = 'Removes build caches (the folders listed in Settings → Build caches: git-ignored, at most 4 levels below a worktree’s root) from the git worktrees the agent created with git worktree add, and only those. It never touches source, tracked files, anything uncommitted, other worktrees, or the project’s own folder.';
 
-interface Draft { id: number; name: string; event: string; after: string; projectId: number; action: HookAction; command: string; enabled: boolean; saved: string }
-const blank = (kinds: HookKind[]): Draft => ({ id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', enabled: true, saved: '' });
+// The one-line help of each new action; $XHAOS_… are the names a command gets too.
+const TEMPLATE = 'Use $XHAOS_EVENT, $XHAOS_AGENT, $XHAOS_AGENT_TITLE, $XHAOS_PROVIDER, $XHAOS_PROJECT…';
+const NOTIFY_HINT = 'Shows a note on this page and, if you allow it, a browser notification; a webhook gets the same note as JSON.';
+const START_HINT = 'Starts a new agent like one you start yourself; one it started cannot start another from this hook.';
+const SWITCH_HINT = 'Moves running agents to another model; “back where they were” undoes what a hook moved.';
+
+interface Draft {
+  id: number; name: string; event: string; after: string; projectId: number; action: HookAction; command: string; enabled: boolean; saved: string;
+  message: string; webhookUrl: string; task: string; targetProject: number; model: string; who: SwitchWho;
+}
+const blank = (kinds: HookKind[]): Draft => ({
+  id: 0, name: '', event: kinds[0]?.kind ?? 'agent.terminated', after: '24h', projectId: 0, action: 'clean_caches', command: '', enabled: true, saved: '',
+  message: '', webhookUrl: '', task: '', targetProject: 0, model: '', who: 'event_agent',
+});
+// optionsOf is what the draft sends for its action (the server drops the rest).
+const optionsOf = (d: Draft): HookOptions => {
+  const m = splitModelKey(d.model);
+  if (d.action === 'notify') return { message: d.message, webhookUrl: d.webhookUrl };
+  if (d.action === 'start_agent') return { task: d.task, projectId: d.targetProject, ...m };
+  if (d.action === 'switch_model') return d.who === 'move_back' ? { who: d.who } : { who: d.who, ...m };
+  return {};
+};
+// summary is the one line a listed hook shows of what it does.
+const summary = (h: Hook, projects: { id: number; name: string }[]): string => {
+  const o = h.options ?? {};
+  if (h.action === 'notify') return `${o.message || 'The event and the agent'}${o.webhookUrl ? ` · webhook: ${webhookHost(o.webhookUrl)}` : ''}`;
+  if (h.action === 'start_agent') return `${o.provider} ${o.model} in ${o.projectId ? projects.find(p => p.id === o.projectId)?.name ?? `project ${o.projectId}` : 'the event’s project'}: ${o.task}`;
+  if (h.action === 'switch_model') return o.who === 'move_back' ? WHO_LABEL.move_back : `${WHO_LABEL[o.who ?? 'event_agent']} → ${o.provider} ${o.model}`;
+  return '';
+};
 
 export function HooksSettings() {
   const ws = useApp(s => s.active), projects = useApp(s => s.projects);
@@ -41,7 +72,9 @@ export function HooksSettings() {
     try { const out = await run(); await load(); return out; } catch (e) { toast(`Could not ${what}: ${errorText(e)}`); return null; }
   };
 
-  const edit = (h: Hook) => { setError(''); setDraft({ id: h.id, name: h.name, event: h.event, after: h.afterSecs ? `${Math.round(h.afterSecs / 60)}m` : '24h', projectId: h.projectId, action: h.action, command: h.command ?? '', enabled: h.enabled, saved: h.command ?? '' }); };
+  const edit = (h: Hook) => { setError(''); setDraft({ id: h.id, name: h.name, event: h.event, after: h.afterSecs ? `${Math.round(h.afterSecs / 60)}m` : '24h', projectId: h.projectId, action: h.action, command: h.command ?? '', enabled: h.enabled, saved: h.command ?? '',
+    message: h.options?.message ?? '', webhookUrl: h.options?.webhookUrl ?? '', task: h.options?.task ?? '', targetProject: h.options?.projectId ?? 0,
+    model: modelKey(h.options?.provider, h.options?.model), who: h.options?.who ?? 'event_agent' }); };
   const save = async () => {
     if (!draft) return;
     const kind = over.kinds.find(k => k.kind === draft.event);
@@ -52,10 +85,12 @@ export function HooksSettings() {
       afterSecs = r.seconds;
     }
     if (draft.action === 'command' && !draft.command.trim()) { setError('Write the command to run.'); return; }
+    if (draft.action === 'start_agent' && !draft.task.trim()) { setError('Write the task the new agent is given.'); return; }
+    if ((draft.action === 'start_agent' || (draft.action === 'switch_model' && draft.who !== 'move_back')) && !draft.model) { setError('Choose a model.'); return; }
     const name = draft.name.trim() || `${ACTION_LABEL[draft.action]}: ${when({ event: draft.event, afterSecs }, over.kinds).toLowerCase()}`;
     const saved = await act('save the hook', () => call<Hook>('hook', 'Save', {
       workspaceId: ws, id: draft.id, projectId: draft.projectId, name, event: draft.event, afterSecs, action: draft.action,
-      command: draft.action === 'command' ? draft.command : '', enabled: draft.enabled,
+      command: draft.action === 'command' ? draft.command : '', options: optionsOf(draft), enabled: draft.enabled,
     }));
     if (saved) setDraft(null);
   };
@@ -79,6 +114,7 @@ export function HooksSettings() {
             {ACTION_LABEL[h.action]} · when: {when(h, over.kinds).toLowerCase()} · in {scope(h.projectId)}
           </span>
           {h.action === 'command' && <code {...stylex.props(s.code)}>{h.command}</code>}
+          {(h.action === 'notify' || h.action === 'start_agent' || h.action === 'switch_model') && <span data-hook-summary {...stylex.props(s.muted)}>{summary(h, projects)}</span>}
           {h.action === 'command' && !!h.scripts?.length && <span data-hook-scripts {...stylex.props(s.muted)}>Scripts approved by content: {h.scripts.join(', ')}</span>}
           {h.action === 'command' && !h.approved && confirming !== h.id && <span data-hook-unapproved {...stylex.props(s.muted)}>Off: switch on to approve this command{h.scripts?.length ? ' and its scripts' : ''}.</span>}
           {h.action === 'command' && h.approved && changed(h) && confirming !== h.id && (
@@ -122,8 +158,7 @@ export function HooksSettings() {
             </select></label>
           <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Action<Info text={CLEAN_HINT} /></span>
             <select data-hook-action value={draft.action} onChange={e => setDraft({ ...draft, action: e.target.value as HookAction })} {...stylex.props(s.input)}>
-              <option value="clean_caches">{ACTION_LABEL.clean_caches}</option>
-              <option value="command">{ACTION_LABEL.command}</option>
+              {ACTIONS.map(a => <option key={a} value={a}>{ACTION_LABEL[a]}</option>)}
             </select></label>
           {draft.action === 'clean_caches' && <span data-hook-caches-link {...stylex.props(s.muted)}>Removes only git-ignored cache folders, up to 4 levels below the worktree. Folders and size limit: <button type="button" data-open-build-caches onClick={() => openPanel('settings', { section: 'build-caches' })} {...stylex.props(s.link)}>Settings → Build caches</button>.</span>}
           {draft.action === 'command' && <>
@@ -133,6 +168,34 @@ export function HooksSettings() {
             <span data-hook-approval-note {...stylex.props(s.muted)}>{draft.id && draft.command.trim() !== draft.saved.trim()
               ? 'You changed the command: the hook goes off when you save, and you approve the new command when you switch it on.'
               : 'A new command starts off. You approve it, seeing the exact text, when you switch the hook on. Scripts it names (bash x.sh, ./x.sh) are approved by their content too.'}</span>
+          </>}
+          {draft.action === 'notify' && <>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Message</span>
+              <input data-hook-message value={draft.message} onChange={e => setDraft({ ...draft, message: e.target.value })} placeholder="$XHAOS_EVENT: $XHAOS_AGENT_TITLE" {...stylex.props(s.input)} /></label>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Webhook</span>
+              <input data-hook-webhook value={draft.webhookUrl} onChange={e => setDraft({ ...draft, webhookUrl: e.target.value })} placeholder="https://… (optional)" {...stylex.props(s.input)} /></label>
+            <span data-hook-notify-hint {...stylex.props(s.muted)}>{NOTIFY_HINT} {TEMPLATE}</span>
+            {notificationState() === 'default' && <span {...stylex.props(s.muted)}>Browser notifications are not allowed yet. <button type="button" data-allow-notifications onClick={() => { void allowNotifications().then(() => setDraft({ ...draft })); }} {...stylex.props(s.link)}>Allow</button></span>}
+          </>}
+          {draft.action === 'start_agent' && <>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Project</span>
+              <select data-hook-target-project value={draft.targetProject} onChange={e => setDraft({ ...draft, targetProject: Number(e.target.value) })} {...stylex.props(s.input)}>
+                <option value={0}>The event’s project</option>
+                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select></label>
+            <ModelRow draft={draft} setDraft={setDraft} />
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Task</span>
+              <textarea data-hook-task rows={3} value={draft.task} onChange={e => setDraft({ ...draft, task: e.target.value })}
+                placeholder="Look into why $XHAOS_AGENT_TITLE stopped" {...stylex.props(s.input)} /></label>
+            <span data-hook-start-hint {...stylex.props(s.muted)}>{START_HINT} {TEMPLATE}</span>
+          </>}
+          {draft.action === 'switch_model' && <>
+            <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Which</span>
+              <select data-hook-who value={draft.who} onChange={e => setDraft({ ...draft, who: e.target.value as SwitchWho })} {...stylex.props(s.input)}>
+                {(Object.keys(WHO_LABEL) as SwitchWho[]).map(w => <option key={w} value={w}>{WHO_LABEL[w]}</option>)}
+              </select></label>
+            {draft.who !== 'move_back' && <ModelRow draft={draft} setDraft={setDraft} />}
+            <span data-hook-switch-hint {...stylex.props(s.muted)}>{SWITCH_HINT}</span>
           </>}
           {error && <p data-hook-error {...stylex.props(s.warn)}>{error}</p>}
           <div {...stylex.props(s.actions)}>
@@ -149,6 +212,19 @@ export function HooksSettings() {
       <h4 {...stylex.props(s.head)}>Runs</h4>
       <RunLog kinds={over.kinds} />
     </div>
+  );
+}
+
+function ModelRow({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => void }) {
+  const choices = modelOptions();
+  const known = choices.some(c => modelKey(c.provider, c.model) === draft.model);
+  return (
+    <label {...stylex.props(s.row)}><span {...stylex.props(s.label)}>Model</span>
+      <select data-hook-model value={draft.model} onChange={e => setDraft({ ...draft, model: e.target.value })} {...stylex.props(s.input)}>
+        <option value="">Choose a model…</option>
+        {draft.model && !known && <option value={draft.model}>{draft.model.replace('|', ' ')}</option>}
+        {choices.map(c => <option key={c.id} value={modelKey(c.provider, c.model)}>{c.label}</option>)}
+      </select></label>
   );
 }
 
