@@ -17,6 +17,25 @@ var deferredResult = map[string]any{
 	"contentItems": []any{map[string]any{"type": "inputText", "text": "Xhaos runs this tool; its result comes in the next message."}},
 }
 
+// sandboxNote explains the read-only sandbox Codex reports to the model. Codex's
+// own shell and file tools are off and its sandbox is read-only on purpose:
+// Xhaos runs every command and file change through its own tools, which carry
+// the agent's real policy. Codex shows the model "sandbox: read-only" as a
+// session rule, and a model told otherwise only in the conversation refuses to
+// write at all (agent #346, 2026-12-21). So it is said here, at the same level.
+const sandboxNote = "About this session's sandbox: Codex's built-in sandbox is read-only and its own shell is off on purpose. " +
+	"Xhaos runs every command and file change through the tools it gives you (bash, file and artifact tools and the rest), " +
+	"and those tools carry this agent's real permissions, which can include writing files and running commands. " +
+	"The read-only sandbox does not apply to them: use them to do the work. If one of them refuses, that refusal is the real limit."
+
+// withSandboxNote is the system prompt Codex gets: Xhaos's, then sandboxNote.
+func withSandboxNote(system string) string {
+	if system == "" {
+		return sandboxNote
+	}
+	return system + "\n\n" + sandboxNote
+}
+
 // run is one turn: start Codex, restore the thread, start the turn, and read
 // its notifications until it completes. The first tool call is answered at
 // once and the turn is interrupted; every call made in it is returned.
@@ -107,9 +126,7 @@ func (a Adapter) run(ctx context.Context, program string, env []string, cwd stri
 		"approvalPolicy": "never",
 		"dynamicTools":   dynamicTools(turn.Tools),
 	}
-	if turn.System != "" {
-		threadParams["baseInstructions"] = turn.System
-	}
+	threadParams["baseInstructions"] = withSandboxNote(turn.System)
 	raw, err := p.call("thread/start", threadParams)
 	if err != nil {
 		return llm.Result{}, fail(err.Error())

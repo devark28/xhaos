@@ -42,7 +42,7 @@ On a Linux server with systemd (Debian or Ubuntu for the optional parts), the in
 curl -fsSL https://raw.githubusercontent.com/devark28/xhaos/main/install.sh | sh
 ```
 
-It installs the latest release (checksum verified), creates the `xhaos` user and a systemd service, and offers optional parts: build tools and languages, browsers for UI tests, rootless Podman, and speech dictation with a local Whisper model. Run it again to update. See [docs/deploy.md](docs/deploy.md#the-installer).
+It installs the latest release (checksum verified), creates the `xhaos` user and a systemd service, and offers optional parts: build tools and languages, browsers for UI tests, rootless Podman, and speech dictation with a local Whisper model. Run it again to update: it asks only on a first install, keeps its answers in `/etc/xhaos/install.conf`, and keeps flags you added to the service file by hand (with a diff and a backup). See [docs/deploy.md](docs/deploy.md#the-installer).
 
 Or build a static binary with the page built in yourself:
 
