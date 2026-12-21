@@ -370,14 +370,6 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
-	// Rust builds into one folder per project, in its cache, unless the
-	// workspace turned that off (Settings → Build caches).
-	runner.Sandbox.ProjectEnv = func(root string) []string {
-		if hook.SharesRustTarget(db, root) {
-			return []string{"CARGO_TARGET_DIR=" + sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}.CargoTarget(root)}
-		}
-		return nil
-	}
 	// The server's own PATH must not reach into a folder commands can write
 	// (an older installer put the cache's Flutter there); each command's
 	// start checks again for its project.
@@ -389,6 +381,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
+	runner.CommandEnv = hooks.CommandEnv
 	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
 	catalog.More = func() []tool.Info {

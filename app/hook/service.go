@@ -32,6 +32,10 @@ type Overview struct {
 	Kinds    []KindInfo  `json:"kinds"`
 	Settings Settings    `json:"settings"`
 	Defaults []CachePath `json:"defaultCaches"`
+	// Variables and Refused are for the "Set environment variables" form:
+	// what a value may use and the names that cannot be set.
+	Variables []VarInfo `json:"variables"`
+	Refused   []string  `json:"refusedEnv"`
 }
 
 // Hooks returns the workspace's hooks, the events they can use, and its cache list.
@@ -50,7 +54,7 @@ func (s *Service) Hooks(workspaceID string) (Overview, error) {
 	for i := range hooks {
 		hooks[i] = s.decorate(hooks[i])
 	}
-	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches}, nil
+	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches, Variables: Variables, Refused: RefusedEnv}, nil
 }
 
 // SaveRequest adds a hook (ID 0) or changes one.
@@ -63,6 +67,8 @@ type SaveRequest struct {
 	AfterSecs   int64  `json:"afterSecs,omitempty"`
 	Action      string `json:"action"`
 	Command     string `json:"command,omitempty"`
+	// Env: the variables of a "Set environment variables" hook.
+	Env []EnvVar `json:"env,omitempty"`
 	// Enabled is the wanted switch. A command hook is always saved off when
 	// its command is new or changed: the owner turns it on with SetEnabled,
 	// which is where the command is approved.
@@ -78,6 +84,15 @@ const (
 func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Command = strings.TrimSpace(req.Command)
+	if req.Action == ActionSetEnv {
+		// Its only event, and the form need not send it. Not agent.created
+		// or agent.started: those reach the engine through a queue, so a
+		// command could start before the variables were known.
+		if req.Event != "" && req.Event != CommandStarting {
+			return req, fmt.Errorf("%w: \"Set environment variables\" works when a command starts, not on %s", apperr.Invalid, req.Event)
+		}
+		req.Event = CommandStarting
+	}
 	info, ok := kindInfo(req.Event)
 	if !ok {
 		return req, fmt.Errorf("%w: unknown event %q", apperr.Invalid, req.Event)
@@ -88,10 +103,24 @@ func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	case !info.Delay:
 		req.AfterSecs = 0
 	}
+	if req.Event == CommandStarting && req.Action != ActionSetEnv {
+		return req, fmt.Errorf("%w: only \"Set environment variables\" can run when a command starts: the command is already starting", apperr.Invalid)
+	}
 	switch req.Action {
 	case ActionCleanCaches:
+		req.Command, req.Env = "", nil
+	case ActionSetEnv:
 		req.Command = ""
+		env, err := CleanEnv(req.Env)
+		if err != nil {
+			return req, err
+		}
+		if len(env) == 0 {
+			return req, fmt.Errorf("%w: give at least one variable", apperr.Invalid)
+		}
+		req.Env = env
 	case ActionCommand:
+		req.Env = nil
 		if req.Command == "" {
 			return req, fmt.Errorf("%w: give the command to run", apperr.Invalid)
 		}
@@ -114,8 +143,18 @@ func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 
 func defaultName(req SaveRequest, info KindInfo) string {
 	what := "Clean build caches"
-	if req.Action == ActionCommand {
+	switch req.Action {
+	case ActionCommand:
 		what = "Run a command"
+	case ActionSetEnv:
+		what = "Set environment variables"
+		if len(req.Env) > 0 {
+			names := make([]string, len(req.Env))
+			for i, v := range req.Env {
+				names[i] = v.Name
+			}
+			return what + ": " + strings.Join(names, ", ")
+		}
 	}
 	when := strings.ToLower(info.Label)
 	if info.Delay {
@@ -156,8 +195,8 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand {
 			req.Enabled = false // a new command is not approved yet
 		}
-		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
+		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, env, enabled, approved_hash, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, envText(req.Env), b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
 		if err != nil {
 			return Hook{}, err
 		}
@@ -180,9 +219,9 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand && hash == "" {
 			req.Enabled = false
 		}
-		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, enabled = ?, approved_hash = ?,
+		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, env = ?, enabled = ?, approved_hash = ?,
 			approved_files = CASE WHEN ? = '' THEN '' ELSE approved_files END WHERE id = ?`,
-			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, hash, id); err != nil {
+			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, envText(req.Env), b2i(req.Enabled), hash, hash, id); err != nil {
 			return Hook{}, err
 		}
 		s.forget(old)
@@ -205,6 +244,15 @@ func (s *Service) catchUp(h Hook) {
 	if s.engine != nil {
 		_ = s.engine.CatchUp(h)
 	}
+}
+
+// envText is the stored form of a hook's variables.
+func envText(env []EnvVar) string {
+	if len(env) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(env)
+	return string(b)
 }
 
 func b2i(b bool) int {
@@ -445,29 +493,26 @@ func (s *Service) Runs(req RunsRequest) (RunLog, error) {
 	return out, hk.Err()
 }
 
-// BuildCachesRequest sets the workspace's build cache settings.
+// BuildCachesRequest sets the cap on a project's cache folders.
 type BuildCachesRequest struct {
 	WorkspaceID string `json:"workspaceId"`
-	// ShareRustTarget and TargetCapGB: see Settings. A cap below 0 is
-	// refused; 0 means no cap.
-	ShareRustTarget bool `json:"shareRustTarget"`
-	TargetCapGB     int  `json:"targetCapGB"`
+	// CapGB: see Settings.BuildCapGB. Below 0 is refused; 0 means no cap.
+	CapGB int `json:"capGB"`
 }
 
-// MaxTargetCapGB bounds the cap the owner may type (a petabyte is a typo).
-const MaxTargetCapGB = 100000
+// MaxBuildCapGB bounds the cap the owner may type (a petabyte is a typo).
+const MaxBuildCapGB = 100000
 
-// SetBuildCaches sets whether Rust builds into one target per project, and how large that target may grow.
+// SetBuildCaches sets how large a project's $XHAOS_PROJECT_CACHE folders may grow.
 func (s *Service) SetBuildCaches(req BuildCachesRequest) (Settings, error) {
 	if _, err := workspace.Get(s.db, req.WorkspaceID); err != nil {
 		return Settings{}, err
 	}
-	if req.TargetCapGB < 0 || req.TargetCapGB > MaxTargetCapGB {
-		return Settings{}, fmt.Errorf("%w: the cap is between 0 (none) and %d GB", apperr.Invalid, MaxTargetCapGB)
+	if req.CapGB < 0 || req.CapGB > MaxBuildCapGB {
+		return Settings{}, fmt.Errorf("%w: the cap is between 0 (none) and %d GB", apperr.Invalid, MaxBuildCapGB)
 	}
-	if _, err := s.db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', ?, ?)
-		ON CONFLICT (workspace_id) DO UPDATE SET share_target = excluded.share_target, target_cap_gb = excluded.target_cap_gb`,
-		req.WorkspaceID, b2i(req.ShareRustTarget), req.TargetCapGB); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO hook_settings (workspace_id, caches, target_cap_gb) VALUES (?, '', ?)
+		ON CONFLICT (workspace_id) DO UPDATE SET target_cap_gb = excluded.target_cap_gb`, req.WorkspaceID, req.CapGB); err != nil {
 		return Settings{}, err
 	}
 	return settingsOf(s.db, req.WorkspaceID)
@@ -486,6 +531,14 @@ func (s *Service) SetCaches(req CachesRequest) (Settings, error) {
 	}
 	clean := []CachePath{}
 	for _, c := range req.Caches {
+		if _, ok := inProjectCache(c.Path); ok {
+			p, err := cleanProjectCachePath(c.Path)
+			if err != nil {
+				return Settings{}, err
+			}
+			clean = append(clean, CachePath{Path: p, Whole: c.Whole})
+			continue
+		}
 		p, err := cleanCachePath(c.Path)
 		if err != nil {
 			return Settings{}, err

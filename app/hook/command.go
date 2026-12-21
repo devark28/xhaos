@@ -55,7 +55,11 @@ func (e *Engine) command(ctx context.Context, h Hook, ev Event) (status, msg str
 	if verdict, why := a.Policy.Gate(call.Effect, call.Commit); verdict == policy.Deny {
 		return RunSkipped, "Not run: " + why + "."
 	}
-	out, err := tool.ExecuteWith(ctx, ev.ProjectRoot, e.Sandbox, sandbox.Extra{Env: Env(h, ev)}, call)
+	env := Env(h, ev)
+	if ev.ProjectRoot != "" {
+		env = append(env, "XHAOS_PROJECT_CACHE="+e.Sandbox.ProjectCache(ev.ProjectRoot))
+	}
+	out, err := tool.ExecuteWith(ctx, ev.ProjectRoot, e.Sandbox, sandbox.Extra{Env: env}, call)
 	if err != nil {
 		return RunFailed, err.Error()
 	}
@@ -88,6 +92,7 @@ const envLimit = 60_000
 //	XHAOS_PARENT        its parent's number (0: none)
 //	XHAOS_PROJECT       the project's id (0: none)
 //	XHAOS_PROJECT_ROOT  the project's folder
+//	XHAOS_PROJECT_CACHE the project's folder in the sandbox cache (set by the command hook runner)
 //	XHAOS_WORKTREES     the worktrees the agent created, one per line
 //	XHAOS_TOUCHED       the files it wrote, one per line
 //	XHAOS_EVENT_JSON    the whole event as JSON (left out when very large)
