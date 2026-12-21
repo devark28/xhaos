@@ -3,7 +3,7 @@
 // run this action"; the action is a command (approved by you when you turn
 // its switch on, then run in the sandbox as the agent could) or the built-in cleaner of
 // build caches in the worktrees the agent created. Below the list: the
-// log of runs (RunLog.tsx). The cleaner's folders and the shared Rust target
+// log of runs (RunLog.tsx). The cleaner's folders and the shared build caches
 // are Settings → Build caches.
 import { useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
@@ -70,7 +70,7 @@ export function HooksSettings() {
     <div data-hooks-settings {...stylex.props(s.root)}>
       <p {...stylex.props(s.muted)}>Do something when an agent’s life changes. <Info text={HINT} /></p>
 
-      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one with “Add a hook…”. To keep Rust builds from filling the disk, add one with the action “Clean build caches”, for example when an agent is terminated.</p>}
+      {over.hooks.length === 0 && <p data-hooks-empty {...stylex.props(s.muted)}>No hooks yet: nothing runs by itself until you add one with “Add a hook…”. To keep build output from filling the disk, add one with the action “Clean build caches”, for example when an agent is terminated.</p>}
       {over.hooks.map(h => (
         <div key={h.id} data-hook={h.id} {...stylex.props(s.item)}>
           <Toggle name={`hook-${h.id}`} label={h.name} on={h.enabled} onChange={on => switchOf(h, on)} />

@@ -1,12 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, buildCachesText, parseBuildCaches, sameBuildCaches, when } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
   const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
   assert.equal(cachesText(list), 'target | Cargo.toml\n.turbo');
   assert.deepEqual(parseCaches('target | Cargo.toml\n\n  .turbo  \n |x'), list);
   assert.deepEqual(parseCaches(''), []);
+});
+
+test('build cache lists round-trip through their text', () => {
+  const list = [{ name: 'CARGO_TARGET_DIR', dir: 'cargo-target', partial: true }, { name: 'UV_CACHE_DIR', dir: 'uv' }];
+  assert.equal(buildCachesText(list), 'CARGO_TARGET_DIR = cargo-target | by part\nUV_CACHE_DIR = uv');
+  assert.deepEqual(parseBuildCaches(buildCachesText(list)), { list });
+  assert.deepEqual(parseBuildCaches('\n  A=b  \n'), { list: [{ name: 'A', dir: 'b' }] });
+  assert.deepEqual(parseBuildCaches(''), { list: [] });
+  for (const bad of ['just words', 'A =', '= b', 'A = b | sometimes', 'A = b | by part | x']) assert.ok('error' in parseBuildCaches(bad), bad);
+  assert.ok(sameBuildCaches(list, [...list]) && !sameBuildCaches(list, list.slice(1)) && !sameBuildCaches(list, [list[0]!, { name: 'UV_CACHE_DIR', dir: 'uv', partial: true }]));
 });
 
 test('idle delays parse and print', () => {

@@ -13,9 +13,13 @@ export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
   action: string; status: 'ok' | 'failed' | 'skipped' | 'blocked'; message: string; bytesFreed: number; at: string; millis: number;
 }
+// One build cache: an environment variable pointing at a folder in the
+// project's shared cache. partial: when the size limit is hit, the folders
+// inside it may be removed one at a time (otherwise it goes whole).
+export interface BuildCache { name: string; dir: string; partial?: boolean }
 // A workspace's Build caches settings (Settings → Build caches).
-export interface BuildCaches { caches: HookCache[]; shareRustTarget: boolean; targetCapGB: number }
-export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[] }
+export interface BuildCaches { caches: HookCache[]; shareBuildCaches: boolean; buildCaches: BuildCache[]; buildCapGB: number }
+export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[]; defaultBuildCaches: BuildCache[] }
 // A page of the run log, newest first (see mergeTop for how a reload joins pages).
 export interface HookRunLog {
   runs: HookRun[]; bytesFreed: number; total: number; matching: number; more: boolean;
@@ -49,6 +53,31 @@ export function parseCaches(text: string): HookCache[] {
   }
   return out;
 }
+
+// The build cache list as text, one per line: "NAME = folder", then
+// "| by part" when the folders inside may be removed one at a time.
+const BY_PART = 'by part';
+export const buildCachesText = (list: BuildCache[]) => list.map(c => `${c.name} = ${c.dir}${c.partial ? ` | ${BY_PART}` : ''}`).join('\n');
+
+// parseBuildCaches reads that text. A line without "NAME = folder" is an
+// error to show, never dropped silently; the server checks the rest.
+export function parseBuildCaches(text: string): { list: BuildCache[] } | { error: string } {
+  const list: BuildCache[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const [pair, flag, ...extra] = line.split('|').map(p => p.trim());
+    const eq = pair!.indexOf('=');
+    const name = eq < 0 ? '' : pair!.slice(0, eq).trim(), dir = eq < 0 ? '' : pair!.slice(eq + 1).trim();
+    if (!name || !dir) return { error: `“${line}” should read NAME = folder, like UV_CACHE_DIR = uv.` };
+    if (extra.length || (flag && flag !== BY_PART)) return { error: `“${line}”: after the folder, only “| ${BY_PART}” is understood.` };
+    list.push(flag ? { name, dir, partial: true } : { name, dir });
+  }
+  return { list };
+}
+
+export const sameBuildCaches = (a: BuildCache[], b: BuildCache[]) =>
+  a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.dir === b[i]!.dir && !!c.partial === !!b[i]!.partial);
 
 // capText says a size limit in gigabytes ("20 GB", or "no limit").
 export const capText = (gb: number) => (gb > 0 ? `${gb} GB` : 'no limit');
