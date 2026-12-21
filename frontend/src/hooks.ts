@@ -8,11 +8,10 @@ export interface HookKind { kind: string; label: string; delay?: boolean }
 // ($XHAOS_PROJECT_CACHE/…). requires: only where that file sits beside it.
 // whole: the size limit removes all of it at once, never the folders inside.
 export interface HookCache { path: string; requires?: string; whole?: boolean }
-export interface EnvVar { name: string; value: string }
-export type HookAction = 'command' | 'clean_caches' | 'set_env';
+export type HookAction = 'command' | 'clean_caches';
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
-  action: HookAction; command?: string; env?: EnvVar[]; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
+  action: HookAction; command?: string; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
 }
 export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
@@ -21,11 +20,12 @@ export interface HookRun {
 // A workspace's Build caches settings (Settings → Build caches): the cache
 // folders a cleanup may remove, and the size limit of the ones in a project's cache.
 export interface BuildCaches { caches: HookCache[]; buildCapGB: number }
-// variables: what a value of "Set environment variables" may use; refusedEnv: names it refuses.
-export interface HookOverview {
-  hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[];
-  variables: { name: string; meaning: string }[]; refusedEnv: string[];
-}
+export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[] }
+// Settings → Command environment (package cmdenv): the NAME=value lines every
+// command gets, as typed: for every project, and for single projects.
+export interface CommandEnvironment { every: string; projects: { projectId: number; lines: string }[] }
+export const linesOf = (env: CommandEnvironment, projectId: number) =>
+  projectId === 0 ? env.every : env.projects.find(p => p.projectId === projectId)?.lines ?? '';
 // A page of the run log, newest first (see mergeTop for how a reload joins pages).
 export interface HookRunLog {
   runs: HookRun[]; bytesFreed: number; total: number; matching: number; more: boolean;
@@ -63,32 +63,6 @@ export function parseCaches(text: string): HookCache[] {
   return out;
 }
 
-// The variables of a "Set environment variables" hook as text, one NAME=value
-// per line (a value may hold =, and is kept as typed after the first one).
-export const envText = (list: EnvVar[]) => list.map(v => `${v.name}=${v.value}`).join('\n');
-
-// parseEnv reads that text. A line without NAME=value is an error to show,
-// never dropped silently; the server checks the names and values.
-export function parseEnv(text: string): { list: EnvVar[] } | { error: string } {
-  const list: EnvVar[] = [];
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line) continue;
-    const eq = line.indexOf('=');
-    const name = eq < 0 ? '' : line.slice(0, eq).trim();
-    if (!name) return { error: `“${line}” should read NAME=value, like MY_CACHE_DIR=$XHAOS_PROJECT_CACHE/mine.` };
-    list.push({ name, value: line.slice(eq + 1).trim() });
-  }
-  return { list };
-}
-
-// The event of a "Set environment variables" hook: evaluated by Xhaos while it
-// builds an agent's command, so it is the only one such a hook has, and no other
-// action can use it.
-export const COMMAND_STARTING = 'command.starting';
-export const kindsFor = (action: HookAction, kinds: HookKind[]) =>
-  kinds.filter(k => (k.kind === COMMAND_STARTING) === (action === 'set_env'));
-
 // capText says a size limit in gigabytes ("20 GB", or "no limit").
 export const capText = (gb: number) => (gb > 0 ? `${gb} GB` : 'no limit');
 
@@ -111,7 +85,7 @@ export function bytesText(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export const ACTION_LABEL: Record<HookAction, string> = { command: 'Run a command', clean_caches: 'Clean build caches', set_env: 'Set environment variables' };
+export const ACTION_LABEL: Record<HookAction, string> = { command: 'Run a command', clean_caches: 'Clean build caches' };
 
 // when says what makes a hook run: its event, and for an idle hook, how long.
 export function when(h: Pick<Hook, 'event' | 'afterSecs'>, kinds: HookKind[]): string {

@@ -24,6 +24,7 @@ import { Skills } from './Skills.tsx';
 import { WebSettings } from './WebSettings.tsx';
 import { ClassifierSettings } from './ClassifierSettings.tsx';
 import { BuildCaches } from './BuildCaches.tsx';
+import { CommandEnvironment } from './CommandEnvironment.tsx';
 import { HooksSettings } from './HooksSettings.tsx';
 import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
@@ -508,7 +509,7 @@ function Help() {
 
 // Settings holds the configuration you rarely reach for, as sections that
 // expand in place (no sub-pages). /providers and /tools open their section.
-type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'build-caches' | 'appearance' | 'security' | 'developer';
+type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'build-caches' | 'command-env' | 'appearance' | 'security' | 'developer';
 function Section({ id, title, summary, open, onToggle, children }: { id: string; title: string; summary: string; open: boolean; onToggle(): void; children: ReactNode }) {
   return (
     <section data-settings-section={id} {...stylex.props(settings.section)}>
@@ -580,6 +581,9 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         </Section>
         <Section id="build-caches" title="Build caches" summary="cache folders, size limit" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
           <BuildCaches />
+        </Section>
+        <Section id="command-env" title="Command environment" summary="variables for agents’ commands" open={open.has('command-env')} onToggle={() => toggle('command-env')}>
+          <CommandEnvironment />
         </Section>
         <Section id="appearance" title="Appearance" summary="text size, theme, fonts" open={open.has('appearance')} onToggle={() => toggle('appearance')}>
           <AppearanceSettings />
