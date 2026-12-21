@@ -12,173 +12,90 @@ import (
 	"time"
 
 	"github.com/devark28/xhaos/app/apperr"
-	"github.com/devark28/xhaos/app/sqlitedb"
 )
 
-// Build caches: environment variables that point a build tool's cache at a
-// folder in the project's own cache, so every worktree of the project (and
-// every agent in it) builds into one place instead of one per worktree.
-//
-// The list is data (Settings.BuildCaches, DefaultBuildCaches). Each entry is
-// NAME=<project cache>/shared/<dir>; every command in the project gets them,
-// unless the workspace turned sharing off. A command that needs a clean build
-// sets the variable itself (CARGO_TARGET_DIR=target cargo build): the shell's
-// own assignment wins over the one Xhaos passes in.
+// A project's cache folders (in the project's cache in the sandbox folder,
+// <data>/sandbox/projects/<project>-<hash>) that the owner points tools at
+// with a "Set environment variables" hook (envhook.go) grow with every branch
+// built into them, and nothing else removes anything from them. When a
+// cleanup runs, the folders the owner lists under $XHAOS_PROJECT_CACHE in Settings
+// → Build caches are held to the workspace's cap (Settings.BuildCapGB): the
+// oldest folders go first, until they fit again.
 
-// BuildCache is one environment variable and the folder it points at, below
-// the project's shared build cache folder.
-type BuildCache struct {
-	// Name is the variable (CARGO_TARGET_DIR).
-	Name string `json:"name"`
-	// Dir is the folder, relative to the shared folder (cargo-target).
-	Dir string `json:"dir"`
-	// Partial: when the size cap is hit, the oldest folders inside Dir may go
-	// one at a time. Off: Dir is only ever removed whole, for a cache its
-	// tool does not want edited by hand.
-	Partial bool `json:"partial,omitempty"`
-}
+// ProjectCachePrefix starts a cache folder entry that is in the project's
+// cache, not in a worktree: the same $XHAOS_PROJECT_CACHE a "Set environment
+// variables" value uses. ${XHAOS_PROJECT_CACHE} is read too and saved in this form.
+const ProjectCachePrefix = "$XHAOS_PROJECT_CACHE"
 
-// DefaultBuildCaches is the list a workspace has until the owner edits it:
-// caches their tools designed to be shared between processes. Not in it, on
-// purpose: anything that is a per-worktree install or build tree
-// (node_modules, virtualenvs, CMake build folders, .next), and tools whose
-// shared cache is not safe (sccache's server is one process for the machine)
-// or not documented as safe (pip, pub). Go's and npm's caches are not here
-// because every project already has its own (GOCACHE, GOMODCACHE,
-// npm_config_cache). See docs/hooks.md.
-var DefaultBuildCaches = []BuildCache{
-	{Name: "CARGO_TARGET_DIR", Dir: "cargo-target", Partial: true}, // cargo locks a build folder while it builds
-	{Name: "UV_CACHE_DIR", Dir: "uv"},                              // uv: "multiple concurrent readers and writers"; never edited by hand
-	{Name: "CCACHE_DIR", Dir: "ccache", Partial: true},             // ccache: made for a cache shared by many processes
-}
-
-// MaxBuildCaches bounds the list.
-const MaxBuildCaches = 32
-
-// blockedEnv are variables that decide what a command runs or where: a build
-// cache never needs them.
-var blockedEnv = map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "SHELL": true, "IFS": true, "ENV": true, "BASH_ENV": true, "PWD": true}
-
-// CleanBuildCaches checks a list: names are environment variable names, folders
-// are plain relative paths inside the shared folder. It returns the list
-// tidied (never nil).
-func CleanBuildCaches(in []BuildCache) ([]BuildCache, error) {
-	if len(in) > MaxBuildCaches {
-		return nil, fmt.Errorf("%w: at most %d build caches", apperr.Invalid, MaxBuildCaches)
+// inProjectCache says whether an entry names a folder in the project's cache,
+// and returns it as the saved form with the prefix, a slash and the rest.
+func inProjectCache(entry string) (string, bool) {
+	entry = strings.TrimSpace(entry)
+	if rest, ok := strings.CutPrefix(entry, "${XHAOS_PROJECT_CACHE}"); ok {
+		return ProjectCachePrefix + rest, true
 	}
-	out := make([]BuildCache, 0, len(in))
-	seen := map[string]bool{}
-	for _, c := range in {
-		name := strings.TrimSpace(c.Name)
-		if !envName.MatchString(name) {
-			return nil, fmt.Errorf("%w: %q is not an environment variable name (letters, digits and _)", apperr.Invalid, name)
-		}
-		upper := strings.ToUpper(name)
-		if blockedEnv[upper] || strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "XHAOS_") {
-			return nil, fmt.Errorf("%w: %s cannot be a build cache", apperr.Invalid, name)
-		}
-		if seen[name] {
-			return nil, fmt.Errorf("%w: %s is listed twice", apperr.Invalid, name)
-		}
-		seen[name] = true
-		dir, err := cleanSharedDir(c.Dir)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, BuildCache{Name: name, Dir: dir, Partial: c.Partial})
+	if rest, ok := strings.CutPrefix(entry, ProjectCachePrefix); ok && !strings.HasPrefix(rest, "_") && (rest == "" || !isNameChar(rest[0])) {
+		return ProjectCachePrefix + rest, true
 	}
-	return out, nil
+	return "", false
 }
 
-var (
-	envName  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	dirChars = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-)
+func isNameChar(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
 
-// cleanSharedDir: a folder inside the shared folder, one or two names deep.
-func cleanSharedDir(p string) (string, error) {
-	p = strings.Trim(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/")), "/")
-	parts := strings.Split(p, "/")
-	if p == "" || len(parts) > 2 {
-		return "", fmt.Errorf("%w: %q is not a folder name (one or two names, like uv or tools/uv)", apperr.Invalid, p)
+// ProjectCacheDir is the folder a cache list entry names inside the project's
+// cache folder, and whether the entry is one.
+func ProjectCacheDir(cacheRoot, entry string) (string, bool) {
+	rest, ok := strings.CutPrefix(entry, ProjectCachePrefix+"/")
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(cacheRoot, filepath.FromSlash(rest)), true
+}
+
+// cleanProjectCachePath checks an entry under $XHAOS_PROJECT_CACHE: one or two
+// plain folder names, and not the folder that holds the project's HOME.
+func cleanProjectCachePath(p string) (string, error) {
+	if canon, ok := inProjectCache(p); ok {
+		p = canon
+	}
+	p = strings.TrimSuffix(strings.TrimSpace(p), "/")
+	rest, ok := strings.CutPrefix(p, ProjectCachePrefix+"/")
+	parts := strings.Split(rest, "/")
+	if !ok || len(parts) > 2 {
+		return "", fmt.Errorf("%w: %q is not a folder in the project's cache (one or two names, like $XHAOS_PROJECT_CACHE/cargo-target)", apperr.Invalid, p)
 	}
 	for _, part := range parts {
-		if part == "" || part == "." || part == ".." || !dirChars.MatchString(part) {
-			return "", fmt.Errorf("%w: %q is not a folder name inside the shared folder", apperr.Invalid, p)
+		if part == "." || part == ".." || !dirChars.MatchString(part) {
+			return "", fmt.Errorf("%w: %q is not a folder name inside the project's cache", apperr.Invalid, p)
 		}
 	}
-	return strings.Join(parts, "/"), nil
+	if parts[0] == "home" {
+		return "", fmt.Errorf("%w: %q holds the project's HOME and cannot be a cache folder", apperr.Invalid, p)
+	}
+	return p, nil
 }
 
-// BuildCacheEnv is the environment a command in the project at root gets: one
-// NAME=path per listed build cache, the folders made. Nothing when the folder
-// is no project's, or its workspace turned sharing off. shared is the
-// project's shared folder.
-func BuildCacheEnv(q sqlitedb.Querier, root, shared string) []string {
-	set, ok := settingsOfProject(q, root)
-	if !ok || !set.ShareBuildCaches {
-		return nil
-	}
-	var env []string
-	for _, c := range set.BuildCaches {
-		dir := filepath.Join(shared, filepath.FromSlash(c.Dir))
-		adoptOld(shared, c.Dir)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			continue
-		}
-		env = append(env, c.Name+"="+dir)
-	}
-	return env
-}
-
-// adoptOld moves a Cargo target an earlier build made beside the shared
-// folder (<project cache>/cargo-target) into it, once, so its builds are kept.
-func adoptOld(shared, dir string) {
-	if dir != "cargo-target" {
-		return
-	}
-	old, now := filepath.Join(filepath.Dir(shared), "cargo-target"), filepath.Join(shared, dir)
-	if _, err := os.Lstat(now); err == nil {
-		return
-	}
-	if st, err := os.Lstat(old); err != nil || !st.IsDir() {
-		return
-	}
-	if os.MkdirAll(shared, 0o700) == nil {
-		_ = os.Rename(old, now)
-	}
-}
+var dirChars = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // quiet: a folder written to more recently than this is in use, and the
 // cap leaves it alone.
 const quiet = 10 * time.Minute
 
-// TrimShared holds the project's whole shared folder (every tool's cache in
-// it) to capBytes, and says what it did. The oldest folders go first: for a
-// cache listed as Partial the folders inside it (debug, release, a target
-// triple…), for any other the whole cache. A folder a build holds a lock on,
-// or that was written in the last ten minutes, is left alone. capBytes <= 0
-// means no cap.
-func TrimShared(dir string, capBytes int64, list []BuildCache) (freed int64, lines []string) {
-	return trimShared(dir, capBytes, list, time.Now())
+// TrimProjectCaches holds the project cache folders in entries (those under
+// $XHAOS_PROJECT_CACHE; any other entry is skipped) to capBytes together, and says
+// what it did. The oldest folders go first: for an entry the owner marked
+// Whole, the whole folder; for any other, the folders inside it (debug,
+// release, a target triple…). A folder a build holds a lock on, or that was
+// written to in the last ten minutes, is left alone. capBytes <= 0 means no cap.
+func TrimProjectCaches(cacheRoot string, entries []CachePath, capBytes int64) (freed int64, lines []string) {
+	return trimProjectCaches(cacheRoot, entries, capBytes, time.Now())
 }
 
-func trimShared(dir string, capBytes int64, list []BuildCache, now time.Time) (freed int64, lines []string) {
+func trimProjectCaches(cacheRoot string, entries []CachePath, capBytes int64, now time.Time) (freed int64, lines []string) {
 	if capBytes <= 0 {
 		return 0, nil
-	}
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return 0, nil // nothing shared yet
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, []string{dir + ": " + err.Error()}
-	}
-	partial := map[string]bool{}
-	for _, c := range list {
-		if c.Partial {
-			partial[c.Dir] = true
-		}
 	}
 	type part struct {
 		path, name string
@@ -187,25 +104,30 @@ func trimShared(dir string, capBytes int64, list []BuildCache, now time.Time) (f
 	}
 	var parts []part
 	var total int64
+	seen := map[string]bool{}
 	for _, e := range entries {
-		p := filepath.Join(dir, e.Name())
-		n := treeSize(p)
-		total += n
-		if !e.IsDir() {
+		dir, ok := ProjectCacheDir(cacheRoot, e.Path)
+		if !ok || seen[dir] {
 			continue
 		}
-		if !partial[e.Name()] {
-			parts = append(parts, part{path: p, name: e.Name(), size: n, at: newest(p)})
+		seen[dir] = true
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			continue // nothing there yet, or not a real folder
+		}
+		name := strings.TrimPrefix(e.Path, ProjectCachePrefix+"/")
+		total += treeSize(dir)
+		if e.Whole {
+			parts = append(parts, part{path: dir, name: name, size: treeSize(dir), at: newest(dir)})
 			continue
 		}
-		subs, err := os.ReadDir(p)
+		subs, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
 		for _, s := range subs {
 			if s.IsDir() {
-				sp := filepath.Join(p, s.Name())
-				parts = append(parts, part{path: sp, name: e.Name() + "/" + s.Name(), size: treeSize(sp), at: newest(sp)})
+				sp := filepath.Join(dir, s.Name())
+				parts = append(parts, part{path: sp, name: name + "/" + s.Name(), size: treeSize(sp), at: newest(sp)})
 			}
 		}
 	}
@@ -220,22 +142,22 @@ func trimShared(dir string, capBytes int64, list []BuildCache, now time.Time) (f
 		}
 		switch {
 		case buildLocked(p.path):
-			lines = append(lines, "shared build caches: "+p.name+" left alone, a build is running in it")
+			lines = append(lines, "project cache: "+p.name+" left alone, a build is running in it")
 			continue
 		case now.Sub(p.at) < quiet:
-			lines = append(lines, "shared build caches: "+p.name+" left alone, it was written to a moment ago")
+			lines = append(lines, "project cache: "+p.name+" left alone, it was written to a moment ago")
 			continue
 		}
 		if err := os.RemoveAll(p.path); err != nil {
-			lines = append(lines, "shared build caches: "+p.name+": "+err.Error())
+			lines = append(lines, "project cache: "+p.name+": "+err.Error())
 			continue
 		}
 		freed += p.size
 		over -= p.size
-		lines = append(lines, fmt.Sprintf("shared build caches: %s (%s)", p.name, FormatBytes(p.size)))
+		lines = append(lines, fmt.Sprintf("project cache: %s (%s)", p.name, FormatBytes(p.size)))
 	}
 	if over > capBytes {
-		lines = append(lines, fmt.Sprintf("shared build caches are still %s, over the %s cap", FormatBytes(over), FormatBytes(capBytes)))
+		lines = append(lines, fmt.Sprintf("the listed project cache folders are still %s, over the %s cap", FormatBytes(over), FormatBytes(capBytes)))
 	}
 	return freed, lines
 }

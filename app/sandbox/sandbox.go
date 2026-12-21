@@ -67,10 +67,6 @@ type Config struct {
 	// Enforcer is what confines commands: Landlock (or "") or Bwrap
 	// (bubblewrap; xhaos-node on kernels without Landlock, see Pick).
 	Enforcer string
-	// ProjectEnv, when set, gives environment variables a project's commands
-	// get (the project at root), read when each command starts. Xhaos sets
-	// the build cache variables through it (Settings → Build caches).
-	ProjectEnv func(root string) []string
 }
 
 // commonDevices are open to every command, even with LimitDevices.
@@ -183,9 +179,6 @@ func (c Config) Command(ctx context.Context, root, command string, extra ...Extr
 		cmd := exec.CommandContext(ctx, "bash", "-c", command)
 		cmd.Dir = dir
 		var more []string
-		if c.ProjectEnv != nil {
-			more = append(more, c.ProjectEnv(root)...)
-		}
 		for _, x := range extra {
 			more = append(more, x.Env...)
 		}
@@ -443,9 +436,6 @@ func (c Config) prepare(root string) ([]string, policy, error) {
 		}
 	}
 	env = append(env, "GIT_CONFIG_GLOBAL="+global)
-	if c.ProjectEnv != nil {
-		env = append(env, c.ProjectEnv(root)...)
-	}
 	p.Read = slices.Compact(p.Read)
 	return env, p, nil
 }
@@ -460,13 +450,6 @@ func projectKey(root string) string {
 // caches of commands in root (Cache/projects/<project>-<hash>).
 func (c Config) ProjectCache(root string) string {
 	return filepath.Join(c.Cache, "projects", projectKey(root))
-}
-
-// SharedCaches is the folder of build caches shared by every worktree of
-// the project at root (<project cache>/shared): the places the project's
-// build cache variables point at.
-func (c Config) SharedCaches(root string) string {
-	return filepath.Join(c.ProjectCache(root), "shared")
 }
 
 // TempDir is the private temp folder for commands in root.

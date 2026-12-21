@@ -533,8 +533,13 @@ func (e *Engine) OnTool(ws string, a agent.Agent, root string, call tool.Call, r
 			if err != nil || rerr != nil || !within(rootReal, real) || !IsLinkedWorktree(real) {
 				continue
 			}
-			if err := remember(e.db, ws, a.ID, kindWorktree, p, now); err != nil {
+			fresh, err := rememberNew(e.db, ws, a.ID, kindWorktree, p, now)
+			if err != nil {
 				slog.Warn("hook: remember worktree", "agent", a.ID, "err", err)
+			}
+			if fresh { // once per worktree, however many commands name it
+				e.Emit(Event{Kind: WorktreeCreated, WorkspaceID: ws, AgentID: a.ID, Paths: Paths{Worktrees: []string{p}},
+					Data: map[string]any{"path": p, "repo": root, "agent": a.ID}})
 			}
 		}
 	case "write_file", "edit_file":
@@ -582,11 +587,12 @@ func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg
 	if err != nil {
 		return RunFailed, err.Error(), 0
 	}
-	// The project's shared build caches are held to the cap whether or not
-	// this agent made worktrees: nothing else ever shrinks them.
+	// The project's cache folders in the list ($XHAOS_PROJECT_CACHE/…) are held
+	// to the cap whether or not this agent made worktrees: nothing else ever
+	// shrinks them.
 	var capped []string
 	if set.BuildCapGB > 0 {
-		freed, capped = TrimShared(e.Sandbox.SharedCaches(ev.ProjectRoot), int64(set.BuildCapGB)<<30, set.BuildCaches)
+		freed, capped = TrimProjectCaches(e.Sandbox.ProjectCache(ev.ProjectRoot), set.Caches, int64(set.BuildCapGB)<<30)
 	}
 	if len(ev.Paths.Worktrees) == 0 {
 		if freed == 0 && len(capped) == 0 {
@@ -599,7 +605,7 @@ func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg
 	if p, err := pathsOf(e.db, ev.WorkspaceID, ev.AgentID); err == nil {
 		wts = p.Worktrees
 	}
-	res := Clean(ctx, ev.ProjectRoot, wts, set.Caches, func(wt string) string {
+	res := Clean(ctx, ev.ProjectRoot, wts, worktreeCaches(set.Caches), func(wt string) string {
 		others, err := othersUsing(e.db, ev.WorkspaceID, ev.AgentID, wt)
 		if err != nil {
 			return "could not check who else uses it: " + err.Error()
@@ -616,9 +622,20 @@ func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg
 	return RunOK, msg, res.Freed + freed
 }
 
-// capSummary is the part of a run's message about the shared build caches cap.
+// worktreeCaches are the entries of the list that name a folder in a worktree.
+func worktreeCaches(list []CachePath) []CachePath {
+	out := make([]CachePath, 0, len(list))
+	for _, c := range list {
+		if _, ok := inProjectCache(c.Path); !ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// capSummary is the part of a run's message about the project cache cap.
 func capSummary(freed int64, lines []string) string {
-	head := "Shared build caches over their cap"
+	head := "Project cache folders over their cap"
 	if freed > 0 {
 		head += ", freed " + FormatBytes(freed)
 	}

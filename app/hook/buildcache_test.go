@@ -19,28 +19,31 @@ func sparse(t *testing.T, p string, n int64, at time.Time) {
 		t.Fatal(err)
 	}
 	os.Chtimes(p, at, at)
-	for d := filepath.Dir(p); !strings.HasSuffix(d, "shared") && d != "/"; d = filepath.Dir(d) {
+	for d := filepath.Dir(p); !strings.HasSuffix(d, "cache") && d != "/"; d = filepath.Dir(d) {
 		os.Chtimes(d, at, at)
 	}
 }
 
-var cargoPartial = []BuildCache{{Name: "CARGO_TARGET_DIR", Dir: "cargo-target", Partial: true}}
+var cargo = []CachePath{{Path: "$XHAOS_PROJECT_CACHE/cargo-target"}}
 
-func TestTrimSharedRemovesTheOldestFoldersFirst(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "shared")
+// cacheDir is a fake project cache folder (the real one ends in <project>-<hash>).
+func cacheDir(t *testing.T) string { return filepath.Join(t.TempDir(), "cache") }
+
+func TestTrimProjectCachesRemovesTheOldestFoldersFirst(t *testing.T) {
+	dir := cacheDir(t)
 	now := time.Now()
 	sparse(t, filepath.Join(dir, "cargo-target/debug/a"), 400, now.Add(-72*time.Hour))
 	sparse(t, filepath.Join(dir, "cargo-target/release/b"), 400, now.Add(-48*time.Hour))
 	sparse(t, filepath.Join(dir, "cargo-target/x86_64-unknown-linux-gnu/debug/c"), 400, now.Add(-time.Hour))
 	write(t, filepath.Join(dir, "cargo-target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n")
 
-	if freed, lines := TrimShared(dir, 2000, cargoPartial); freed != 0 || len(lines) != 0 {
+	if freed, lines := TrimProjectCaches(dir, cargo, 2000); freed != 0 || len(lines) != 0 {
 		t.Fatalf("under the cap: %d %v", freed, lines)
 	}
-	if freed, _ := TrimShared(dir, 0, cargoPartial); freed != 0 {
+	if freed, _ := TrimProjectCaches(dir, cargo, 0); freed != 0 {
 		t.Fatal("no cap means no trimming")
 	}
-	freed, lines := TrimShared(dir, 900, cargoPartial)
+	freed, lines := TrimProjectCaches(dir, cargo, 900)
 	if freed != 400 || len(lines) != 1 || exists(filepath.Join(dir, "cargo-target/debug")) {
 		t.Fatalf("freed %d, %v", freed, lines)
 	}
@@ -50,31 +53,31 @@ func TestTrimSharedRemovesTheOldestFoldersFirst(t *testing.T) {
 		}
 	}
 	// A cap that nothing can meet leaves the tool's own files and says so.
-	freed, lines = TrimShared(dir, 10, cargoPartial)
+	freed, lines = TrimProjectCaches(dir, cargo, 10)
 	if freed != 800 || exists(filepath.Join(dir, "cargo-target/release")) || !exists(filepath.Join(dir, "cargo-target/CACHEDIR.TAG")) || len(lines) < 3 {
 		t.Fatalf("freed %d, %v", freed, lines)
 	}
 }
 
-// The cap is one number for the whole shared folder: the oldest folder goes
-// whichever tool owns it, a tool not listed as Partial goes whole, and a
-// folder of a tool nobody lists any more is still counted.
-func TestTrimSharedCapsAllToolsTogether(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "shared")
+// The cap is one number for every listed folder: the oldest folder goes
+// whichever list entry holds it, an entry marked Whole goes in one piece,
+// and a folder nobody lists is not counted and never touched.
+func TestTrimProjectCachesCapsTheListedFoldersTogether(t *testing.T) {
+	dir := cacheDir(t)
 	now := time.Now()
 	sparse(t, filepath.Join(dir, "uv/wheels-v5/a"), 300, now.Add(-96*time.Hour))
 	sparse(t, filepath.Join(dir, "uv/archive-v0/b"), 300, now.Add(-90*time.Hour))
 	sparse(t, filepath.Join(dir, "cargo-target/debug/c"), 500, now.Add(-48*time.Hour))
 	sparse(t, filepath.Join(dir, "ccache/0/d"), 200, now.Add(-24*time.Hour))
-	sparse(t, filepath.Join(dir, "gone-tool/x/e"), 300, now.Add(-30*time.Hour))
-	list := []BuildCache{{Name: "UV_CACHE_DIR", Dir: "uv"}, {Name: "CARGO_TARGET_DIR", Dir: "cargo-target", Partial: true}, {Name: "CCACHE_DIR", Dir: "ccache", Partial: true}}
-	// 1600 bytes in all; a cap of 1000: uv's folders are the oldest, and as
-	// uv is not Partial it goes whole (600) before anything else is touched.
-	freed, lines := TrimShared(dir, 1000, list)
+	sparse(t, filepath.Join(dir, "not-listed/x/e"), 9000, now.Add(-300*time.Hour))
+	list := []CachePath{{Path: "$XHAOS_PROJECT_CACHE/uv", Whole: true}, {Path: "$XHAOS_PROJECT_CACHE/cargo-target"}, {Path: "$XHAOS_PROJECT_CACHE/ccache"}, {Path: "node_modules/.cache"}}
+	// 1300 bytes listed; a cap of 800: uv's folders are the oldest, and as uv
+	// is Whole it goes in one piece (600) before anything else is touched.
+	freed, lines := TrimProjectCaches(dir, list, 800)
 	if freed != 600 || exists(filepath.Join(dir, "uv")) {
 		t.Fatalf("freed %d, %v", freed, lines)
 	}
-	for _, keep := range []string{"cargo-target/debug/c", "ccache/0/d", "gone-tool/x/e"} {
+	for _, keep := range []string{"cargo-target/debug/c", "ccache/0/d", "not-listed/x/e"} {
 		if !exists(filepath.Join(dir, keep)) {
 			t.Errorf("%s was removed", keep)
 		}
@@ -82,18 +85,15 @@ func TestTrimSharedCapsAllToolsTogether(t *testing.T) {
 	if !strings.Contains(strings.Join(lines, "\n"), "uv") {
 		t.Fatalf("the log should name what went: %v", lines)
 	}
-	// A smaller cap goes on to the next oldest, across tools.
-	freed, _ = TrimShared(dir, 400, list)
-	if freed != 800 {
+	// A smaller cap goes on to the next oldest, across entries.
+	freed, _ = TrimProjectCaches(dir, list, 300)
+	if freed != 500 || exists(filepath.Join(dir, "cargo-target/debug")) || !exists(filepath.Join(dir, "ccache/0/d")) || !exists(filepath.Join(dir, "not-listed/x/e")) {
 		t.Fatalf("freed %d", freed)
-	}
-	if exists(filepath.Join(dir, "cargo-target/debug")) || exists(filepath.Join(dir, "gone-tool")) || !exists(filepath.Join(dir, "ccache/0/d")) {
-		t.Fatalf("wrong folders left")
 	}
 }
 
-func TestTrimSharedLeavesABuildInProgressAndFreshFolders(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "shared")
+func TestTrimProjectCachesLeavesABuildInProgressAndFreshFolders(t *testing.T) {
+	dir := cacheDir(t)
 	old := time.Now().Add(-72 * time.Hour)
 	sparse(t, filepath.Join(dir, "cargo-target/debug/a"), 500, old)
 	sparse(t, filepath.Join(dir, "cargo-target/release/b"), 500, time.Now().Add(-2*time.Hour))
@@ -108,7 +108,7 @@ func TestTrimSharedLeavesABuildInProgressAndFreshFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Chtimes(filepath.Join(dir, "cargo-target/debug"), old, old)
-	freed, lines := TrimShared(dir, 1100, cargoPartial)
+	freed, lines := TrimProjectCaches(dir, cargo, 1100)
 	if !exists(filepath.Join(dir, "cargo-target/debug/a")) {
 		t.Fatalf("a folder under a running build was removed: %d %v", freed, lines)
 	}
@@ -120,39 +120,37 @@ func TestTrimSharedLeavesABuildInProgressAndFreshFolders(t *testing.T) {
 	}
 }
 
-func TestTrimSharedWithoutAFolderIsANoOp(t *testing.T) {
-	if freed, lines := TrimShared(filepath.Join(t.TempDir(), "none"), 1, nil); freed != 0 || len(lines) != 0 {
+func TestTrimProjectCachesWithoutAFolderIsANoOp(t *testing.T) {
+	if freed, lines := TrimProjectCaches(filepath.Join(t.TempDir(), "none"), cargo, 1); freed != 0 || len(lines) != 0 {
 		t.Fatalf("%d %v", freed, lines)
 	}
 }
 
-func TestCleanBuildCaches(t *testing.T) {
-	got, err := CleanBuildCaches([]BuildCache{{Name: " UV_CACHE_DIR ", Dir: "/uv/"}, {Name: "X_DIR", Dir: "tools/x", Partial: true}})
-	if err != nil || len(got) != 2 || got[0] != (BuildCache{Name: "UV_CACHE_DIR", Dir: "uv"}) || got[1].Dir != "tools/x" || !got[1].Partial {
-		t.Fatalf("%+v %v", got, err)
+// A symlink in place of a listed folder is not followed out of the cache.
+func TestTrimProjectCachesDoesNotFollowASymlink(t *testing.T) {
+	dir, outside := cacheDir(t), t.TempDir()
+	sparse(t, filepath.Join(outside, "x/a"), 5000, time.Now().Add(-72*time.Hour))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if got, err := CleanBuildCaches(nil); err != nil || got == nil || len(got) != 0 {
-		t.Fatalf("empty list: %#v %v", got, err)
+	if err := os.Symlink(outside, filepath.Join(dir, "cargo-target")); err != nil {
+		t.Fatal(err)
 	}
-	for name, bad := range map[string]BuildCache{
-		"empty name":     {Name: "", Dir: "a"},
-		"bad name":       {Name: "A-B", Dir: "a"},
-		"equals sign":    {Name: "A=B", Dir: "a"},
-		"PATH":           {Name: "PATH", Dir: "a"},
-		"preload":        {Name: "LD_PRELOAD", Dir: "a"},
-		"our variable":   {Name: "XHAOS_SANDBOX", Dir: "a"},
-		"no folder":      {Name: "A", Dir: ""},
-		"dot dot":        {Name: "A", Dir: "../x"},
-		"dot dot inside": {Name: "A", Dir: "a/../.."},
-		"too deep":       {Name: "A", Dir: "a/b/c"},
-		"strange chars":  {Name: "A", Dir: "a b"},
-		"dot":            {Name: "A", Dir: "."},
-	} {
-		if _, err := CleanBuildCaches([]BuildCache{bad}); !errors.Is(err, apperr.Invalid) {
-			t.Errorf("%s: accepted (%v)", name, err)
+	TrimProjectCaches(dir, cargo, 1)
+	if !exists(filepath.Join(outside, "x/a")) {
+		t.Fatal("followed a symlink out of the cache")
+	}
+}
+
+func TestCleanProjectCachePath(t *testing.T) {
+	for in, want := range map[string]string{"$XHAOS_PROJECT_CACHE/cargo-target": "$XHAOS_PROJECT_CACHE/cargo-target", " $XHAOS_PROJECT_CACHE/tools/uv/ ": "$XHAOS_PROJECT_CACHE/tools/uv", "${XHAOS_PROJECT_CACHE}/uv": "$XHAOS_PROJECT_CACHE/uv"} {
+		if got, err := cleanProjectCachePath(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
-	if _, err := CleanBuildCaches([]BuildCache{{Name: "A", Dir: "a"}, {Name: "A", Dir: "b"}}); err == nil {
-		t.Error("a name listed twice was accepted")
+	for _, bad := range []string{"$XHAOS_PROJECT_CACHE", "$XHAOS_PROJECT_CACHE/", "$XHAOS_PROJECT_CACHE/..", "$XHAOS_PROJECT_CACHE/a/../b", "$XHAOS_PROJECT_CACHE/a/b/c", "$XHAOS_PROJECT_CACHE/a b", "$XHAOS_PROJECT_CACHE/home", "$XHAOS_PROJECT_CACHE/home/x", "$XHAOS_PROJECT_CACHE//x", "$XHAOS_PROJECT_CACHEX/a", "$HOME/x", "cargo-target", "/etc"} {
+		if _, err := cleanProjectCachePath(bad); !errors.Is(err, apperr.Invalid) {
+			t.Errorf("%q accepted (%v)", bad, err)
+		}
 	}
 }

@@ -368,13 +368,6 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	}
 	catalog := tool.NewService()
 	runner.Sandbox = sandbox.Config{Mode: opts.Sandbox, Cache: filepath.Join(dataDir, "sandbox")}
-	// Build tools cache into one folder per project, in its cache, unless
-	// the workspace turned that off (Settings → Build caches): the variables
-	// listed there (CARGO_TARGET_DIR, UV_CACHE_DIR…).
-	shared := sandbox.Config{Cache: filepath.Join(dataDir, "sandbox")}
-	runner.Sandbox.ProjectEnv = func(root string) []string {
-		return hook.BuildCacheEnv(db, root, shared.SharedCaches(root))
-	}
 	// The server's own PATH must not reach into a folder commands can write
 	// (an older installer put the cache's Flutter there); each command's
 	// start checks again for its project.
@@ -386,6 +379,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
+	runner.CommandEnv = hooks.CommandEnv
 	hooks.Live = opts.HookLive
 	runner.OnTool = hooks.OnTool
 	catalog.More = func() []tool.Info {

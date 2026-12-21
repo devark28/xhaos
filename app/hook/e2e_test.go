@@ -3,16 +3,19 @@ package hook_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/devark28/xhaos/app/agent"
+	"github.com/devark28/xhaos/app/apperr"
 	"github.com/devark28/xhaos/app/backend"
 	"github.com/devark28/xhaos/app/egress"
 	"github.com/devark28/xhaos/app/eventlog"
@@ -484,140 +487,187 @@ func TestCommandHookRunsInTheSandbox(t *testing.T) {
 	}
 }
 
-func sharedCaches(e *env) string {
+func projectCache(e *env) string {
 	var dbFile string
 	e.s.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile)
-	return sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.SharedCaches(e.root)
+	return sandbox.Config{Cache: filepath.Join(filepath.Dir(dbFile), "sandbox")}.ProjectCache(e.root)
 }
 
-func TestBuildCachesReachCommandsByDefaultAndCanBeEdited(t *testing.T) {
-	for _, v := range []string{"CARGO_TARGET_DIR", "UV_CACHE_DIR", "CCACHE_DIR", "MY_TOOL_CACHE"} {
-		t.Setenv(v, "") // the server's own values must not decide the test
-	}
+func setEnv(e *env, name string, enabled bool, vars ...hook.EnvVar) (hook.Hook, error) {
+	return e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Name: name, Action: hook.ActionSetEnv, Env: vars, Enabled: enabled})
+}
+
+// A new database has no preset: no hook, no folder in the cache list.
+func TestANewInstallHasNoEnvironmentHook(t *testing.T) {
 	e := setup(t)
 	set, err := e.s.Hooks.Hooks(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != hook.DefaultBuildCapGB || len(set.Settings.BuildCaches) != len(hook.DefaultBuildCaches) {
-		t.Fatalf("defaults = %+v", set.Settings)
+	if len(set.Hooks) != 0 || set.Settings.BuildCapGB != hook.DefaultBuildCapGB {
+		t.Fatalf("%+v", set)
 	}
-	shared := sharedCaches(e)
-	e.approvedCommand(hook.AgentTerminated, `echo "[$CARGO_TARGET_DIR][$UV_CACHE_DIR][$CCACHE_DIR][$MY_TOOL_CACHE]" >> caches.txt; (CARGO_TARGET_DIR=clean; echo "<$CARGO_TARGET_DIR>" >> caches.txt)`)
-	a := e.agentWith("cache agent", auto)
-	e.terminate(a)
-	got, _ := os.ReadFile(filepath.Join(e.root, "caches.txt"))
-	want := "[" + shared + "/cargo-target][" + shared + "/uv][" + shared + "/ccache][]\n<clean>\n"
+	for _, c := range set.Settings.Caches {
+		if strings.HasPrefix(c.Path, hook.ProjectCachePrefix) {
+			t.Fatalf("a project cache folder is listed by default: %+v", c)
+		}
+	}
+}
+
+// The agent's very first command already has the variables: nothing queues.
+func TestSetEnvHookReachesTheAgentsCommands(t *testing.T) {
+	for _, v := range []string{"MY_CACHE", "MY_LABEL", "OTHER"} {
+		t.Setenv(v, "") // the server's own values must not decide the test
+	}
+	e := setup(t)
+	h, err := setEnv(e, "", true,
+		hook.EnvVar{Name: "MY_CACHE", Value: "$XHAOS_PROJECT_CACHE/mine"},
+		hook.EnvVar{Name: "MY_LABEL", Value: "a${XHAOS_AGENT}-p$XHAOS_PROJECT-$HOME-$NOPE-${XHAOS_AGENT"})
+	if err != nil || !h.Enabled || h.Event != hook.CommandStarting || h.Name != "Set environment variables: MY_CACHE, MY_LABEL" {
+		t.Fatalf("%+v %v", h, err)
+	}
+	cmd := `printf '[%s][%s]\n' "$MY_CACHE" "$MY_LABEL" >> env.txt; (MY_CACHE=own; printf '<%s>\n' "$MY_CACHE" >> env.txt); env MY_CACHE=x sh -c 'printf "{%s}\n" "$MY_CACHE"' >> env.txt`
+	a := e.agentWith("env agent", auto, call("1", "bash", map[string]any{"command": cmd}))
+	cache := projectCache(e)
+	got, _ := os.ReadFile(filepath.Join(e.root, "env.txt"))
+	want := fmt.Sprintf("[%s/mine][a%d-p%d-$HOME-$NOPE-${XHAOS_AGENT]\n<own>\n{x}\n", cache, a.ID, e.proj.ID)
 	if string(got) != want {
 		t.Fatalf("env = %q, want %q", got, want)
 	}
-	for _, d := range []string{"cargo-target", "uv", "ccache"} {
-		if !exists(filepath.Join(shared, d)) {
-			t.Errorf("%s was not made", d)
-		}
+	if !exists(cache) {
+		t.Error("the project cache folder was not made")
+	}
+	// Nothing is logged per command.
+	if runs := e.runs(); len(runs) != 0 {
+		t.Fatalf("log = %+v", runs)
 	}
 
-	// Edit the list: a variable of the owner's own, and no CARGO_TARGET_DIR.
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20,
-		BuildCaches: []hook.BuildCache{{Name: "MY_TOOL_CACHE", Dir: "mine"}}}); err != nil {
+	// Another hook, later: for a variable both set, the later hook's value wins.
+	if _, err := setEnv(e, "second", true, hook.EnvVar{Name: "MY_CACHE", Value: "second"}, hook.EnvVar{Name: "OTHER", Value: "$XHAOS_PROJECT_ROOT"}); err != nil {
 		t.Fatal(err)
 	}
-	os.Remove(filepath.Join(e.root, "caches.txt"))
-	e.terminate(e.agentWith("cache agent two", auto))
-	got, _ = os.ReadFile(filepath.Join(e.root, "caches.txt"))
-	if want := "[][][][" + shared + "/mine]\n<clean>\n"; string(got) != want {
-		t.Fatalf("after editing the list: %q, want %q", got, want)
+	os.Remove(filepath.Join(e.root, "env.txt"))
+	e.agentWith("env agent two", auto, call("1", "bash", map[string]any{"command": `printf '[%s][%s]' "$MY_CACHE" "$OTHER" > env.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); string(got) != "[second]["+e.root+"]" {
+		t.Fatalf("two hooks: %q", got)
 	}
 
-	// The advanced switch: off, no command gets any of them.
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: false, CapGB: 20, BuildCaches: []hook.BuildCache{{Name: "MY_TOOL_CACHE", Dir: "mine"}}}); err != nil {
+	// Off, a hook adds nothing; on again, it does at the next command.
+	if _, err := e.s.Hooks.SetEnabled(hook.EnableRequest{WorkspaceID: ws, ID: h.ID, Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
-	os.Remove(filepath.Join(e.root, "caches.txt"))
-	e.terminate(e.agentWith("cache agent three", auto))
-	got, _ = os.ReadFile(filepath.Join(e.root, "caches.txt"))
-	if want := "[][][][]\n<clean>\n"; string(got) != want {
-		t.Fatalf("after turning it off: %q", got)
+	e.agentWith("env agent three", auto, call("1", "bash", map[string]any{"command": `printf '[%s]' "$MY_CACHE" > env.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "env.txt")); string(got) != "[second]" {
+		t.Fatalf("one hook off: %q", got)
 	}
-	// Refused: a negative cap, a name that is no variable, a folder that leaves the shared one.
-	for name, req := range map[string]hook.BuildCachesRequest{
-		"negative cap": {WorkspaceID: ws, Share: true, CapGB: -1},
-		"bad name":     {WorkspaceID: ws, Share: true, BuildCaches: []hook.BuildCache{{Name: "A=B", Dir: "x"}}},
-		"escape":       {WorkspaceID: ws, Share: true, BuildCaches: []hook.BuildCache{{Name: "A", Dir: "../../x"}}},
-	} {
-		if _, err := e.s.Hooks.SetBuildCaches(req); err == nil {
-			t.Errorf("%s was accepted", name)
-		}
-	}
-	// Saving the cache folder list or the event log does not undo the choice.
-	if _, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true}); err != nil {
-		t.Fatal(err)
-	}
-	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareBuildCaches || len(set.Settings.BuildCaches) != 1 {
-		t.Fatalf("the choice changed: %+v", set.Settings)
-	}
-	// nil is the default list again; an empty list is no variables at all.
-	if set, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20}); err != nil || len(set.BuildCaches) != len(hook.DefaultBuildCaches) {
-		t.Fatalf("%+v %v", set, err)
-	}
-	if set, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 20, BuildCaches: []hook.BuildCache{}}); err != nil || len(set.BuildCaches) != 0 {
-		t.Fatalf("%+v %v", set, err)
+	// Command hooks get the same names as real variables, the cache folder too.
+	e.approvedCommand(hook.AgentTerminated, `printf '%s' "$XHAOS_PROJECT_CACHE" > hookcache.txt`)
+	e.terminate(e.agentWith("hook agent", auto))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "hookcache.txt")); string(got) != cache {
+		t.Fatalf("XHAOS_PROJECT_CACHE in a command hook = %q, want %q", got, cache)
 	}
 }
 
-// A Cargo target an earlier build made beside the shared folder is moved in,
-// not abandoned.
-func TestBuildCachesAdoptTheOldCargoTarget(t *testing.T) {
-	t.Setenv("CARGO_TARGET_DIR", "")
+func TestSetEnvHookRefusesWhatWeakensTheSandbox(t *testing.T) {
 	e := setup(t)
-	shared := sharedCaches(e)
-	old := filepath.Join(filepath.Dir(shared), "cargo-target")
-	if err := os.MkdirAll(filepath.Join(old, "debug"), 0o755); err != nil {
-		t.Fatal(err)
+	ok := hook.EnvVar{Name: "GOOD", Value: "1"}
+	for name, v := range map[string]hook.EnvVar{
+		"PATH": {Name: "PATH", Value: "/x"}, "path lowercase": {Name: "path", Value: "/x"}, "HOME": {Name: "HOME", Value: "/x"}, "TMPDIR": {Name: "TMPDIR", Value: "/x"},
+		"LD_PRELOAD": {Name: "LD_PRELOAD", Value: "/x"}, "DYLD": {Name: "DYLD_INSERT_LIBRARIES", Value: "/x"}, "XHAOS_": {Name: "XHAOS_SANDBOX", Value: "0"},
+		"XHAOS_PROXY": {Name: "XHAOS_PROXY", Value: "x"}, "https proxy": {Name: "HTTPS_PROXY", Value: "x"}, "lowercase proxy": {Name: "no_proxy", Value: ""},
+		"GIT_": {Name: "GIT_CONFIG_GLOBAL", Value: "/x"}, "SSH_": {Name: "SSH_AUTH_SOCK", Value: "/x"}, "BASH_ENV": {Name: "BASH_ENV", Value: "/x"}, "XDG": {Name: "XDG_CACHE_HOME", Value: "/x"},
+		"skill folder": {Name: "SKILL_X", Value: "/x"}, "bad name": {Name: "A-B", Value: "x"}, "equals": {Name: "A=B", Value: "x"}, "empty": {Name: "", Value: "x"},
+		"newline": {Name: "A", Value: "x\ny"}, "nul": {Name: "A", Value: "x\x00"},
+	} {
+		if _, err := setEnv(e, "", true, ok, v); !errors.Is(err, apperr.Invalid) {
+			t.Errorf("%s was accepted (%v)", name, err)
+		}
 	}
-	write(t, filepath.Join(old, "debug/keep.rlib"), "x")
-	e.approvedCommand(hook.AgentTerminated, `echo ok >> adopt.txt`)
-	e.terminate(e.agentWith("adopter", auto))
-	if !exists(filepath.Join(shared, "cargo-target/debug/keep.rlib")) || exists(old) {
-		t.Fatal("the old target was not moved into the shared folder")
+	if _, err := setEnv(e, "", true, ok, ok); err == nil {
+		t.Error("a name set twice in one hook was accepted")
+	}
+	if _, err := setEnv(e, "", true); err == nil {
+		t.Error("a hook with no variable was accepted")
+	}
+	// Its only event is command.starting; and nothing else can have that event.
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentCreated, Action: hook.ActionSetEnv, Env: []hook.EnvVar{ok}, Enabled: true}); err == nil {
+		t.Error("a variables hook on agent.created was accepted")
+	}
+	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.CommandStarting, Action: hook.ActionCleanCaches, Enabled: true}); err == nil {
+		t.Error("cleaning on command.starting was accepted")
+	}
+	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 || len(set.Refused) == 0 || len(set.Variables) == 0 {
+		t.Fatalf("nothing should be saved; the page needs the lists: %+v", set)
 	}
 }
 
-// An earlier build's settings row (the Rust-only switch and cap) keeps its
-// meaning: sharing on becomes the default list on; off stays off; the cap stays.
-func TestOldTargetSettingsMigrate(t *testing.T) {
+// An upgraded database whose workspace shared the Rust target (the old
+// switch, on unless turned off) gets the equivalent hook, once.
+func TestOldSharedTargetBecomesAHookOnce(t *testing.T) {
 	e := setup(t)
 	db := e.s.DB()
-	if _, err := db.Exec(`ALTER TABLE hook_settings DROP COLUMN build_caches`); err != nil {
-		t.Skip("this SQLite cannot drop a column:", err)
+	old := func(share int) {
+		for _, q := range []string{`DELETE FROM hooks`, `DELETE FROM hook_settings`, `DELETE FROM hook_migrations`} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', ?, 30)`, ws, share); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := db.Exec(`INSERT INTO hook_settings (workspace_id, caches, share_target, target_cap_gb) VALUES (?, '', 1, 30)`, ws); err != nil {
+	old(1)
+	for i := 0; i < 2; i++ { // the second start changes nothing
+		if err := hook.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, err := e.s.Hooks.Hooks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Hooks) != 1 {
+		t.Fatalf("hooks = %+v", set.Hooks)
+	}
+	h := set.Hooks[0]
+	if !h.Enabled || h.Action != hook.ActionSetEnv || h.Event != hook.CommandStarting || h.ProjectID != 0 || len(h.Env) != 1 || h.Env[0] != (hook.EnvVar{Name: "CARGO_TARGET_DIR", Value: "$XHAOS_PROJECT_CACHE/cargo-target"}) {
+		t.Fatalf("hook = %+v", h)
+	}
+	if set.Settings.BuildCapGB != 30 || len(set.Settings.Caches) != len(hook.DefaultCaches)+1 || set.Settings.Caches[len(hook.DefaultCaches)].Path != "$XHAOS_PROJECT_CACHE/cargo-target" {
+		t.Fatalf("settings = %+v", set.Settings)
+	}
+	// It behaves as before: the agent's commands build into the project's cache.
+	t.Setenv("CARGO_TARGET_DIR", "")
+	e.agentWith("old agent", auto, call("1", "bash", map[string]any{"command": `printf '%s' "$CARGO_TARGET_DIR" > target.txt`}))
+	if got, _ := os.ReadFile(filepath.Join(e.root, "target.txt")); string(got) != projectCache(e)+"/cargo-target" {
+		t.Fatalf("CARGO_TARGET_DIR = %q", got)
+	}
+	// Deleting it is final.
+	if err := e.s.Hooks.Delete(hook.DeleteRequest{WorkspaceID: ws, ID: h.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := hook.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	set, err := e.s.Hooks.Hooks(ws)
-	if err != nil {
+	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 {
+		t.Fatalf("it came back: %+v", set.Hooks)
+	}
+	// A workspace that had turned sharing off gets nothing, and keeps its cap.
+	old(0)
+	if err := hook.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	if !set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != 30 || len(set.Settings.BuildCaches) != len(hook.DefaultBuildCaches) || set.Settings.BuildCaches[0].Name != "CARGO_TARGET_DIR" {
-		t.Fatalf("switch on: %+v", set.Settings)
-	}
-	if _, err := db.Exec(`UPDATE hook_settings SET share_target = 0`); err != nil {
-		t.Fatal(err)
-	}
-	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.ShareBuildCaches || set.Settings.BuildCapGB != 30 {
-		t.Fatalf("switch off: %+v", set.Settings)
+	if set, _ := e.s.Hooks.Hooks(ws); len(set.Hooks) != 0 || set.Settings.BuildCapGB != 30 || len(set.Settings.Caches) != len(hook.DefaultCaches) {
+		t.Fatalf("switch off: %+v", set)
 	}
 }
 
-func TestCleanupHoldsTheSharedBuildCachesToTheirCap(t *testing.T) {
+func TestCleanupHoldsTheProjectCacheFoldersToTheirCap(t *testing.T) {
 	e := setup(t)
-	shared := sharedCaches(e)
+	cache := projectCache(e)
 	// Sparse files: 0.8 GB each, no disk used. uv's is the oldest, then cargo's debug.
 	big := func(rel string, at time.Time) {
-		p := filepath.Join(shared, rel)
+		p := filepath.Join(cache, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -628,27 +678,69 @@ func TestCleanupHoldsTheSharedBuildCachesToTheirCap(t *testing.T) {
 		f.Truncate(800 << 20)
 		f.Close()
 		os.Chtimes(p, at, at)
-		for d := filepath.Dir(p); len(d) > len(shared); d = filepath.Dir(d) {
+		for d := filepath.Dir(p); len(d) > len(cache); d = filepath.Dir(d) {
 			os.Chtimes(d, at, at)
 		}
 	}
 	big("uv/wheels/a.whl", time.Now().Add(-72*time.Hour))
 	big("cargo-target/debug/deps/a.rlib", time.Now().Add(-48*time.Hour))
 	big("cargo-target/release/deps/b.rlib", time.Now().Add(-time.Hour))
-	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, Share: true, CapGB: 2}); err != nil {
+	big("unlisted/c", time.Now().Add(-500*time.Hour))
+	// ${…} is read too, and saved in the one form.
+	set, err := e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws, Caches: []hook.CachePath{{Path: "target", Requires: "Cargo.toml"}, {Path: "$XHAOS_PROJECT_CACHE/uv", Whole: true}, {Path: "${XHAOS_PROJECT_CACHE}/cargo-target"}}})
+	if err != nil || set.Caches[1] != (hook.CachePath{Path: "$XHAOS_PROJECT_CACHE/uv", Whole: true}) || set.Caches[2].Path != "$XHAOS_PROJECT_CACHE/cargo-target" {
+		t.Fatalf("%+v %v", set, err)
+	}
+	for _, bad := range []string{"$XHAOS_PROJECT_CACHE", "$XHAOS_PROJECT_CACHE/../x", "$XHAOS_PROJECT_CACHE/home", "$XHAOS_PROJECT_CACHE/a/b/c", "$XHAOS_PROJECT_CACHEX/a", "$HOME/x", "/abs"} {
+		if _, err := e.s.Hooks.SetCaches(hook.CachesRequest{WorkspaceID: ws, Caches: []hook.CachePath{{Path: bad}}}); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, CapGB: -1}); err == nil {
+		t.Fatal("a negative cap was accepted")
+	}
+	if _, err := e.s.Hooks.SetBuildCaches(hook.BuildCachesRequest{WorkspaceID: ws, CapGB: 2}); err != nil {
 		t.Fatal(err)
+	}
+	// Saving the event log does not undo either.
+	if _, err := e.s.Hooks.SetEventLog(hook.EventLogRequest{WorkspaceID: ws, On: true}); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := e.s.Hooks.Hooks(ws); set.Settings.BuildCapGB != 2 || len(set.Settings.Caches) != 3 {
+		t.Fatalf("the choice changed: %+v", set.Settings)
 	}
 	if _, err := e.s.Hooks.Save(hook.SaveRequest{WorkspaceID: ws, Event: hook.AgentTerminated, Action: hook.ActionCleanCaches, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	a := e.agentWith("cap agent", auto) // made no worktree
 	e.terminate(a)
-	if exists(filepath.Join(shared, "uv")) || !exists(filepath.Join(shared, "cargo-target/debug")) || !exists(filepath.Join(shared, "cargo-target/release/deps/b.rlib")) {
-		t.Fatalf("2.4 GB over a 2 GB cap: only the oldest (uv) should go: %+v", e.runs())
+	if exists(filepath.Join(cache, "uv")) || !exists(filepath.Join(cache, "cargo-target/debug")) || !exists(filepath.Join(cache, "cargo-target/release/deps/b.rlib")) || !exists(filepath.Join(cache, "unlisted/c")) {
+		t.Fatalf("2.4 GB listed over a 2 GB cap: only the oldest (uv) should go: %+v", e.runs())
 	}
 	runs := e.runs()
 	if len(runs) != 1 || runs[0].Status != hook.RunOK || runs[0].BytesFreed != 800<<20 || !strings.Contains(runs[0].Message, "uv") {
 		t.Fatalf("log = %+v", runs)
+	}
+}
+
+// worktree.created: one event per worktree an agent makes, with where, in
+// which repository and by whom.
+func TestWorktreeCreatedEvent(t *testing.T) {
+	e := setup(t)
+	e.approvedCommand(hook.WorktreeCreated, `printf '%s|%s|%s|%s|%s\n' "$XHAOS_EVENT" "$XHAOS_DATA_PATH" "$XHAOS_DATA_REPO" "$XHAOS_DATA_AGENT" "$XHAOS_WORKTREES" >> wt.txt`)
+	a := e.agentWith("wt agent", auto, call("1", "bash", map[string]any{"command": "git worktree add -q -b w1 .worktrees/w1 && git worktree add -q -b w2 .worktrees/w2"}),
+		call("2", "bash", map[string]any{"command": "git worktree list >/dev/null; echo again"}))
+	e.flush()
+	got, _ := os.ReadFile(filepath.Join(e.root, "wt.txt"))
+	lines := strings.Split(strings.TrimSpace(string(got)), "\n")
+	sort.Strings(lines)
+	var want []string
+	for _, n := range []string{"w1", "w2"} {
+		p := filepath.Join(e.root, ".worktrees", n)
+		want = append(want, fmt.Sprintf("worktree.created|%s|%s|%d|%s", p, e.root, a.ID, p))
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
