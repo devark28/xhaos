@@ -964,7 +964,7 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 						out, shown, handled, err = r.readImage(ws, a, root, call)
 					}
 					if !handled {
-						if call.Name == "web_fetch" || call.Name == "read_attachment" {
+						if call.Name == "web_fetch" || call.Name == "read_attachment" || call.Name == "history_read" && tool.ReadsResult(call.Args) {
 							call.Args = tool.ClampRead(call.Args, allow-800) // the tool then says where the next part starts
 						}
 						out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)

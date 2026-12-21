@@ -78,10 +78,21 @@ func cutAdvice(name, body string, total int) string {
 		return head + " Narrow the pattern or give a path (a folder or one file), then search again."
 	case "list_dir":
 		return head + " List a subfolder instead."
+	case "history_search", "history_read":
+		return head + " Narrow it with seq_from and seq_to, kind, tool or last. For one big tool result, call history_read with seq, result and a smaller limit, then offset for the next part."
 	case "web_fetch", "read_attachment":
 		return head + " Call it again with the same offset as before and a smaller limit; the lines at the top say where each part ends."
 	}
 	return head + " Ask for less: a narrower request, a smaller page or a filter."
+}
+
+// ReadsResult says whether a history_read input reads one tool result in
+// parts (it has result), the form whose limit ClampRead may lower.
+func ReadsResult(args json.RawMessage) bool {
+	var in struct {
+		Result int `json:"result"`
+	}
+	return json.Unmarshal(args, &in) == nil && in.Result != 0
 }
 
 // ClampRead keeps a read of a web page or an attachment to at most max
