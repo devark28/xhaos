@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,7 +88,14 @@ type Result struct {
 	RecallAt5    map[string]float64  `json:"recallAt5"`    // mode -> all queries
 	RecallByKind map[string]float64  `json:"recallByKind"` // "mode/kind" -> share
 	Misses       map[string][]string `json:"misses"`       // mode -> queries not found
+	// Ranks is each query's first answer among the hits, from 1 (0: not in
+	// the first rankDepth), per mode.
+	Ranks map[string]map[string]int `json:"ranks"`
 }
+
+// rankDepth is how many hits are read to rank a query's answer; recall@5
+// counts ranks 1 to 5.
+const rankDepth = 20
 
 var from = map[string]string{"owner": agent.FromOwner, "agent": agent.FromAgent, "tool": agent.FromTool, "channel": agent.FromChannel, "compaction": agent.FromCompaction}
 
@@ -99,6 +107,8 @@ func main() {
 	events := flag.String("events", "", "a folder of event-log exports (<agent>.jsonl): real histories, loaded instead of the corpus's agents; their messages are named <agent>:<seq>")
 	cachePath := flag.String("cache", "", "a file keeping embeddings between runs (per model: name it after the model); embed time then counts only what was new")
 	queriesPath := flag.String("queries", "", "the queries (a corpus file with only scope_agent and queries), for -events")
+	distractors := flag.String("distractors", "", "a folder of event-log exports added to the corpus's agents, in the project of its scope_agent: real histories as noise around a synthetic corpus")
+	show := flag.Int("show", 0, "print the first N hits of each query that missed, to see what outranked its answer")
 	fusions := flag.String("fusion", "60:50", "hybrid fusion settings to try, k:candidates[:keyword weight[:recency weight]] comma-separated (recall.Store.SetFusion); each is a mode hybrid-k-n")
 	flag.Parse()
 
@@ -117,6 +127,22 @@ func main() {
 		if c.Agents, err = exports(*events); err != nil {
 			log.Fatalf("events: %v", err)
 		}
+	}
+	if *distractors != "" {
+		more, err := exports(*distractors)
+		if err != nil {
+			log.Fatalf("distractors: %v", err)
+		}
+		project := ""
+		for _, a := range c.Agents {
+			if a.Key == c.ScopeAgent {
+				project = a.Project
+			}
+		}
+		for i := range more {
+			more[i].Project = project
+		}
+		c.Agents = append(c.Agents, more...)
 	}
 	dir, err := os.MkdirTemp("", "recall-eval-")
 	if err != nil {
@@ -182,7 +208,7 @@ func main() {
 	st := ix.Status(ws)
 
 	res := Result{Model: name, Corpus: filepath.Base(*corpusPath), Messages: len(where), Chunks: st.Chunks,
-		RecallAt5: map[string]float64{}, RecallByKind: map[string]float64{}, Misses: map[string][]string{}}
+		RecallAt5: map[string]float64{}, RecallByKind: map[string]float64{}, Misses: map[string][]string{}, Ranks: map[string]map[string]int{}}
 	for _, f := range []string{"recall.db", "recall.db-wal"} {
 		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil {
 			res.RecallBytes += fi.Size()
@@ -224,6 +250,7 @@ func main() {
 	for _, m := range modes {
 		store.SetFusion(m.k, m.n, m.w, m.r)
 		found, perKind, ofKind := 0, map[string]int{}, map[string]int{}
+		res.Ranks[m.name] = map[string]int{}
 		for _, q := range c.Queries {
 			t0 := time.Now()
 			as := q.As
@@ -234,7 +261,7 @@ func main() {
 			if !ok {
 				log.Fatalf("query %q: no agent %q", q.Q, as)
 			}
-			hits, _, err := store.Search(ctx, ws, emb, recall.Query{Text: q.Q, Scope: scope, Limit: 5, Mode: m.mode})
+			hits, _, err := store.Search(ctx, ws, emb, recall.Query{Text: q.Q, Scope: scope, Limit: rankDepth, Mode: m.mode})
 			if err != nil {
 				log.Fatalf("search %q: %v", q.Q, err)
 			}
@@ -242,11 +269,17 @@ func main() {
 				lat = append(lat, float64(time.Since(t0).Microseconds())/1000)
 			}
 			ofKind[q.Kind]++
-			if hit(hits, q.Answers, where) {
+			r := rank(hits, q.Answers, where)
+			res.Ranks[m.name][q.Q] = r
+			if r >= 1 && r <= 5 {
 				found++
 				perKind[q.Kind]++
 			} else {
 				res.Misses[m.name] = append(res.Misses[m.name], q.Q)
+				for i, h := range hits[:min(*show, len(hits))] {
+					text := strings.Join(strings.Fields(h.Text), " ")
+					fmt.Printf("    %s %q #%d: #%d seq %d %s: %.100s\n", m.name, q.Q, i+1, h.Agent, h.Seq, h.Kind, text)
+				}
 			}
 		}
 		res.RecallAt5[m.name] = float64(found) / float64(len(c.Queries))
@@ -404,15 +437,16 @@ func exports(dir string) ([]CorpusAgent, error) {
 	return out, nil
 }
 
-func hit(hits []recall.Hit, answers []string, where map[string][2]int64) bool {
-	for _, h := range hits {
+// rank is the place (from 1) of the first hit that is one of the answers, or 0.
+func rank(hits []recall.Hit, answers []string, where map[string][2]int64) int {
+	for i, h := range hits {
 		for _, id := range answers {
 			if w, ok := where[id]; ok && w == [2]int64{h.Agent, h.Seq} {
-				return true
+				return i + 1
 			}
 		}
 	}
-	return false
+	return 0
 }
 
 type mode struct {
@@ -437,7 +471,11 @@ func print(r Result, modes []mode) {
 		}
 		fmt.Printf("  recall@5 %-8s %.2f  (%s)\n", m.name, r.RecallAt5[m.name], strings.Join(kinds, ", "))
 		for _, q := range r.Misses[m.name] {
-			fmt.Printf("      miss: %s\n", q)
+			at := "not in the first " + strconv.Itoa(rankDepth)
+			if n := r.Ranks[m.name][q]; n > 0 {
+				at = "rank " + strconv.Itoa(n)
+			}
+			fmt.Printf("      miss (%s): %s\n", at, q)
 		}
 	}
 }
