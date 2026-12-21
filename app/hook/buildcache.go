@@ -214,12 +214,16 @@ type Notice struct {
 	WorkspaceID string `json:"workspaceId"`
 	Kind        string `json:"kind"` // NoticeRuns or NoticeEvents
 	ID          int64  `json:"id"`   // the newest row's id
+	// Text and AgentID (NoticeNotify): the line to show, and the agent it is about.
+	Text    string `json:"text,omitempty"`
+	AgentID int64  `json:"agentId,omitempty"`
 }
 
 // What a Notice is about.
 const (
 	NoticeRuns   = "runs"   // a hook run was logged
 	NoticeEvents = "events" // an event was stored (the developer event log)
+	NoticeNotify = "notify" // a notify hook ran: the page shows Text
 )
 
 // Notifier hears Notices (nothing is stored: see HookEventName in cmd/xhaos).

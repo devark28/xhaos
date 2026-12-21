@@ -7,7 +7,8 @@ caches: an agent that works in git worktrees leaves a build output folder
 dozen of them fill a disk.
 
 Open **Settings → Hooks**. Each hook has an event, an optional project (else
-every project in the workspace), an action, and a switch. The **Runs** list
+every project in the workspace), an action (run a command, clean build caches,
+notify you, start an agent, message an agent, or switch agents to another model), and a switch. The **Runs** list
 at the bottom logs every run: when, which hook, for which agent, the result,
 and how many bytes it freed. The folders the cleaner may remove and their size
 limit are their own section, **Settings → Build caches** (below). Making
@@ -118,6 +119,104 @@ cannot become code:
 | `XHAOS_TOUCHED` | files it wrote with its file tools, one per line |
 | `XHAOS_EVENT_JSON` | the whole event as JSON |
 | `XHAOS_DATA_<NAME>` | one per field of the event's data |
+
+**Notify me.** A short message, shown on the Xhaos page as a line at the
+bottom that opens the agent when you click it. If you allowed browser
+notifications (the form has an *Allow* link), and the page is hidden, the
+browser shows it too. Nothing is stored for a page that was closed: look in
+the Runs list. An optional **webhook** gets the same message as a JSON `POST`,
+so a phone app or a chat can receive it:
+
+```json
+{"text": "…", "content": "…", "event": "provider.limit_reached", "eventLabel": "…",
+ "at": "2026-12-21T10:00:00Z", "workspace": "w1", "agent": 7, "agentTitle": "…",
+ "project": 2, "link": "https://xhaos.example/#agents=7"}
+```
+
+`text` and `content` are the same line (chat services read one or the other).
+`link` is present when the server knows its own address and the event has an
+agent. The webhook may only reach public addresses (the same rule as the
+agent's web tools: no localhost, no private network, no redirect to one, no
+proxy), `http` or `https`, with no user name in the address. A failure is
+logged in Runs with the host and reason, never the address (it may hold a
+token). The message is a template; empty means the event and the agent.
+
+**Start an agent.** Starts a new top-level agent you can see in the list, like
+one you start yourself: the workspace's default policy, your chosen provider
+and model, and a task. Its project is the one you choose, or the event's
+project. The task is a template. The agent's card says *started by hook
+<name>*. The loop guard (below) applies.
+
+**Message an agent.** Sends an agent a message that wakes it, like one you
+type, shown in its transcript as *from hook <name>*. Choose the agent: the one
+the event is about, its parent, or a fixed agent by number; and write the
+message (a template). The loop guard (below) applies. An event with no agent,
+an agent with no parent, or a terminated agent is logged as skipped.
+
+### Loop guard (Start an agent and Message an agent)
+
+A hook that starts or messages agents could set off its own events again and
+never stop, so Xhaos tracks how deep a chain of hooks is and cuts it.
+
+- **Depth.** Every agent has a `hook_depth`: 0 for an agent you start by hand.
+  An agent a hook starts stores `started_by_hook` (the hook's id and name) and
+  `hook_depth` = 1 + the depth of the agent whose event fired the hook (0 when
+  the event has no agent, such as a provider's limit). A message from a hook
+  carries the same depth, and the agent that gets it takes that depth if it is
+  higher than its own, so what it does next is one step deeper. A message from
+  you sets an agent's depth back to 0.
+- **Forks keep the depth.** A fork of an agent (Fork, `spawn_agent` with fork)
+  takes its source's `hook_depth` and chain, so forking a hook-started agent
+  cannot get out of the guard. The fork is not "started by" the hook (that stays
+  on the source), but its own events count as that deep.
+- **Refused when too deep.** A start or message whose depth would be more than
+  **3** is refused.
+- **Refused when too often.** One hook starts at most **10** agents and sends
+  at most **30** messages an hour. These are counted from the hook's *ok* runs
+  in the Runs log in the last hour, so refusals do not count and the log is the
+  record. (The log keeps the newest 1000 runs of a workspace.)
+- **Never its own start.** A hook never messages an agent a hook started from
+  the same event.
+- **Every refusal is a Runs entry** with the status *blocked*, naming the rule
+  and the chain, for example: `Not started. Rule: hooks may start or message
+  agents at most 3 deep (this would be 4). Chain: #12 → hook “Follow up” → #13
+  → hook “Follow up” → #14 → hook “Follow up” → #15 → (new agent)`. Read it as
+  agent #12 fired the hook, which started #13, whose event fired it again, and so on.
+- **Where the numbers are.** `MaxDepth`, `StartsPerHour` and `MessagesPerHour`
+  at the top of `app/hook/guard.go`; nothing else holds them.
+
+**Switch model.** Moves agents to another provider and model with the same
+code as the model menu (`SetModel`): the agent's next turn uses it, and its
+history notes “the hook ‘name’” and what it was before. The event's provider is the one a provider event names, or for any other
+event the one its agent runs on. Choose which agents:
+
+- the agent the event is about;
+- every agent on the event's provider that is not terminated (working,
+  waiting, paused or complete; one that is working changes model from its
+  next turn);
+- agents a hook moved off the event's provider, **back where they were**.
+
+The main use is a pair of hooks: on *provider limit reached*, switch every
+agent on that provider to another one; on *provider limit reset*, switch back.
+Xhaos remembers, for each agent a hook moved, where it came from, and the
+move-back hook returns only those whose model is still the one the hook gave
+them (an agent you moved yourself since is left alone). The target must be a
+configured model whose provider is not itself out of its limit, and a hook
+never moves agents onto the provider the event is about.
+
+Every action works with every event and every project setting. A hook scoped
+to one project, on an event that has no project (a provider's limit), acts on
+that project's agents only. Some events have no agent (a provider's limit): *Switch model* with “the
+agent the event is about” then logs “The event has no agent” and does nothing;
+choose the provider's agents instead. Each run is logged in Runs like the others, with a one-line result.
+
+Templates (the message and the task) use the same names as a command gets,
+written `$XHAOS_EVENT`, `$XHAOS_AGENT`, `$XHAOS_AGENT_TITLE`, `$XHAOS_PROJECT`,
+`$XHAOS_DATA_<NAME>` (for example `$XHAOS_DATA_PROVIDER` for a provider
+event), and also `$XHAOS_AGENT_URL` (the agent's address) and
+`$XHAOS_EVENT_LABEL`. A name that does not exist stays as written. Values are
+cut to 4000 characters, a message to 2000 and a task to 8000. They are text only; nothing is
+run, so an agent's title cannot become code.
 
 ## Command environment
 

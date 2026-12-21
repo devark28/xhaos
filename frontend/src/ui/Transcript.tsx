@@ -161,6 +161,7 @@ function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
   const label = kind === 'user' ? 'Your message' : kind === 'system' ? 'Status update' : 'Agent response';
   return (
     <div data-entry={kind} aria-label={label} {...stylex.props(styles.entry, kind === 'user' && styles.user, kind === 'system' && styles.system)}>
+      {kind === 'user' && entry.hook && <span data-from-hook={entry.hook} title="Sent by a hook (Settings → Hooks)" {...stylex.props(styles.via)}>from hook {entry.hook}</span>}
       {kind === 'user' && entry.via === 'supervisor' && <span data-via="supervisor" title="Sent by the supervisor chat" {...stylex.props(styles.via)}>via supervisor</span>}
       {kind === 'user' && entry.via && entry.via !== 'supervisor' && <span data-via={entry.via} title="Sent for you by an MCP client with this access token (Settings → MCP access)" {...stylex.props(styles.via)}>via MCP · {entry.via}</span>}
       <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(entry.text, links))} />

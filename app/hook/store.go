@@ -17,8 +17,12 @@ import (
 
 // Actions a hook can run.
 const (
-	ActionCommand     = "command"
-	ActionCleanCaches = "clean_caches"
+	ActionCommand      = "command"
+	ActionCleanCaches  = "clean_caches"
+	ActionNotify       = "notify"        // tell the owner (see actions.go)
+	ActionStartAgent   = "start_agent"   // start a new agent with a task
+	ActionSwitchModel  = "switch_model"  // move agents to another provider and model
+	ActionMessageAgent = "message_agent" // send an agent a message, as from the owner
 )
 
 // Run statuses.
@@ -26,7 +30,7 @@ const (
 	RunOK      = "ok"
 	RunFailed  = "failed"
 	RunSkipped = "skipped" // nothing to do, or not allowed to run (see Message)
-	RunBlocked = "blocked" // a command hook's script changed since the owner approved it
+	RunBlocked = "blocked" // not run on purpose: a command hook's script changed since the owner approved it, or the loop guard refused an agent
 )
 
 // Hook says: when Event happens (in Project, or anywhere in the workspace),
@@ -43,7 +47,9 @@ type Hook struct {
 	AfterSecs int64  `json:"afterSecs,omitempty"`
 	Action    string `json:"action"`
 	Command   string `json:"command,omitempty"`
-	Enabled   bool   `json:"enabled"`
+	// Options are the fields of the notify, start_agent and switch_model actions.
+	Options Options `json:"options"`
+	Enabled bool    `json:"enabled"`
 	// Approved: the owner approved this very command (a command hook never
 	// runs otherwise, and its Enabled is false until then). Changing the
 	// command clears it and turns the hook off.
@@ -123,6 +129,7 @@ CREATE TABLE IF NOT EXISTS hooks (
 	after_secs    INTEGER NOT NULL DEFAULT 0,
 	action        TEXT NOT NULL,
 	command       TEXT NOT NULL DEFAULT '',
+	options       TEXT NOT NULL DEFAULT '',
 	env           TEXT NOT NULL DEFAULT '', -- no longer read: see migrateEnvHooks
 	enabled       INTEGER NOT NULL DEFAULT 1,
 	approved_hash TEXT NOT NULL DEFAULT '',
@@ -174,6 +181,17 @@ CREATE TABLE IF NOT EXISTS hook_events (
 	paths        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);
+CREATE TABLE IF NOT EXISTS hook_moves (
+	workspace_id  TEXT NOT NULL,
+	agent_id      INTEGER NOT NULL,
+	from_provider TEXT NOT NULL,
+	from_model    TEXT NOT NULL,
+	to_provider   TEXT NOT NULL,
+	to_model      TEXT NOT NULL,
+	hook_id       INTEGER NOT NULL,
+	at            TEXT NOT NULL,
+	PRIMARY KEY (workspace_id, agent_id)
+);
 CREATE TABLE IF NOT EXISTS hook_migrations (name TEXT PRIMARY KEY);`
 
 // Migrate creates the tables. Workspaces must exist.
@@ -197,6 +215,9 @@ func Migrate(db *sql.DB) error {
 	}
 	// hooks from an earlier build of this branch have no approved_files.
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN approved_files TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN options TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN env TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
@@ -393,13 +414,16 @@ func approvedFiles(q sqlitedb.Querier, id int64) Fingerprints {
 	return fp
 }
 
-const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at FROM hooks`
+const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, options, enabled, approved_hash, created_at FROM hooks`
 
 func scanHook(r interface{ Scan(...any) error }) (Hook, error) {
 	var h Hook
 	var enabled int
-	var hash, at string
-	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &enabled, &hash, &at)
+	var hash, at, options string
+	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &options, &enabled, &hash, &at)
+	if options != "" {
+		_ = json.Unmarshal([]byte(options), &h.Options)
+	}
 	h.Enabled = enabled != 0
 	h.Approved = h.Action == ActionCommand && hash != "" && hash == hashCommand(h.Command)
 	if h.Action == ActionCommand && !h.Approved {
@@ -435,9 +459,11 @@ func listHooks(q sqlitedb.Querier, where string, args ...any) ([]Hook, error) {
 }
 
 // hooksFor lists the enabled hooks of the workspace that match an event of
-// this kind in this project.
+// this kind in this project. An event that belongs to no project (a
+// provider's limit) matches every hook of its kind: a hook limited to a
+// project then acts on that project's agents only.
 func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, error) {
-	all, err := listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ?)`, ws, kind, projectID)
+	all, err := listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ? OR ? = 0)`, ws, kind, projectID, projectID)
 	out := all[:0]
 	for _, h := range all {
 		if h.Enabled { // an unapproved command reads as off

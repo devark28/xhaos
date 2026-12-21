@@ -97,6 +97,25 @@ type Agent struct {
 	// to ForkSeq is the start of this agent's conversation.
 	ForkOf  int64 `json:"forkOf,omitempty"`
 	ForkSeq int64 `json:"forkSeq,omitempty"`
+	// StartedByHook is the hook (Settings → Hooks) that started this agent, and
+	// its name then; both empty for an agent started by hand. HookDepth is how
+	// many hook starts and messages led to this agent (0: none did), and
+	// HookChain says which, as text. See package hook, guard.go.
+	StartedByHook     int64  `json:"startedByHook,omitempty"`
+	StartedByHookName string `json:"startedByHookName,omitempty"`
+	HookDepth         int    `json:"hookDepth,omitempty"`
+	HookChain         string `json:"hookChain,omitempty"`
+}
+
+// HookOrigin says that a hook made the request it is on: it started the agent
+// or sent the message. Depth is the request's depth in the chain of hooks
+// (1 + the depth of the agent whose event fired the hook) and Chain says how
+// it came about. Never read from a client call.
+type HookOrigin struct {
+	ID    int64
+	Name  string
+	Depth int
+	Chain string
 }
 
 // Danger is "dangerously allow": until Until, the agent's calls that would
@@ -152,6 +171,11 @@ type MessageData struct {
 	// Via names who sent an owner message on the owner's behalf: an MCP
 	// client, by its token's name (package mcpserver). Empty: the owner.
 	Via string `json:"via,omitempty"`
+	// HookID, HookName and HookDepth: a hook sent it (an owner message shown as
+	// coming from the hook), at this depth of the chain of hooks.
+	HookID    int64  `json:"hookId,omitempty"`
+	HookName  string `json:"hookName,omitempty"`
+	HookDepth int    `json:"hookDepth,omitempty"`
 }
 
 // ToolData is the payload of an agent.tool event: one state of one call.
@@ -232,6 +256,8 @@ type CreateRequest struct {
 	Attachments    []string       `json:"attachments,omitempty"` // uploaded attachment IDs, sent with Prompt
 	// Via: see MessageData.Via. Never read from a client call (json "-").
 	Via string `json:"-"`
+	// Hook: the hook that starts it (and its first message says so).
+	Hook *HookOrigin `json:"-"`
 }
 
 type DecideRequest struct {
@@ -250,8 +276,9 @@ type MessageRequest struct {
 	AgentIDs       []int64 `json:"agentIds"`
 	Body           string  `json:"body"`
 	// Attachments are uploaded attachment IDs sent with Body.
-	Attachments []string `json:"attachments,omitempty"`
-	Via         string   `json:"-"` // see MessageData.Via
+	Attachments []string    `json:"attachments,omitempty"`
+	Via         string      `json:"-"` // see MessageData.Via
+	Hook        *HookOrigin `json:"-"` // the hook that sends it; the recipients take its depth
 }
 
 const schema = `
@@ -311,6 +338,12 @@ func NewService(db *sql.DB, publish eventlog.Publisher) (*Service, error) {
 		return nil, fmt.Errorf("migrate agents: %w", err)
 	}
 	for _, col := range [][2]string{{"danger_until", "TEXT NOT NULL DEFAULT ''"}, {"danger_branch", "TEXT NOT NULL DEFAULT ''"}, {"danger_calls", "INTEGER NOT NULL DEFAULT 0"}} {
+		if err := addColumn(db, "agents", col[0], col[1]); err != nil {
+			return nil, fmt.Errorf("migrate agents: %w", err)
+		}
+	}
+	// Which hook started the agent, and how deep in a chain of hooks it is.
+	for _, col := range [][2]string{{"started_by_hook", "INTEGER NOT NULL DEFAULT 0"}, {"started_by_hook_name", "TEXT NOT NULL DEFAULT ''"}, {"hook_depth", "INTEGER NOT NULL DEFAULT 0"}, {"hook_chain", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := addColumn(db, "agents", col[0], col[1]); err != nil {
 			return nil, fmt.Errorf("migrate agents: %w", err)
 		}
@@ -648,10 +681,16 @@ func (s *Service) Create(req CreateRequest) (Agent, error) {
 			return err
 		}
 		at := s.now()
-		res, err := tx.Exec(`INSERT INTO agents (workspace_id, parent_id, title, role, status, provider, model, access, review, commit_policy, created_at, project_id, title_auto)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		var hook HookOrigin
+		if req.Hook != nil {
+			hook = *req.Hook
+		}
+		res, err := tx.Exec(`INSERT INTO agents (workspace_id, parent_id, title, role, status, provider, model, access, review, commit_policy, created_at, project_id, title_auto,
+				started_by_hook, started_by_hook_name, hook_depth, hook_chain)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			req.WorkspaceID, sqlitedb.NullID(req.ParentID), req.Title, req.Role, StatusIdle, req.Provider, req.Model,
-			p.Access, p.Review, p.Commit, sqlitedb.Stamp(at), sqlitedb.NullID(req.ProjectID), auto)
+			p.Access, p.Review, p.Commit, sqlitedb.Stamp(at), sqlitedb.NullID(req.ProjectID), auto,
+			hook.ID, hook.Name, hook.Depth, hook.Chain)
 		if err != nil {
 			return err
 		}
@@ -669,7 +708,7 @@ func (s *Service) Create(req CreateRequest) (Agent, error) {
 			if err != nil {
 				return err
 			}
-			ev, err := eventlog.Append(tx, req.WorkspaceID, id, EventMessage, MessageData{From: FromOwner, Body: req.Prompt, Attachments: files, Via: req.Via}, at)
+			ev, err := eventlog.Append(tx, req.WorkspaceID, id, EventMessage, hookMessage(MessageData{From: FromOwner, Body: req.Prompt, Attachments: files, Via: req.Via}, req.Hook), at)
 			if err != nil {
 				return err
 			}
@@ -685,6 +724,14 @@ func (s *Service) Create(req CreateRequest) (Agent, error) {
 		s.wake(req.WorkspaceID, created.ID)
 	}
 	return created, nil
+}
+
+// hookMessage marks a message as sent by a hook (nil: by the owner).
+func hookMessage(m MessageData, h *HookOrigin) MessageData {
+	if h != nil {
+		m.HookID, m.HookName, m.HookDepth = h.ID, h.Name, h.Depth
+	}
+	return m
 }
 
 func (s *Service) wake(workspaceID string, agentID int64) {
@@ -985,9 +1032,21 @@ func (s *Service) Message(req MessageRequest) ([]eventlog.Event, error) {
 			if err != nil {
 				return err
 			}
-			ev, err := eventlog.Append(tx, req.WorkspaceID, id, EventMessage, MessageData{From: FromOwner, Body: req.Body, Attachments: files, Via: req.Via}, at)
+			ev, err := eventlog.Append(tx, req.WorkspaceID, id, EventMessage, hookMessage(MessageData{From: FromOwner, Body: req.Body, Attachments: files, Via: req.Via}, req.Hook), at)
 			if err != nil {
 				return err
+			}
+			// An agent that answers a hook does what it does next one step deeper
+			// in the chain of hooks; a message from the owner starts the count again.
+			switch {
+			case req.Hook != nil && req.Hook.Depth > a.HookDepth:
+				if _, err := tx.Exec(`UPDATE agents SET hook_depth = ?, hook_chain = ? WHERE workspace_id = ? AND id = ?`, req.Hook.Depth, req.Hook.Chain, req.WorkspaceID, id); err != nil {
+					return err
+				}
+			case req.Hook == nil && a.HookDepth != 0:
+				if _, err := tx.Exec(`UPDATE agents SET hook_depth = 0, hook_chain = '' WHERE workspace_id = ? AND id = ?`, req.WorkspaceID, id); err != nil {
+					return err
+				}
 			}
 			out = append(out, ev)
 		}
@@ -1022,7 +1081,7 @@ func (s *Service) emit(events []eventlog.Event) {
 	}
 }
 
-const selectAgent = `SELECT id, workspace_id, COALESCE(parent_id, 0), title, role, status, provider, model, access, review, commit_policy, created_at, COALESCE(project_id, 0), danger_until, danger_branch, danger_calls, title_proposal, title_reason, title_proposed_at, fork_of, fork_seq FROM agents`
+const selectAgent = `SELECT id, workspace_id, COALESCE(parent_id, 0), title, role, status, provider, model, access, review, commit_policy, created_at, COALESCE(project_id, 0), danger_until, danger_branch, danger_calls, title_proposal, title_reason, title_proposed_at, fork_of, fork_seq, started_by_hook, started_by_hook_name, hook_depth, hook_chain FROM agents`
 
 func scan(r interface{ Scan(...any) error }) (Agent, error) {
 	var a Agent
@@ -1030,7 +1089,7 @@ func scan(r interface{ Scan(...any) error }) (Agent, error) {
 	var dangerCalls int
 	err := r.Scan(&a.ID, &a.WorkspaceID, &a.ParentID, &a.Title, &a.Role, &a.Status, &a.Provider, &a.Model,
 		&a.Policy.Access, &a.Policy.Review, &a.Policy.Commit, &at, &a.ProjectID, &dangerUntil, &dangerBranch, &dangerCalls,
-		&proposal, &reason, &proposedAt, &a.ForkOf, &a.ForkSeq)
+		&proposal, &reason, &proposedAt, &a.ForkOf, &a.ForkSeq, &a.StartedByHook, &a.StartedByHookName, &a.HookDepth, &a.HookChain)
 	a.CreatedAt = sqlitedb.ParseStamp(at)
 	if proposal != "" {
 		a.TitleProposal = &TitleProposal{Title: proposal, Reason: reason, At: sqlitedb.ParseStamp(proposedAt)}

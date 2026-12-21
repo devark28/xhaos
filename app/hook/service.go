@@ -63,6 +63,8 @@ type SaveRequest struct {
 	AfterSecs   int64  `json:"afterSecs,omitempty"`
 	Action      string `json:"action"`
 	Command     string `json:"command,omitempty"`
+	// Options: the fields of the notify, start_agent and switch_model actions.
+	Options Options `json:"options"`
 	// Enabled is the wanted switch. A command hook is always saved off when
 	// its command is new or changed: the owner turns it on with SetEnabled,
 	// which is where the command is approved.
@@ -88,10 +90,19 @@ func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	case !info.Delay:
 		req.AfterSecs = 0
 	}
+	if req.Action != ActionCommand {
+		req.Command = ""
+	}
 	switch req.Action {
 	case ActionCleanCaches:
-		req.Command = ""
+		req.Options = Options{}
+	case ActionNotify, ActionStartAgent, ActionSwitchModel, ActionMessageAgent:
+		var err error
+		if req.Options, err = s.validateOptions(req.WorkspaceID, req.Action, req.Options); err != nil {
+			return req, err
+		}
 	case ActionCommand:
+		req.Options = Options{}
 		if req.Command == "" {
 			return req, fmt.Errorf("%w: give the command to run", apperr.Invalid)
 		}
@@ -117,6 +128,14 @@ func defaultName(req SaveRequest, info KindInfo) string {
 	switch req.Action {
 	case ActionCommand:
 		what = "Run a command"
+	case ActionNotify:
+		what = "Notify me"
+	case ActionStartAgent:
+		what = "Start an agent"
+	case ActionSwitchModel:
+		what = "Switch model"
+	case ActionMessageAgent:
+		what = "Message an agent"
 	}
 	when := strings.ToLower(info.Label)
 	if info.Delay {
@@ -157,8 +176,8 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand {
 			req.Enabled = false // a new command is not approved yet
 		}
-		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, enabled, approved_hash, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
+		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, options, enabled, approved_hash, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, optionsJSON(req.Options), b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
 		if err != nil {
 			return Hook{}, err
 		}
@@ -181,9 +200,9 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand && hash == "" {
 			req.Enabled = false
 		}
-		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, enabled = ?, approved_hash = ?,
+		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, options = ?, enabled = ?, approved_hash = ?,
 			approved_files = CASE WHEN ? = '' THEN '' ELSE approved_files END WHERE id = ?`,
-			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, b2i(req.Enabled), hash, hash, id); err != nil {
+			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, optionsJSON(req.Options), b2i(req.Enabled), hash, hash, id); err != nil {
 			return Hook{}, err
 		}
 		s.forget(old)
@@ -206,6 +225,15 @@ func (s *Service) catchUp(h Hook) {
 	if s.engine != nil {
 		_ = s.engine.CatchUp(h)
 	}
+}
+
+// optionsJSON is how a hook's Options are stored: empty when it has none.
+func optionsJSON(o Options) string {
+	if o == (Options{}) {
+		return ""
+	}
+	raw, _ := json.Marshal(o)
+	return string(raw)
 }
 
 func b2i(b bool) int {
