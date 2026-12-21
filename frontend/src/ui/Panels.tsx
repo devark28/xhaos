@@ -6,6 +6,7 @@ import { markdown } from '../markdown.ts';
 import { flatten } from '../model.ts';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button, StatusDot } from './kit.tsx';
+import { Clamp, MoreList } from './lists.tsx';
 import { useNow } from './Danger.tsx';
 import { PublishLinkDialog, type Issued } from './PublishLink.tsx';
 import { linkTag, expiryNote } from '../channel-link.ts';
@@ -15,28 +16,32 @@ import { AttachedFiles } from './Transcript.tsx';
 import { QuestionInbox } from './QuestionInbox.tsx';
 import { SupervisorChat } from './SupervisorChat.tsx';
 import { authPost } from './SignIn.tsx';
-import { UsagePanel, usageLine } from './Usage.tsx';
+import { ProviderLimits, UsagePanel, usageLine } from './Usage.tsx';
 import { AppearanceSettings, DeveloperSettings } from './AppearanceSettings.tsx';
 import { DictationSettings } from './DictationSettings.tsx';
 import { Secrets } from './Secrets.tsx';
 import { Skills } from './Skills.tsx';
 import { WebSettings } from './WebSettings.tsx';
 import { ClassifierSettings } from './ClassifierSettings.tsx';
+import { BuildCaches } from './BuildCaches.tsx';
+import { HooksSettings } from './HooksSettings.tsx';
 import { AgentSettings } from './AgentSettings.tsx';
 import { formatTime } from './appearance.ts';
 import { Files } from './Files.tsx';
 import { BoardList } from './Boards.tsx';
+import { ArtifactList, ShowAll } from './Artifacts.tsx';
 import { Nodes, AddNodeButton } from './Nodes.tsx';
-import type { Channel as ChannelView } from '../types.ts';
+import type { Channel as ChannelView, Provider, ToolAudience } from '../types.ts';
 import { McpServers } from './Mcp.tsx';
 import { McpAccess } from './McpAccess.tsx';
 import { useApp, workspaceOf, update, toast } from './state/store.ts';
 import { visibleCommands, developerMode, closeBtw } from './state/composer.ts';
 import { newBoard } from './state/boards.ts';
 import { restore } from './state/agents.ts';
-import { loadChannel } from './state/backend.ts';
+import { imagesOf, learnedNote, imageSettings, imageSettingLabel } from '../image-setting.ts';
+import { loadChannel, loadMemories, memoriesAreLoaded } from './state/backend.ts';
 import {
-  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, type ProviderForm,
+  openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
 } from './state/panels.ts';
 
 const html = (value: string) => ({ __html: value });
@@ -96,21 +101,27 @@ function Memories({ editId }: { editId?: string }) {
     </form>
   );
   const backend = useApp(s => s.backendVersion !== null);
+  // The list comes from the server as the panel opens (once; events keep it current).
+  const [loaded, setLoaded] = useState(!backend || memoriesAreLoaded());
+  useEffect(() => { if (backend) void loadMemories().then(() => setLoaded(true)); }, [backend]);
   return (
     <Shell title="Workspace memories" action={add}>
       <p {...stylex.props(memory.note)}>Every agent in this workspace sees these in its prompt (first line as an index; full text on request). Agents can add them too, with your approval under manual review.</p>
       {editId === 'new' && form}
-      <div {...stylex.props(memory.list)}>
-        {visible.length ? visible.map(item => item.id === editId ? <div key={item.id}>{form}</div> : (
-          <article key={item.id} data-memory={item.id} {...stylex.props(memory.row)}>
-            <div {...stylex.props(memory.content)}><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} />{/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}</div>
+      <MoreList items={visible} keyOf={item => item.id} noun="memories" text={item => item.content} always={item => item.id === editId} listSx={memory.list}
+        empty={editId !== 'new' && loaded && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
+        render={item => item.id === editId ? <div>{form}</div> : (
+          <article data-memory={item.id} {...stylex.props(memory.row)}>
+            <div {...stylex.props(memory.content)}>
+              <Clamp lines={5} name="memory"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(item.content))} /></Clamp>
+              {/^agent /.test(item.source || '') && <small data-memory-source {...stylex.props(shell.muted)}>from {item.source}</small>}
+            </div>
             <div {...stylex.props(memory.actions)}>
               <Button data-edit-memory={item.id} onClick={() => openPanel('memories', { editId: item.id })} sx={memory.small}>Edit</Button>
               <Button data-delete-memory={item.id} onClick={() => deleteMemory(item.id)} sx={memory.small}>Delete</Button>
             </div>
           </article>
-        )) : editId !== 'new' && <p {...stylex.props(memory.empty)}>No saved memories for this workspace.</p>}
-      </div>
+        )} />
       {!backend && <p {...stylex.props(memory.note, memory.noteAfter)}>Prototype mode: saved in this browser only.</p>}
     </Shell>
   );
@@ -159,28 +170,35 @@ function Channels({ channelId }: { channelId?: string }) {
   };
   return (
     <Shell title="Agent channels">
-      <div data-channel-list onKeyDown={onKeyDown} {...stylex.props(channel.list)}>
-        {channels.map(c => {
-          const isOpen = c.id === openId, last = c.messages.at(-1);
-          const unread = !isOpen && (c.count ?? c.messages.length) > (seen[c.id] ?? 0);
-          return (
-            <section key={c.id} data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
-              <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
-                onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
-                <span {...stylex.props(channel.line)}>
-                  <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
-                  <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
-                  <span {...stylex.props(channel.subject)}>{c.subject}</span>
-                  {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
-                  {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
-                  <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
-                </span>
-                <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 140)}</span></>}</span>
-              </button>
-              {isOpen && <ChannelBody c={c} title={title} name={name} />}
-            </section>
-          );
-        })}
+      <div data-channel-list onKeyDown={onKeyDown}>
+        <MoreList items={channels} keyOf={c => c.id} noun="channels" listSx={channel.list} always={c => c.id === openId}
+          text={c => `#${c.id} ${c.subject} ${c.participants.map(id => `#${id} ${title(id)}`).join(' ')} ${c.messages.at(-1)?.text ?? ''}`}
+          render={c => {
+            const isOpen = c.id === openId, last = c.messages.at(-1), count = c.count ?? c.messages.length;
+            const unread = !isOpen && count > (seen[c.id] ?? 0);
+            return (
+              <section data-channel-row={c.id} data-open={isOpen || undefined} {...stylex.props(channel.row, isOpen && channel.rowOpen)}>
+                <button type="button" data-channel={c.id} aria-expanded={isOpen} aria-controls={`channel-body-${c.id}`}
+                  onClick={() => openPanel('channels', { channelId: isOpen ? '' : c.id })} {...stylex.props(channel.summary)}>
+                  <span {...stylex.props(channel.line)}>
+                    <span aria-hidden="true" {...stylex.props(channel.chevron, isOpen && channel.chevronOpen)}>›</span>
+                    <span data-channel-id {...stylex.props(channel.num)}>#{c.id}</span>
+                    <span {...stylex.props(channel.subject)}>{c.subject}</span>
+                    {unread && <span data-unread title="New messages" {...stylex.props(channel.dot)} />}
+                    {c.closed ? <span {...stylex.props(channel.tag)}>closed</span> : c.published && <LinkTag c={c} />}
+                    <span data-channel-count title={`${count} message${count === 1 ? '' : 's'} in this channel`} {...stylex.props(channel.count)}>{count} msg{count === 1 ? '' : 's'}</span>
+                    <span {...stylex.props(channel.when)}>{last ? formatTime(last.timestamp) : ''}</span>
+                  </span>
+                </button>
+                <div data-channel-detail {...stylex.props(channel.detail)}>
+                  <Clamp lines={2} lineHeight={1.4} name="channel summary">
+                    <span {...stylex.props(channel.sub)}>{c.participants.length === 1 ? 'agent ' : 'agents '}{c.participants.map(id => `#${id}`).join(' · ')}{last && <> — <span {...stylex.props(channel.preview)}>{name(last.writer)}: {plain(last.text).slice(0, 1200)}</span></>}</span>
+                  </Clamp>
+                </div>
+                {isOpen && <ChannelBody c={c} title={title} name={name} />}
+              </section>
+            );
+          }} />
       </div>
     </Shell>
   );
@@ -232,7 +250,7 @@ function ChannelBody({ c, title, name }: { c: ChannelView; title(id: number | st
               <span title={title(message.writer)}>{name(message.writer)}</span>
               <time dateTime={message.timestamp} title={message.timestamp} {...stylex.props(channel.time)}>{formatTime(message.timestamp)}</time>
             </div>
-            <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} />
+            <Clamp lines={10} name="message"><div className="markdown-body" dangerouslySetInnerHTML={html(markdown(message.text, { agentLinks: true }))} /></Clamp>
             <AttachedFiles files={message.attachments} />
           </article>
         )) : <P muted>No messages yet.</P>}
@@ -278,9 +296,13 @@ const presets = {
 type PresetName = keyof typeof presets;
 const blank = (preset: PresetName): ProviderForm => ({ id: presets[preset].id, kind: presets[preset].kind, name: presets[preset].name, baseUrl: presets[preset].baseUrl, apiKey: '', models: '', context: '' });
 
+// What a provider is, its address and key: one line of text, also its tooltip.
+const providerMeta = (p: Provider) => `${p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}${p.baseUrl ? ` · ${p.baseUrl}` : ''}${p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}${p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}`;
+
 function Providers({ message, testing }: { message?: string; testing?: string }) {
   const backend = useApp(s => s.backendVersion !== null);
   const providers = useApp(s => s.providers);
+  const limits = useApp(s => s.limits);
   // The form starts empty: a preset fills only its own defaults, and Edit
   // is the one way to load a saved provider into it.
   const [preset, setPreset] = useState<PresetName | ''>('');
@@ -304,12 +326,31 @@ function Providers({ message, testing }: { message?: string; testing?: string })
   return (
     <>
       <P muted>Providers give agents their models. Each new agent uses the model picked next to the composer.</P>
-      <div>
-        {providers.length ? providers.map(p => (
-          <div key={p.id} data-provider={p.id} {...stylex.props(provider.row)}>
-            <div>
-              <strong>{p.name}</strong> <span {...stylex.props(shell.muted)}>{p.kind === 'openai' ? 'OpenAI-compatible' : p.kind === 'sim' ? 'simulated, no tokens' : p.kind === 'claude-cli' ? 'Claude Code, your Claude subscription' : p.kind === 'codex-cli' ? 'Codex CLI, your ChatGPT subscription' : p.kind}{p.baseUrl ? ` · ${p.baseUrl}` : ''}{p.kind === 'claude-cli' ? (p.hasKey ? ' · own token' : ' · server login') : p.hasKey ? ` · key ${p.keyHint}` : ' · no key'}{p.contextTokens ? ` · ${p.contextTokens.toLocaleString()} tokens` : ''}</span>
-              <div {...stylex.props(shell.muted, provider.models)}>{p.models.join(', ')}</div>
+      <MoreList items={providers} keyOf={p => p.id} noun="providers" text={p => `${p.name} ${p.kind} ${p.models.join(' ')}`} empty={<P muted>No providers yet.</P>} render={p => (
+          <div data-provider={p.id} {...stylex.props(provider.row)}>
+            <div {...stylex.props(provider.info)}>
+              <strong title={p.name}>{p.name}</strong> <span title={providerMeta(p)} {...stylex.props(shell.muted)}>{providerMeta(p)}</span>
+              <Clamp lines={14} lineHeight={1.4} name="models">
+                <div data-provider-models={p.id} {...stylex.props(provider.modelList)}>
+                  {p.models.map(model => {
+                    const images = imagesOf(p, model), note = learnedNote(images);
+                    return (
+                      <div key={model} data-model={model} {...stylex.props(provider.model)}>
+                        <span {...stylex.props(shell.muted, provider.modelName)}>{model}</span>
+                        <label {...stylex.props(shell.muted, provider.imagesLabel)}>
+                          Accepts images
+                          <select data-model-images={model} aria-label={`Accepts images: ${model}`} value={images.setting} onChange={event => setModelImages(p.id, model, event.target.value)} {...stylex.props(provider.input, provider.imagesSelect)}>
+                            {imageSettings.map(setting => <option key={setting} value={setting}>{imageSettingLabel[setting]}</option>)}
+                          </select>
+                        </label>
+                        {note && <span data-model-learned={model} {...stylex.props(provider.learned)}>{note}
+                          <Button data-reset-images={model} onClick={() => resetModelImages(p.id, model)}>Reset</Button></span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Clamp>
+              <ProviderLimits limit={limits.find(l => l.provider === p.id)} compact />
             </div>
             <div {...stylex.props(provider.actions)}>
               <Button data-edit-provider={p.id} onClick={() => edit(p.id)}>Edit</Button>
@@ -317,8 +358,7 @@ function Providers({ message, testing }: { message?: string; testing?: string })
               <Button data-remove-provider={p.id} onClick={() => removeProvider(p.id)}>Remove</Button>
             </div>
           </div>
-        )) : <P muted>No providers yet.</P>}
-      </div>
+        )} />
       {/* Not a <form> with a password field: browsers would offer to store the
           key in their password manager (and Chromium's prompt steals focus). */}
       <div id="provider-form" onKeyDown={onEnter} {...stylex.props(provider.form)}>
@@ -412,7 +452,7 @@ function Help() {
 
 // Settings holds the configuration you rarely reach for, as sections that
 // expand in place (no sub-pages). /providers and /tools open their section.
-type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'appearance' | 'security' | 'developer';
+type SectionId = 'models' | 'agents' | 'usage' | 'tools' | 'skills' | 'secrets' | 'mcp-access' | 'dictation' | 'hooks' | 'build-caches' | 'appearance' | 'security' | 'developer';
 function Section({ id, title, summary, open, onToggle, children }: { id: string; title: string; summary: string; open: boolean; onToggle(): void; children: ReactNode }) {
   return (
     <section data-settings-section={id} {...stylex.props(settings.section)}>
@@ -479,6 +519,12 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         <Section id="dictation" title="Dictation" summary="hints for the speech model" open={open.has('dictation')} onToggle={() => toggle('dictation')}>
           <DictationSettings />
         </Section>
+        <Section id="hooks" title="Hooks" summary="act when an agent ends" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
+          <HooksSettings />
+        </Section>
+        <Section id="build-caches" title="Build caches" summary="shared Rust output, size limit, cache folders" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
+          <BuildCaches />
+        </Section>
         <Section id="appearance" title="Appearance" summary="text size, theme, fonts" open={open.has('appearance')} onToggle={() => toggle('appearance')}>
           <AppearanceSettings />
         </Section>
@@ -528,14 +574,24 @@ const toolGroups: [string, string, string][] = [
   ['built-in', 'Files and commands', "Part of Xhaos itself, no MCP server needed. Every agent can call them inside its project's folder (see Files); each call passes the agent's policy first."],
   ['channels', 'Agents and channels', 'Opening a channel to agents outside its own family always waits for you, showing who they are and what they work on; within the family, and on channels already open, talking runs at once. Starting a subagent is gated like a write. Top-level agents reach each other across projects; subagents only their parent and siblings.'],
   ['memory', 'Memories', "Every agent sees the workspace's memories in its prompt; saving one is gated like a write."],
+  ['artifacts', 'Artifact tray', "Agents save files for you here (reports, exports, images, zips) with artifact_write. It runs at once for every agent, read-only ones too, because the tray is outside the project. An agent can only add: it can never edit or delete an entry, and the tray is not storage for its own working files. Entries stay when the agent ends; you download and delete them in the Artifacts tab."],
   ['boards', 'Boards', 'Agents read your boards (the Draw tab) freely. Creating a board or adding to one is gated like a write, and the approval shows what will be added. What an agent adds is grouped, tagged "added by #N", and placed beside your drawing, never over it.'],
   ['history', 'Conversation history', "Agents search and read their own history freely, compacted parts included, and with scope project every agent's in their project; never another project's. Secrets are removed before anything is indexed. Search is by meaning when the server runs an embedding model (-recall-url), otherwise by keyword."],
+  ['mcp', 'This server’s MCP endpoint', 'The tools your MCP tokens and the supervisor chat call (see Settings → MCP access); agents never call them. A token sees only the tools its scopes allow. A tool marked both is also one agents have for themselves.'],
 ];
+// Who calls a tool: shown as a badge on every tool.
+const audienceNotes: Record<ToolAudience, string> = {
+  internal: 'An agent calls it, gated by its policy.',
+  external: 'Your MCP tokens and the supervisor chat call it; agents do not.',
+  both: 'Both an agent (on itself, asking you first) and your MCP tokens call it.',
+};
 const effectNotes: Record<string, string> = {
+  model: 'always waits for you, whatever the policy, dangerously allow included',
   ask: 'waits for your answers in Questions',
   read: 'runs at once',
   write: 'asks under manual review; runs under auto',
   exec: 'read-only commands run at once; git add, commit and switch run under auto; anything else always asks',
+  artifact: 'saves a file in the agent\'s own tray, outside the project: runs at once, read-only agents too',
   net: 'reaches the web: asks under manual review; runs under auto, read-only agents too',
 };
 function Tools() {
@@ -566,7 +622,12 @@ function Tools() {
                 {list.map(t => (
                   <div key={t.name} data-tool={t.name} {...stylex.props(tools.row)}>
                     <code {...stylex.props(tools.name)}>{t.name}</code>
-                    <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>
+                    <span {...stylex.props(tools.meta)}>
+                      <span data-audience={t.audience} title={audienceNotes[t.audience]} {...stylex.props(tools.audience, t.audience === 'both' && tools.both)}>{t.audience}</span>
+                      {t.source === 'mcp'
+                        ? <span data-scopes {...stylex.props(tools.effect, tools.gated)}>{t.scopes?.length ? `token scope: ${t.scopes.join(' or ')}` : ''}</span>
+                        : <span data-effect={t.effect} {...stylex.props(tools.effect, t.effect === 'read' ? tools.read : tools.gated)}>{t.effect} · {effectNotes[t.effect] || ''}</span>}
+                    </span>
                     <p {...stylex.props(tools.description)}>{t.description}</p>
                   </div>
                 ))}
@@ -617,6 +678,7 @@ export function Panel() {
   else if (panel.kind === 'memories') body = <Memories editId={panel.editId} />;
   else if (panel.kind === 'channels') body = <Channels channelId={panel.channelId} />;
   else if (panel.kind === 'boards') body = <Shell title="Boards" action={<Button id="new-board" onClick={() => void newBoard()}>New board</Button>}><BoardList /></Shell>;
+  else if (panel.kind === 'artifacts') body = <Shell title={panel.agentId === undefined ? 'Artifacts' : `Artifacts · #${panel.agentId}`} action={panel.agentId === undefined ? undefined : <ShowAll />}><ArtifactList agentId={panel.agentId} /></Shell>;
   else if (panel.kind === 'nodes') body = <Shell title="Nodes" action={<AddNodeButton />}><Nodes adding={panel.editId === 'new'} /></Shell>;
   else if (panel.kind === 'providers') body = <Settings focus="models" message={panel.message} testing={panel.testing} />;
   else if (panel.kind === 'history') body = <History />;
@@ -703,18 +765,20 @@ const channel = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 4 },
   row: { borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, borderRadius: 5, backgroundColor: colors.sunken },
   rowOpen: { borderColor: colors.line, backgroundColor: 'transparent' },
-  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
+  summary: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingTop: 6, paddingBottom: 2, paddingInline: 8, borderWidth: 0, borderRadius: 5, backgroundColor: { default: 'transparent', ':hover': colors.hover }, textAlign: 'left', fontFamily: 'inherit', color: 'inherit', cursor: 'pointer', outlineOffset: -1 },
   line: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 },
   chevron: { width: 8, flexShrink: 0, color: colors.textGhost, transitionProperty: 'transform', transitionDuration: '.12s' },
   chevronOpen: { transform: 'rotate(90deg)' },
-  num: { flexShrink: 0, fontSize: 10, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
+  num: { flexShrink: 0, fontSize: 11, fontWeight: 600, color: colors.textSub, fontVariantNumeric: 'tabular-nums' },
   subject: { flexGrow: 1, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontSize: 11.5, fontWeight: 500, color: colors.textStrong },
   dot: { width: 6, height: 6, flexShrink: 0, borderRadius: '50%', backgroundColor: colors.brand },
   tag: { flexShrink: 0, fontSize: 9, paddingInline: 5, paddingBlock: 1, borderRadius: 3, color: colors.textFaint, backgroundColor: colors.card },
   tagOn: { color: colors.brand, backgroundColor: colors.brandSoft },
   tagExpired: { color: colors.warn, backgroundColor: colors.card },
   when: { flexShrink: 0, fontSize: 9, color: colors.textGhost },
-  sub: { paddingLeft: 15, fontSize: 10, color: colors.textFaint, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  detail: { paddingInline: 8, paddingBottom: 6, paddingLeft: 23, fontSize: 10, color: colors.textFaint },
+  sub: { fontSize: 10, color: colors.textFaint, overflowWrap: 'anywhere' },
+  count: { flexShrink: 0, fontSize: 9, color: colors.textFaint, fontVariantNumeric: 'tabular-nums' },
   preview: { color: colors.textGhost },
   body: { paddingInline: 8, paddingBottom: 6 },
   bar: { display: 'flex', alignItems: 'center', gap: 10, paddingBlock: 4, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint },
@@ -732,9 +796,18 @@ const channel = stylex.create({
 });
 
 const provider = stylex.create({
-  row: { display: 'flex', justifyContent: 'space-between', gap: 12, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  // The actions never shrink or leave the row: when the details (a provider's
+  // limit bars) need the room, the buttons wrap under them instead.
+  row: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, paddingBlock: 8, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint, fontSize: 11 },
+  info: { flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere' },
   models: { fontSize: 10, marginTop: 3 },
-  actions: { display: 'flex', gap: 10, alignItems: 'flex-start' },
+  modelList: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 },
+  model: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3, fontSize: 10 },
+  modelName: { minWidth: 0, overflowWrap: 'anywhere' },
+  imagesLabel: { display: 'inline-flex', alignItems: 'center', gap: 5 },
+  imagesSelect: { paddingBlock: 2, paddingInline: 4, fontSize: 10 },
+  learned: { display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.textSoft },
+  actions: { display: 'flex', gap: 10, alignItems: 'flex-start', flexShrink: 0, marginLeft: 'auto' },
   form: { marginTop: 12, fontSize: 11 },
   label: { color: colors.textMuted },
   formHead: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 },
@@ -763,6 +836,9 @@ const tools = stylex.create({
   list: { display: 'flex', flexDirection: 'column', gap: 2 },
   row: { display: 'grid', gridTemplateColumns: '110px 1fr', columnGap: 12, paddingBlock: 6, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.raised },
   name: { color: colors.text },
+  meta: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 },
+  audience: { fontSize: 9, textTransform: 'uppercase', letterSpacing: 0.4, paddingInline: 5, paddingBlock: 1, borderRadius: 3, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, color: colors.textFaint },
+  both: { borderColor: colors.brandLine, color: colors.brand },
   effect: { fontSize: 10 },
   read: { color: colors.effectRead },
   gated: { color: colors.effectWrite },

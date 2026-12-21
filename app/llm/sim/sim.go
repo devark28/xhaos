@@ -11,6 +11,8 @@
 //     top-level agent's channel waits for your approval);
 //   - "ask": ask you a question with ask_user; "questions": three of them
 //     (one multi-select, one free text);
+//   - "switch to <provider>/<model> because <reason>": ask the owner to
+//     switch its own model with set_model (it always waits);
 //   - "rename to <title>": propose that title for itself with propose_title
 //     (it never waits), then go on;
 //   - "write" or "note": write sim-notes.md (gated like any write);
@@ -70,10 +72,12 @@ var (
 	imageRE   = regexp.MustCompile(`(?i)\bimage\s+(\S+\.(?:png|jpe?g|gif|webp))\b`)
 	boardRE   = regexp.MustCompile(`#(\d+)`)
 	channelRE = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from agent #(\d+) \(([^)]*)\):\n`)
+	// "switch to <provider>/<model> because <reason>": ask to switch its own model.
+	switchRE  = regexp.MustCompile(`(?i)\bswitch to\s+([\w.-]+)/([\w.:-]+)(?:\s+because\s+([^\n]+?))?\s*(?:\.|$)`)
 	renameRE  = regexp.MustCompile(`(?i)\brename to\s+"?([^"\n]+?)"?\s*(?:[.;]|$)`)
+	clientRE  = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from "([^"]*)", an MCP client[^\n]*\n`)
 	historyRE = regexp.MustCompile(`(?i)\bsearch history for\s+"?([^"\n]+?)"?\s*(?:[.;]|$)`)
 	hitRE     = regexp.MustCompile(`#(\d+) seq (\d+)`)
-	clientRE  = regexp.MustCompile(`^\[channel #(\d+) .*?\] message from "([^"]*)", an MCP client[^\n]*\n`)
 )
 
 func (a Adapter) Stream(ctx context.Context, _ llm.Credentials, turn llm.Turn, onDelta func(string)) (llm.Result, error) {
@@ -277,6 +281,13 @@ func next(turn llm.Turn) llm.Result {
 	if m := renameRE.FindStringSubmatch(task); m != nil && has(turn, "propose_title") && len(e.called("propose_title")) == 0 {
 		return use("My task changed; proposing a title that fits it.", call(id("title"), "propose_title", map[string]any{"title": strings.TrimSpace(m[1]), "reason": "the task changed"}))
 	}
+	if m := switchRE.FindStringSubmatch(task); m != nil && has(turn, "set_model") && len(e.called("set_model")) == 0 {
+		why := strings.TrimSpace(m[3])
+		if why == "" {
+			why = "the task needs a different model"
+		}
+		return use("This needs a different model; asking the owner to switch me.", call(id("model"), "set_model", map[string]any{"provider": m[1], "model": m[2], "reason": why}))
+	}
 	if wants(low, "questions") && has(turn, "ask_user") && len(e.called("ask_user")) == 0 {
 		return use("A few decisions before I go on.", call(id("ask"), "ask_user", map[string]any{
 			"title": "A few decisions",
@@ -319,7 +330,7 @@ func next(turn llm.Turn) llm.Result {
 	}
 	// What it did, as a Markdown table (it also shows tables rendering).
 	rows := ""
-	for _, name := range []string{"list_dir", "read_file", "history_search", "history_read", "propose_title", "channel_create", "ask_user", "write_file", "bash"} {
+	for _, name := range []string{"list_dir", "read_file", "history_search", "history_read", "propose_title", "set_model", "channel_create", "ask_user", "write_file", "bash"} {
 		if r, ok := e.result(name); ok {
 			state := "done"
 			if r.IsError {

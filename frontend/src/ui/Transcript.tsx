@@ -8,13 +8,16 @@ import { dataURLFor } from '../board.ts';
 import { highlight, highlightDiff, languageFor } from '../highlight.ts';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
+import { formatTime } from './appearance.ts';
 import { WorkingLine } from './Working.tsx';
 import { DecisionButtons } from './Decisions.tsx';
 import { toast, get, useApp } from './state/store.ts';
 import { openBoard } from './state/boards.ts';
 import { selectPanel } from './state/panels.ts';
 import { isNarrow } from './narrow.ts';
-import type { Agent, Attachment, Entry as EntryData } from '../types.ts';
+import { Clamp } from './lists.tsx';
+import { fullOutput } from '../backend-view.ts';
+import type { Agent, Attachment, BackendEvent, Entry as EntryData } from '../types.ts';
 
 const html = (value: string) => ({ __html: value });
 const links = { agentLinks: true }; // #12 links to agent 12's card
@@ -95,31 +98,52 @@ function BoardLine({ board }: { board: NonNullable<EntryData['board']> }) {
   );
 }
 
+// ToolEntry is a tool call or an edit: a summary line, and its output inside a
+// closed <details>. The output is highlighted when the entry is opened, not
+// for every entry of every card at load; a long one the server left out
+// (entry.elided) is fetched then, too.
+type Shown = { seq?: number; text: string } | { seq?: number; error: string };
+function ToolEntry({ entry, agent, kind }: { entry: EntryData; agent: Agent; kind: 'tool' | 'diff' }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const mine = shown && shown.seq === entry.seq ? shown : null; // what was fetched for this event
+  useEffect(() => {
+    if (!open || !entry.elided || entry.seq == null || mine) return;
+    let live = true;
+    call('agent', 'ToolEvent', get().active, agent.id, entry.seq)
+      .then((event: BackendEvent) => { if (live) setShown({ seq: entry.seq, text: fullOutput(event) }); })
+      .catch((error: unknown) => { if (live) setShown({ seq: entry.seq, error: error instanceof Error ? error.message : String(error) }); });
+    return () => { live = false; };
+  }, [open, entry.elided, entry.seq, agent.id]);
+  let text = entry.output || '';
+  if (entry.elided) text = mine ? ('error' in mine ? `Could not load the output: ${mine.error}` : mine.text) : 'Loading…';
+  const ready = !entry.elided || (mine !== null && !('error' in mine));
+  const output = !open ? '' : kind === 'diff' && ready ? highlightDiff(text, languageFor(entry.command || '')) : highlight(text, ready ? languageFor('', text) : 'text');
+  const details = (
+    <details data-entry={kind} data-call={entry.callId} onToggle={event => setOpen(event.currentTarget.open)} {...stylex.props(styles.tool)}>
+      <summary {...stylex.props(styles.summary)}>
+        <span {...stylex.props(styles.kind)}>{kindNames[kind]}</span>
+        <span {...stylex.props(styles.toolTitle)}>{entry.text}</span>
+        <code {...stylex.props(styles.command)} dangerouslySetInnerHTML={html(highlight(entry.command || '', kind === 'diff' ? 'text' : 'bash'))} />
+      </summary>
+      <Clamp lines={16} lineHeight={1.65} fontSize={10} name="output"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre></Clamp>
+    </details>
+  );
+  return entry.board ? <>{details}<BoardLine board={entry.board} /></> : details;
+}
+
 function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
   const kind = kindNames[entry.kind] ? entry.kind : 'assistant';
-  if (kind === 'tool' || kind === 'diff') {
-    const output = kind === 'diff' ? highlightDiff(entry.output || '', languageFor(entry.command || '')) : highlight(entry.output || '', languageFor('', entry.output || ''));
-    const details = (
-      <details data-entry={kind} data-call={entry.callId} {...stylex.props(styles.tool)}>
-        <summary {...stylex.props(styles.summary)}>
-          <span {...stylex.props(styles.kind)}>{kindNames[kind]}</span>
-          <span {...stylex.props(styles.toolTitle)}>{entry.text}</span>
-          <code {...stylex.props(styles.command)} dangerouslySetInnerHTML={html(highlight(entry.command || '', kind === 'diff' ? 'text' : 'bash'))} />
-        </summary>
-        <pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(output)} /></pre>
-      </details>
-    );
-    return entry.board ? <>{details}<BoardLine board={entry.board} /></> : details;
-  }
+  if (kind === 'tool' || kind === 'diff') return <ToolEntry entry={entry} agent={agent} kind={kind} />;
   if (kind === 'approval') {
     const code = entry.language === 'diff' ? highlightDiff(entry.command || '', languageFor(entry.command || '')) : highlight(entry.command || '', entry.language || 'javascript');
     return (
       <div data-entry="approval" data-call={entry.callId} {...stylex.props(styles.request)}>
         <span {...stylex.props(styles.kind)}>approval</span>
         <p {...stylex.props(styles.requestText)}>{entry.text}</p>
-        <pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(code)} /></pre>
+        <Clamp lines={24} lineHeight={1.65} fontSize={10} name="request"><pre {...stylex.props(styles.pre)}><code dangerouslySetInnerHTML={html(code)} /></pre></Clamp>
         {entry.stagedImage && entry.callId && <StagedImage agentId={agent.id} callId={entry.callId} />}
-        {entry.output && <p {...stylex.props(styles.requestContext)}>{entry.output}</p>}
+        {entry.output && <Clamp lines={4} lineHeight={1.5} fontSize={10} name="context"><p {...stylex.props(styles.requestContext)}>{entry.output}</p></Clamp>}
         {entry.callId && <div {...stylex.props(styles.requestActions)}><DecisionButtons agent={agent} callId={entry.callId} /></div>}
       </div>
     );
@@ -140,6 +164,7 @@ function Entry({ entry, agent }: { entry: EntryData; agent: Agent }) {
       {kind === 'user' && entry.via === 'supervisor' && <span data-via="supervisor" title="Sent by the supervisor chat" {...stylex.props(styles.via)}>via supervisor</span>}
       {kind === 'user' && entry.via && entry.via !== 'supervisor' && <span data-via={entry.via} title="Sent for you by an MCP client with this access token (Settings → MCP access)" {...stylex.props(styles.via)}>via MCP · {entry.via}</span>}
       <div className="markdown-body" dangerouslySetInnerHTML={html(markdown(entry.text, links))} />
+      {kind === 'system' && entry.at && <time dateTime={entry.at} data-entry-time {...stylex.props(styles.time)}> · {formatTime(entry.at)}</time>}
       <AttachedFiles files={entry.attachments} />
     </div>
   );
@@ -243,6 +268,7 @@ const styles = stylex.create({
   entry: { display: 'block', paddingBlock: 8 },
   user: { backgroundColor: colors.selected, borderRadius: 3, paddingBlock: 9, paddingInline: 11, marginTop: 8, marginBottom: 12, color: colors.text },
   system: { paddingBlock: 6, fontSize: 10, color: colors.textFaint },
+  time: { whiteSpace: 'nowrap' },
   via: { display: 'block', marginBottom: 4, fontSize: 9.5, color: colors.textFaint },
   live: { opacity: 0.85 },
   channel: { borderLeftWidth: 2, borderLeftStyle: 'solid', borderLeftColor: colors.lineStrong, paddingLeft: 10 },

@@ -54,10 +54,17 @@ func TestGate(t *testing.T) {
 		{Policy{"rw", "auto", "blocked"}, EffectGit, true, Deny},
 		{Policy{"rw", "manual", "allowed"}, EffectGit, false, Ask},
 		{Policy{"ro", "auto", "allowed"}, EffectGit, false, Deny},
+		// Switching its own model always asks: every policy, read-only too.
+		{Policy{"rw", "auto", "allowed"}, EffectModel, false, Ask},
+		{Policy{"rw", "manual", "blocked"}, EffectModel, false, Ask},
+		{Policy{"ro", "auto", "allowed"}, EffectModel, false, Ask},
 		// Deleting the owner's drawing always asks under rw, denied read-only.
 		{Policy{"rw", "auto", "review"}, EffectDelete, false, Ask},
 		{Policy{"rw", "manual", "review"}, EffectDelete, false, Ask},
 		{Policy{"ro", "auto", "allowed"}, EffectDelete, false, Deny},
+		// The artifact tray is outside the project: every agent may fill it.
+		{Policy{"ro", "manual", "blocked"}, EffectArtifact, false, Allow},
+		{Policy{"rw", "manual", "review"}, EffectArtifact, false, Allow},
 	}
 	for _, c := range cases {
 		if got, _ := c.p.Gate(c.effect, c.commit); got != c.want {

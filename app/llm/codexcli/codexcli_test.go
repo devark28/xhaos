@@ -96,6 +96,15 @@ func playTurn(scenario string, sc *bufio.Scanner) {
 				"last": map[string]any{"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 7, "reasoningOutputTokens": 3, "totalTokens": 107}}}})
 		turnDone("completed", nil)
 
+	case "twice":
+		// A turn that made two requests: total is their sum, last is the final one.
+		delta("Hi")
+		completed("Hi")
+		send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": threadID, "turnId": turnID,
+			"tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 200, "cachedInputTokens": 80, "cacheWriteInputTokens": 0, "outputTokens": 9},
+				"last": map[string]any{"inputTokens": 101, "cachedInputTokens": 40, "outputTokens": 4}}}})
+		turnDone("completed", nil)
+
 	case "tool", "toolstuck":
 		// The tool call is a server request: the answer must come back, then the interrupt.
 		send(map[string]any{"id": 900, "method": "item/tool/call", "params": map[string]any{"callId": "c1", "tool": "lookup",
@@ -119,6 +128,23 @@ func playTurn(scenario string, sc *bufio.Scanner) {
 			turnDone("interrupted", nil)
 			return
 		}
+
+	case "limits": // a normal turn; Codex says where the plan's two windows stand
+		delta("Hi")
+		completed("Hi")
+		send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+			"limitId": "codex", "planType": "plus",
+			"primary":   map[string]any{"usedPercent": 14, "windowDurationMins": 300, "resetsAt": 1766275200},
+			"secondary": map[string]any{"usedPercent": 91, "windowDurationMins": 10080, "resetsAt": 1766700000},
+			"credits":   map[string]any{"hasCredits": false, "unlimited": false, "balance": "0"}}}})
+		turnDone("completed", nil)
+
+	case "limit-full": // the weekly window is used up and the turn fails
+		send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+			"primary":              map[string]any{"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1766275200},
+			"secondary":            map[string]any{"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1766700000},
+			"rateLimitReachedType": "rate_limit_reached"}}})
+		turnDone("failed", map[string]any{"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"})
 
 	case "limit":
 		delta("partial")
@@ -205,6 +231,17 @@ func ask(text string) llm.Turn {
 	return llm.Turn{Model: "gpt-6.1-sol", System: "be brief", Tools: []llm.Tool{lookupTool()}, Messages: []llm.Message{{Role: "user", Text: text}}}
 }
 
+func TestContextIsTheLastRequestWhenATurnMadeTwo(t *testing.T) {
+	a, _ := adapter(t, "twice")
+	res, err := a.Stream(t.Context(), llm.Credentials{}, ask("hi"), func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.InputTokens != 200 || res.Context() != 101 {
+		t.Errorf("input %d context %d, want the billed sum 200 and the last request's 101", res.InputTokens, res.Context())
+	}
+}
+
 func lookupTool() llm.Tool {
 	return llm.Tool{Name: "lookup", Description: "find a thing", Schema: llm.ToolSchema{
 		Properties: map[string]any{"q": map[string]any{"type": "string"}}, Required: []string{"q"}}}
@@ -224,7 +261,7 @@ func TestTextTurnStreamsAndMapsUsage(t *testing.T) {
 	if res.Text != "Hello" || len(res.Calls) != 0 || res.StopReason != "end_turn" {
 		t.Errorf("result %+v", res)
 	}
-	if res.InputTokens != 100 || res.CacheReadTokens != 40 || res.OutputTokens != 7 {
+	if res.InputTokens != 100 || res.CacheReadTokens != 40 || res.OutputTokens != 7 || res.Context() != 100 {
 		t.Errorf("usage %+v", res)
 	}
 	msgs := sent(t, dir)
@@ -456,4 +493,74 @@ func contains(list []any, s string) bool {
 
 func gone(pid int) bool {
 	return syscall.Kill(pid, 0) != nil
+}
+
+func TestRateLimitNotificationsAreReported(t *testing.T) {
+	a, _ := adapter(t, "limits")
+	res, err := a.Stream(context.Background(), llm.Credentials{}, llm.Turn{Model: "gpt-5", Messages: []llm.Message{{Role: "user", Text: "hi"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := res.Limits
+	if l == nil || l.Plan != "plus" || l.Source != "account/rateLimits/updated" {
+		t.Fatalf("limits %+v", l)
+	}
+	five, week := l.Window(llm.WindowFiveHour), l.Window(llm.WindowSevenDay)
+	if five == nil || week == nil || *five.Utilization != 0.14 || *week.Utilization != 0.91 || week.ResetsAt.Unix() != 1766700000 {
+		t.Fatalf("windows %+v", l.Windows)
+	}
+	if l.Credits == nil || l.Credits.HasCredits || l.Credits.Balance != "0" {
+		t.Fatalf("credits %+v", l.Credits)
+	}
+}
+
+func TestUsedUpWindowIsALimitError(t *testing.T) {
+	a, _ := adapter(t, "limit-full")
+	_, err := a.Stream(context.Background(), llm.Credentials{}, llm.Turn{Model: "gpt-5", Messages: []llm.Message{{Role: "user", Text: "hi"}}}, nil)
+	le, ok := llm.AsLimit(err)
+	if !ok || le.Window != llm.WindowSevenDay || le.ResetsAt.Unix() != 1766700000 {
+		t.Fatalf("err %v, limit %+v", err, le)
+	}
+}
+
+// A tool round's image reaches Codex as an image input of the turn, with the
+// tool result injected as the call's output.
+func TestToolResultImageIsAnImageInput(t *testing.T) {
+	a, dir := adapter(t, "text")
+	turn := llm.Turn{Model: "gpt-6.1-sol", System: "sys", Tools: []llm.Tool{lookupTool()}, Messages: []llm.Message{
+		{Role: "user", Text: "check the screenshot"},
+		{Role: "assistant", Text: "Looking.", Calls: []llm.ToolCall{{ID: "c1", Name: "lookup", Input: json.RawMessage(`{"q":"x"}`)}}},
+		{Role: "user", Results: []llm.ToolResult{{CallID: "c1", Content: "Image shot.png is attached."}},
+			Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: []byte("png")}}},
+	}}
+	if _, err := a.Stream(t.Context(), llm.Credentials{}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs := sent(t, dir)
+	inj := params(expect(t, msgs, "thread/inject_items"))["items"].([]any)
+	out, _ := json.Marshal(inj[len(inj)-1])
+	if string(out) != `{"call_id":"c1","output":"Image shot.png is attached.","type":"function_call_output"}` {
+		t.Errorf("last injected item = %s", out)
+	}
+	in := params(expect(t, msgs, "turn/start"))["input"].([]any)
+	if len(in) != 1 || in[0].(map[string]any)["type"] != "image" || in[0].(map[string]any)["url"] != "data:image/png;base64,cG5n" {
+		t.Errorf("turn input = %v", in)
+	}
+	// With later messages, the image is a user message after the output instead.
+	items, _, err := history(append(turn.Messages, llm.Message{Role: "assistant", Text: "It is blue."}, llm.Message{Role: "user", Text: "and?"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, it := range items {
+		m := it.(map[string]any)
+		k := m["type"].(string)
+		if c, ok := m["content"].([]any); ok && len(c) > 0 {
+			k += ":" + c[len(c)-1].(map[string]any)["type"].(string)
+		}
+		kinds = append(kinds, k)
+	}
+	if got := strings.Join(kinds, " "); !strings.Contains(got, "function_call_output message:input_image") {
+		t.Errorf("items = %s", got)
+	}
 }

@@ -270,12 +270,12 @@ func TestScopesDecideTheTools(t *testing.T) {
 	e := setup(t, false, false)
 	readOnly := e.connect(t, e.token(t, "reader", mcpserver.ScopeRead))
 	names := strings.Join(toolNames(t, readOnly), " ")
-	for _, want := range []string{"list_agents", "get_agent", "list_questions", "wait_for_events", "list_channels", "read_channel"} {
+	for _, want := range []string{"list_agents", "get_agent", "list_questions", "wait_for_events", "list_channels", "read_channel", "list_artifacts", "read_artifact"} {
 		if !strings.Contains(names, want) {
 			t.Errorf("read scope lacks %s: %s", want, names)
 		}
 	}
-	for _, not := range []string{"create_agent", "send_message", "answer_question", "post_channel"} {
+	for _, not := range []string{"create_agent", "send_message", "set_model", "answer_question", "post_channel"} {
 		if strings.Contains(names, not) {
 			t.Errorf("read scope has %s", not)
 		}
@@ -284,7 +284,7 @@ func TestScopesDecideTheTools(t *testing.T) {
 		t.Error("read scope sent a message")
 	}
 	all := e.connect(t, e.token(t, "all", mcpserver.Scopes...))
-	if n := len(toolNames(t, all)); n != 15 {
+	if n := len(toolNames(t, all)); n != 18 {
 		t.Errorf("all scopes: %d tools", n)
 	}
 	answerOnly := e.connect(t, e.token(t, "answers", mcpserver.ScopeAnswer))
@@ -516,4 +516,79 @@ func pendingCommit(t *testing.T, e *env, id int64, callID, command string, secre
 
 func mustQID(agentID int64, callID string) string {
 	return strconv.FormatInt(agentID, 10) + "/" + callID
+}
+
+func TestSetModelSwitchesAnAgentAndSaysWho(t *testing.T) {
+	e := setup(t, false, false)
+	if _, err := e.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "other", Kind: sim.Kind, Models: []string{"scripted-slow", "scripted-fast"}}); err != nil {
+		t.Fatal(err)
+	}
+	reader := e.connect(t, e.token(t, "reader", mcpserver.ScopeRead))
+	cs := e.connect(t, e.token(t, "Claude Code", mcpserver.ScopeRead, mcpserver.ScopeDrive))
+	created := ok(t, cs, "create_agent", map[string]any{"task": "Say hi", "provider": "sim", "model": "scripted-fast"})
+	n := int64(created["agent"].(map[string]any)["number"].(float64))
+	notes := func() []string {
+		var out []string
+		m, _ := agentStore(e).Messages(ws, n)
+		for _, x := range m {
+			if x.From == agent.FromSystem && strings.HasPrefix(x.Body, "Model changed") {
+				out = append(out, x.Body)
+			}
+		}
+		return out
+	}
+
+	// A token without the drive scope cannot switch it.
+	if _, err := reader.CallTool(context.Background(), &sdk.CallToolParams{Name: "set_model", Arguments: map[string]any{"agent": n, "provider": "other", "model": "scripted-slow"}}); err == nil {
+		t.Fatal("read scope switched a model")
+	}
+	// A provider or model that list_models does not offer is refused, and nothing changes.
+	for _, args := range []map[string]any{
+		{"agent": n, "provider": "nope", "model": "scripted-slow"},
+		{"agent": n, "provider": "other", "model": "nope"},
+		{"agent": n, "provider": "other"},
+		{"agent": n, "model": "scripted-slow"},
+		{"agent": 999, "provider": "other", "model": "scripted-slow"},
+	} {
+		if text, isErr := call(t, cs, "set_model", args); !isErr {
+			t.Fatalf("%v accepted: %s", args, text)
+		}
+	}
+	if a, _ := agentStore(e).Get(ws, n); a.Provider != "sim" || a.Model != "scripted-fast" || len(notes()) != 0 {
+		t.Fatalf("a refused switch changed the agent: %+v %v", a, notes())
+	}
+
+	res := ok(t, cs, "set_model", map[string]any{"agent": n, "provider": "other", "model": "scripted-slow"})
+	if res["provider"] != "other" || res["model"] != "scripted-slow" || res["was"].(map[string]any)["model"] != "scripted-fast" {
+		t.Fatalf("result = %v", res)
+	}
+	if a, _ := agentStore(e).Get(ws, n); a.Provider != "other" || a.Model != "scripted-slow" {
+		t.Fatalf("agent = %+v", a)
+	}
+	got := notes()
+	if len(got) != 1 || !strings.Contains(got[0], `from sim scripted-fast to other scripted-slow by "Claude Code" through MCP`) {
+		t.Fatalf("notes = %q", got)
+	}
+	// The same switch again changes and records nothing.
+	ok(t, cs, "set_model", map[string]any{"agent": n, "provider": "other", "model": "scripted-slow"})
+	if len(notes()) != 1 {
+		t.Fatalf("a no-op switch was recorded: %q", notes())
+	}
+
+	// On a running agent the turn in progress is left alone, and the note says so.
+	if err := agentStore(e).SetStatus(ws, n, agent.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	res = ok(t, cs, "set_model", map[string]any{"agent": n, "provider": "sim", "model": "scripted-fast"})
+	if !strings.Contains(res["note"].(string), "finishes on the old model") {
+		t.Fatalf("result = %v", res)
+	}
+	if got := notes(); len(got) != 2 || !strings.Contains(got[1], "The turn in progress finishes on scripted-slow; the next turn uses scripted-fast.") {
+		t.Fatalf("notes = %q", got)
+	}
+
+	ok(t, cs, "stop_agent", map[string]any{"agent": n, "terminate": true})
+	if text, isErr := call(t, cs, "set_model", map[string]any{"agent": n, "provider": "other", "model": "scripted-slow"}); !isErr || !strings.Contains(text, "terminated") {
+		t.Fatalf("terminated agent: %s", text)
+	}
 }

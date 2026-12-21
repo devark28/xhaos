@@ -1,0 +1,93 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, when } from './hooks.ts';
+
+test('cache lists round-trip through their text', () => {
+  const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
+  assert.equal(cachesText(list), 'target | Cargo.toml\n.turbo');
+  assert.deepEqual(parseCaches('target | Cargo.toml\n\n  .turbo  \n |x'), list);
+  assert.deepEqual(parseCaches(''), []);
+});
+
+test('idle delays parse and print', () => {
+  assert.deepEqual(parseAfter('24h'), { seconds: 86400 });
+  assert.ok('error' in parseAfter('10s'));
+  assert.ok('error' in parseAfter('400d'));
+  assert.equal(afterText(86400), '1 day');
+  assert.equal(afterText(2 * 3600), '2 hours');
+  assert.equal(afterText(90 * 60), '90 minutes');
+});
+
+test('byte counts print short', () => {
+  assert.equal(bytesText(0), '0 B');
+  assert.equal(bytesText(1536), '1.5 KB');
+  assert.equal(bytesText(56 * 1024 ** 3), '56.0 GB');
+  assert.equal(bytesText(300 * 1024 ** 2), '300 MB');
+});
+
+test('a hook says when it runs', () => {
+  const kinds = [{ kind: 'agent.idle', label: 'An agent has been idle for a while', delay: true }, { kind: 'agent.terminated', label: 'An agent is terminated' }];
+  assert.equal(when({ event: 'agent.terminated' }, kinds), 'An agent is terminated');
+  assert.equal(when({ event: 'agent.idle', afterSecs: 86400 }, kinds), 'An agent has been idle for a while (1 day)');
+  assert.equal(when({ event: 'x.unknown' }, kinds), 'x.unknown');
+});
+
+test('eventDetail lists data and counts paths', () => {
+  assert.equal(eventDetail({}), '');
+  assert.equal(eventDetail({ data: { reason: 'user', n: 3, note: 'two words' }, paths: { worktrees: ['/a', '/b'], touched: [] } }),
+    'reason=user n=3 note="two words" worktrees=2');
+  assert.equal(eventDetail({ data: { long: 'x'.repeat(100) } }, 10), `long=${'x'.repeat(9)}…`);
+});
+
+test('eventLines keeps every field and path whole', () => {
+  assert.deepEqual(eventLines({}), []);
+  assert.deepEqual(eventLines({ data: { note: 'two words', n: 3, deep: { a: 1 } }, paths: { worktrees: ['/w/1'], touched: ['/w/1/a.rs'] } }),
+    ['note=two words', 'n=3', 'deep={"a":1}', 'worktree /w/1', 'touched /w/1/a.rs']);
+});
+
+test('showMore names how many the next page adds', () => {
+  assert.equal(showMore(57), 'Show 20 more');
+  assert.equal(showMore(7), 'Show 7 more');
+  assert.equal(showMore(30, 10), 'Show 10 more');
+});
+
+import { mergeTop } from './hooks.ts';
+import { createHookLive } from './hook-live.ts';
+
+test('a reloaded first page joins the rows already held', () => {
+  const held = [{ id: 9 }, { id: 8 }, { id: 7 }, { id: 3 }, { id: 2 }];
+  // two new ones, the page overlaps what is held
+  assert.deepEqual(mergeTop(held, [{ id: 11 }, { id: 10 }, { id: 9 }, { id: 8 }]), { rows: [{ id: 11 }, { id: 10 }, { id: 9 }, { id: 8 }, { id: 7 }, { id: 3 }, { id: 2 }], reset: false });
+  // nothing new: the same
+  assert.equal(mergeTop(held, [{ id: 9 }, { id: 8 }]).rows.length, 5);
+  // more arrived than a page holds: start over
+  assert.deepEqual(mergeTop(held, [{ id: 30 }, { id: 29 }]), { rows: [{ id: 30 }, { id: 29 }], reset: true });
+  assert.deepEqual(mergeTop([], [{ id: 1 }]), { rows: [{ id: 1 }], reset: true });
+  assert.deepEqual(mergeTop(held, []), { rows: held, reset: false });
+});
+
+test('a note reloads only a log that is shown, once per burst', () => {
+  const pending: { fn: () => void; ms: number; live: boolean }[] = [];
+  const live = createHookLive(1000, { set: (fn, ms) => { const t = { fn, ms, live: true }; pending.push(t); return t; }, clear: h => { (h as { live: boolean }).live = false; } });
+  const fire = () => { for (const t of pending.splice(0)) if (t.live) t.fn(); };
+  let runs = 0, events = 0, ws = 'w1';
+  // Nothing shown: the note is dropped.
+  live.notice({ workspaceId: 'w1', kind: 'runs', id: 1 });
+  assert.equal(pending.length, 0);
+  const stopRuns = live.subscribe('runs', () => ws, () => { runs++; });
+  const stopEvents = live.subscribe('events', () => ws, () => { events++; });
+  for (let i = 0; i < 5; i++) live.notice({ workspaceId: 'w1', kind: 'runs', id: i });
+  live.notice({ workspaceId: 'w2', kind: 'runs', id: 9 }); // another workspace
+  assert.equal(pending.find(t => t.live)?.ms, 1000);
+  fire();
+  assert.deepEqual([runs, events], [1, 0]);
+  live.notice({ workspaceId: 'w1', kind: 'events', id: 4 });
+  fire();
+  assert.deepEqual([runs, events], [1, 1]);
+  // Closed: unsubscribed, a pending reload is cancelled.
+  live.notice({ workspaceId: 'w1', kind: 'runs', id: 10 });
+  stopRuns(); stopEvents();
+  fire();
+  assert.deepEqual([runs, events], [1, 1]);
+  assert.equal(live.subscribers(), 0);
+});

@@ -67,6 +67,10 @@ const (
 	// (another top-level agent and its subagents): it always waits for the
 	// owner, whatever the policy, so agents never start talking unseen.
 	EffectContact = "contact"
+	// EffectModel is an agent switching its own provider and model: it
+	// always waits for the owner, whatever the policy and even under
+	// dangerously allow, because it spends the owner's money and quota.
+	EffectModel = "model"
 	// EffectSecret is a command given secrets (package secret): it always
 	// asks, whatever the agent's policy, unless the owner trusted every
 	// secret it uses for this agent (then it is gated as a plain command).
@@ -80,6 +84,11 @@ const (
 	// always waits for the owner, whatever the review policy: it destroys
 	// someone's work, so auto review must never run it.
 	EffectDelete = "delete"
+	// EffectArtifact puts a file into the agent's own artifact tray (package
+	// artifact): an output for the owner, outside the workspace, append-only
+	// and size-capped. It runs for every agent, read-only ones and manual
+	// review included: it changes nothing the agent or the project can use.
+	EffectArtifact = "artifact"
 )
 
 // Gate decides what happens to a tool call with the given effect. commit
@@ -89,11 +98,14 @@ const (
 // run without asking; any other command always waits for the owner, so an
 // agent never runs arbitrary programs (or pushes) unnoticed.
 func (p Policy) Gate(effect string, commit bool) (verdict, reason string) {
-	if effect == EffectRead {
+	if effect == EffectRead || effect == EffectArtifact {
 		return Allow, ""
 	}
 	if effect == EffectContact {
 		return Ask, "opening a channel to agents outside its own family needs your approval"
+	}
+	if effect == EffectModel {
+		return Ask, "switching its own model needs your approval"
 	}
 	if effect == EffectNet {
 		if p.Review == "auto" {

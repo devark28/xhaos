@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devark28/xhaos/app/llm"
 )
@@ -188,5 +190,89 @@ func TestPromptCachingAndCacheCounts(t *testing.T) {
 	}
 	if b := (*bodies)[1]; strings.Contains(b, `"cache_control"`) || !strings.Contains(b, `"effort":"low"`) || !strings.Contains(b, `"max_tokens":1024`) {
 		t.Fatalf("small call: %s", b)
+	}
+}
+
+func TestRateLimitHeadersAreReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("anthropic-ratelimit-requests-limit", "1000")
+		w.Header().Set("anthropic-ratelimit-requests-remaining", "999")
+		w.Header().Set("anthropic-ratelimit-requests-reset", "2026-12-20T10:00:30Z")
+		w.Header().Set("anthropic-ratelimit-input-tokens-limit", "400000")
+		w.Header().Set("anthropic-ratelimit-input-tokens-remaining", "100000")
+		w.Header().Set("anthropic-ratelimit-input-tokens-reset", "2026-12-20T10:01:00Z")
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, sse)
+	}))
+	defer srv.Close()
+	turn := llm.Turn{Model: "claude-opus-5-5", System: "s", Messages: []llm.Message{{Role: "user", Text: "Hi"}}}
+	res, err := Adapter{}.Stream(context.Background(), llm.Credentials{APIKey: "k", BaseURL: srv.URL}, turn, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := res.Limits.Window("input-tokens")
+	if in == nil || *in.Utilization != 0.75 || in.ResetsAt.Format(time.RFC3339) != "2026-12-20T10:01:00Z" || res.Limits.Window("requests") == nil {
+		t.Fatalf("limits %+v", res.Limits)
+	}
+}
+
+// A used-up credit balance is a limit (not retried); an ordinary 429 is left to the retry policy.
+func TestCreditBalanceIsALimit(t *testing.T) {
+	for _, c := range []struct {
+		code  int
+		body  string
+		limit bool
+	}{
+		{400, `{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}`, true},
+		{429, `{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}`, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("retry-after", "1")
+			w.WriteHeader(c.code)
+			fmt.Fprint(w, c.body)
+		}))
+		turn := llm.Turn{Model: "claude-opus-5-5", Messages: []llm.Message{{Role: "user", Text: "Hi"}}}
+		_, err := Adapter{}.Stream(context.Background(), llm.Credentials{APIKey: "k", BaseURL: srv.URL}, turn, func(string) {})
+		srv.Close()
+		le, ok := llm.AsLimit(err)
+		if ok != c.limit || (ok && !le.Credit) {
+			t.Errorf("%d: err %v, limit %+v", c.code, err, le)
+		}
+	}
+}
+
+// A tool result and the image its call read go in one user message: the
+// result first (the API needs tool results first), the image block after it.
+func TestToolResultImageGoesOnTheWire(t *testing.T) {
+	srv, bodies := fakeAPI(t)
+	img := []byte("\x89PNG\r\n\x1a\nfake")
+	turn := llm.Turn{Model: "claude-opus-5-5", Messages: []llm.Message{
+		{Role: "user", Text: "check the screenshot"},
+		{Role: "assistant", Calls: []llm.ToolCall{{ID: "c1", Name: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)}}},
+		{Role: "user", Results: []llm.ToolResult{{CallID: "c1", Content: "Image shot.png is attached."}}, Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: img}}},
+	}}
+	if _, err := (Adapter{}).Stream(context.Background(), llm.Credentials{APIKey: "sk-test", BaseURL: srv.URL}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	var req struct {
+		Messages []struct {
+			Role    string
+			Content []struct {
+				Type      string
+				ToolUseID string `json:"tool_use_id"`
+				Source    struct {
+					MediaType string `json:"media_type"`
+					Data      string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte((*bodies)[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if len(req.Messages) != 3 || last.Role != "user" || len(last.Content) != 2 || last.Content[0].Type != "tool_result" || last.Content[0].ToolUseID != "c1" ||
+		last.Content[1].Type != "image" || last.Content[1].Source.MediaType != "image/png" || last.Content[1].Source.Data != base64.StdEncoding.EncodeToString(img) {
+		t.Fatalf("request = %s", (*bodies)[0])
 	}
 }

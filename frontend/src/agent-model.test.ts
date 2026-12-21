@@ -65,3 +65,40 @@ test('every agent has the Model section unless terminated', () => {
   // sample agents, subagents and agents without a provider differ only in fields it does not read
   assert.equal(showsModelMenu({ status: 'idle', sample: true, parentId: 3 } as never), true);
 });
+
+import { currentModelLabel, filterGroups, flatItems, moveActive, needsSearch, startIndex } from './agent-model.ts';
+
+const many = (n: number) => Array.from({ length: n }, (_, i) => provider(`p${i}`, 'openai', [`model-${i}a`, `model-${i}b`]));
+
+test('the picker gets a search box only above 8 models', () => {
+  const some = (n: number) => modelGroups(pickerChoices(many(n)), many(n), {});
+  assert.equal(needsSearch(some(4)), false); // 8 models
+  assert.equal(needsSearch(some(5)), true); // 10 models
+});
+
+test('the menu item names the current model, or the fallback when none is listed', () => {
+  const groups = modelGroups(pickerChoices(providers), providers, { provider: 'or', model: 'deepseek/deepseek-chat' });
+  assert.equal(currentModelLabel(groups, 'x'), groups[1].items[0].label);
+  assert.equal(currentModelLabel([], 'fallback'), 'fallback');
+});
+
+test('search matches every word in the model, its id or its provider, and drops empty groups', () => {
+  const groups = modelGroups(pickerChoices(providers), providers, {});
+  assert.deepEqual(flatItems(filterGroups(groups, 'opus')).map(i => i.id), ['claude/claude-opus-5-5']);
+  assert.deepEqual(flatItems(filterGroups(groups, 'OR deepseek')).map(i => i.id), ['or/deepseek/deepseek-chat']);
+  assert.deepEqual(filterGroups(groups, 'claude').map(g => g.provider), ['claude']);
+  assert.deepEqual(filterGroups(groups, 'zzz'), []);
+  assert.equal(filterGroups(groups, '  '), groups);
+});
+
+test('the highlight starts on the current model and keys move it around the list', () => {
+  const groups = modelGroups(pickerChoices(providers), providers, { provider: 'claude', model: 'claude-opus-5-5' });
+  assert.equal(startIndex(flatItems(groups)), 1);
+  assert.equal(startIndex(flatItems(modelGroups(pickerChoices(providers), providers, {}))), 0);
+  assert.equal(moveActive(3, 2, 'ArrowDown'), 0);
+  assert.equal(moveActive(3, 0, 'ArrowUp'), 2);
+  assert.equal(moveActive(3, 1, 'Home'), 0);
+  assert.equal(moveActive(3, 1, 'End'), 2);
+  assert.equal(moveActive(3, 5, 'x'), 2); // a shorter list after a search
+  assert.equal(moveActive(0, 4, 'ArrowDown'), 0);
+});

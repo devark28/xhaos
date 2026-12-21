@@ -20,14 +20,17 @@ const services = {
   attachment: 'github.com/devark28/xhaos/app/attachment.Service',
   memory: 'github.com/devark28/xhaos/app/memory.Service',
   usage: 'github.com/devark28/xhaos/app/usage.Service',
+  limit: 'github.com/devark28/xhaos/app/limit.Owner',
   prefs: 'github.com/devark28/xhaos/app/prefs.Service',
   secret: 'github.com/devark28/xhaos/app/secret.Service',
   danger: 'github.com/devark28/xhaos/app/danger.Service',
   skill: 'github.com/devark28/xhaos/app/skill.Service',
   web: 'github.com/devark28/xhaos/app/web.Service',
   board: 'github.com/devark28/xhaos/app/board.Service',
+  artifact: 'github.com/devark28/xhaos/app/artifact.Service',
   dictation: 'github.com/devark28/xhaos/app/dictation.Service',
   node: 'github.com/devark28/xhaos/app/node.Service',
+  hook: 'github.com/devark28/xhaos/app/hook.Service',
   classifier: 'github.com/devark28/xhaos/app/classifier.Service',
   schedule: 'github.com/devark28/xhaos/app/schedule.Owner',
   mcpserver: 'github.com/devark28/xhaos/app/mcpserver.Service',
@@ -63,13 +66,14 @@ export const DELTA_EVENT_NAME = 'xhaos:delta';
 export const EVENT_NAME = 'xhaos:event';
 export const BOARD_EVENT_NAME = 'xhaos:board'; // live board saves, not stored
 export const NODE_EVENT_NAME = 'xhaos:node'; // nodes going online and offline, and their jobs; not stored
+export const HOOK_EVENT_NAME = 'xhaos:hook'; // a hook run was logged or an event stored (a few bytes, see state/hooklive.ts); not stored
 
 export async function connectBackend(
   load: () => Promise<unknown> = () => import('/wails/runtime.js' as string),
   scope: { wails?: WailsRuntime } = globalThis as { wails?: WailsRuntime },
   // One stream per browser, shared by its tabs (shared-stream.ts); a tab of
   // its own where BroadcastChannel or storage is missing.
-  events: () => WailsEvents | undefined = () => (typeof EventSource === 'undefined' ? undefined : browserStream('/xhaos/events', [EVENT_NAME, DELTA_EVENT_NAME, BOARD_EVENT_NAME, NODE_EVENT_NAME], newId()) ?? streamEvents()),
+  events: () => WailsEvents | undefined = () => (typeof EventSource === 'undefined' ? undefined : browserStream('/xhaos/events', [EVENT_NAME, DELTA_EVENT_NAME, BOARD_EVENT_NAME, NODE_EVENT_NAME, HOOK_EVENT_NAME], newId()) ?? streamEvents()),
   required = false, // served by Xhaos: a missing runtime is an error, not prototype mode
 ): Promise<Backend | null> {
   try { await load(); } catch (error) {

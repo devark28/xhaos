@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/devark28/xhaos/app/imagefile"
 	"github.com/devark28/xhaos/app/llm"
 	"github.com/devark28/xhaos/app/policy"
 	"github.com/devark28/xhaos/app/sandbox"
@@ -32,10 +35,14 @@ const (
 	Exec  = policy.EffectExec  // runs a shell command (can do anything the server user can)
 	// Contact opens a channel to agents outside the caller's family.
 	Contact = policy.EffectContact
+	// Model is an agent switching its own provider and model: always asks.
+	Model = policy.EffectModel
 	// Net reaches the web (package web).
 	Net = policy.EffectNet
 	// Delete removes an element of the owner's own drawing from a board.
 	Delete = policy.EffectDelete
+	// Artifact puts a file in the agent's artifact tray (outside the project).
+	Artifact = policy.EffectArtifact
 )
 
 const (
@@ -82,7 +89,7 @@ func Specs() []llm.Tool {
 	return []llm.Tool{
 		{Name: "list_dir", Description: "List a directory inside the workspace (one level; directories end with /). Path is relative to the workspace root; empty means the root.",
 			Schema: llm.ToolSchema{Properties: map[string]any{"path": str}}},
-		{Name: "read_file", Description: "Read a text file inside the workspace. Returns numbered lines. offset is the first line (1-based), limit the number of lines (default 2000).",
+		{Name: "read_file", Description: "Read a file inside the workspace. A text file returns numbered lines: offset is the first line (1-based), limit the number of lines (default 2000). A PNG, JPEG, GIF or WebP image (found by its bytes, not its name) is shown to you as an image, so you can check a screenshot yourself; it may also be in your $TMPDIR (give its absolute path or $TMPDIR/name). For images: " + imagefile.Limits() + ". If your model cannot take images, you are told so in the result.",
 			Schema: llm.ToolSchema{Properties: map[string]any{"path": str, "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer"}}, Required: []string{"path"}}},
 		{Name: "search", Description: "Search file contents inside the workspace with a Go regular expression. Returns path:line: text for each match (at most 200). Skips .git and node_modules. path narrows the search to a directory or file.",
 			Schema: llm.ToolSchema{Properties: map[string]any{"pattern": str, "path": str}, Required: []string{"pattern"}}},
@@ -195,7 +202,17 @@ func Prepare(root string, c llm.ToolCall) (Call, error) {
 			return call, err
 		}
 	}
-	path, err := Resolve(root, in.Path)
+	var path string
+	var err error
+	if c.Name == "read_file" {
+		// An image may also come from the agent's $TMPDIR, where screenshots go.
+		var inTmp bool
+		if path, inTmp, err = readTarget(root, in.Path); err == nil && inTmp && !isImageFile(path) {
+			err = fmt.Errorf("%s is outside the workspace; read_file reads only images from $TMPDIR (use bash for other files there)", in.Path)
+		}
+	} else {
+		path, err = Resolve(root, in.Path)
+	}
 	if err != nil {
 		return call, err
 	}
@@ -390,7 +407,7 @@ func listDir(root, rel string) (string, error) {
 }
 
 func readFile(root, rel string, offset, limit int) (string, error) {
-	path, err := Resolve(root, rel)
+	path, inTmp, err := readTarget(root, rel)
 	if err != nil {
 		return "", err
 	}
@@ -399,6 +416,23 @@ func readFile(root, rel string, offset, limit int) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	// What is not text is named, never read as text: raw bytes would only
+	// cost tokens. (A run gives an image to the model before it gets here.)
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	if t := imagefile.Sniff(head); t != "" {
+		return "", fmt.Errorf("%s is %s: an image is shown to the model only when an agent reads it, and this call is not one", rel, t)
+	}
+	if http.DetectContentType(head) == "application/pdf" {
+		return "", fmt.Errorf("%s is a PDF, which read_file cannot read; make PNG pages of it (for example pdftoppm -png -r 100 -f 1 -l 1 in.pdf $TMPDIR/page in bash) and read those", rel)
+	}
+	if inTmp {
+		return "", fmt.Errorf("%s is outside the workspace; read_file reads only images from $TMPDIR (use bash for other files there)", rel)
+	}
 	if offset < 1 {
 		offset = 1
 	}
@@ -572,4 +606,94 @@ func diff(path, before, after string) string {
 		b.WriteString("+" + l + "\n")
 	}
 	return clip(b.String())
+}
+
+// readTarget is the file a read_file path names: inside root as for every
+// tool, or else an absolute path in the project's $TMPDIR (inTmp), where
+// agents put screenshots. "$TMPDIR/name" stands for that folder. The caller
+// decides what may be read from $TMPDIR (only images).
+func readTarget(root, rel string) (path string, inTmp bool, err error) {
+	for _, prefix := range []string{"$TMPDIR", "${TMPDIR}"} {
+		if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+			tmp, terr := sandbox.TempDir(root)
+			if terr != nil {
+				return "", false, terr
+			}
+			rel = tmp + strings.TrimPrefix(rel, prefix)
+		}
+	}
+	path, err = Resolve(root, rel)
+	if err == nil || !filepath.IsAbs(rel) {
+		return path, false, err
+	}
+	tmp, terr := sandbox.TempDir(root)
+	if terr != nil {
+		return "", false, err
+	}
+	realTmp, terr := filepath.EvalSymlinks(tmp)
+	if terr != nil {
+		return "", false, err
+	}
+	// Symlinks are followed first: a link in $TMPDIR to elsewhere is elsewhere.
+	real, rerr := filepath.EvalSymlinks(filepath.Clean(rel))
+	if rerr != nil {
+		return "", false, fmt.Errorf("cannot find %s", rel)
+	}
+	if real != realTmp && !strings.HasPrefix(real, realTmp+string(filepath.Separator)) {
+		return "", false, fmt.Errorf("%s is outside the workspace and your $TMPDIR (%s)", rel, tmp)
+	}
+	return real, true, nil
+}
+
+// isImageFile reports whether the file at path is a PNG, JPEG, GIF or WebP by
+// its first bytes.
+func isImageFile(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	return imagefile.Sniff(head[:n]) != ""
+}
+
+// ReadImage is what a read_file call returns when it names an image: the
+// image, shrunk to the limits of package imagefile. ok is false when the file
+// is not an image, and the call is an ordinary text read. The path rules are
+// those of Prepare: the workspace, or an image in the project's $TMPDIR.
+func ReadImage(root string, call Call) (img imagefile.Image, ok bool, err error) {
+	if call.Name != "read_file" {
+		return img, false, nil
+	}
+	path, _, err := readTarget(root, call.input.Path)
+	if err != nil {
+		return img, false, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return img, false, fmt.Errorf("cannot open %s: %v", call.input.Path, errors.Unwrap(err))
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return img, false, nil // a folder or a device: the text read says so
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	if imagefile.Sniff(head[:n]) == "" {
+		return img, false, nil
+	}
+	if info.Size() > imagefile.MaxFileBytes {
+		return img, true, fmt.Errorf("%s is %.1f MB; the most an image can be is %d MB", call.input.Path, float64(info.Size())/(1<<20), imagefile.MaxFileBytes>>20)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return img, true, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, imagefile.MaxFileBytes+1))
+	if err != nil {
+		return img, true, err
+	}
+	img, err = imagefile.Prepare(filepath.Base(path), data)
+	return img, true, err
 }

@@ -43,7 +43,7 @@ const light: Palette = {
   line: '#d9d9d6', lineSoft: '#e1e1de', lineFaint: '#eaeae7', lineStrong: '#cacac6', lineBright: '#b5b5b0',
   textStrong: '#111111', text: '#1f1f1f', textSoft: '#2e2e2e', textSub: '#3d3d3d', textMuted: '#4d4d4d', textDim: '#5c5c5c', textFaint: '#6b6b6b', textGhost: '#7a7a7a', textHint: '#8f8f8f',
   running: '#0f9a4a', complete: '#1c6fd1', waiting: '#b97a00', idle: '#8a8a8a',
-  danger: '#c23b3b', warn: '#a8622a', effectRead: '#2f7a40', effectWrite: '#8a6a12',
+  danger: '#c23b3b', warn: '#8f4f1d', effectRead: '#2f7a40', effectWrite: '#8a6a12',
   light: '#262626', lightHover: '#000000', onLight: '#ffffff', shadow: 'rgba(0,0,0,0.14)',
 };
 const highContrast: Record<'dark' | 'light', Palette> = {

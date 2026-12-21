@@ -10,10 +10,24 @@ import (
 	"github.com/devark28/xhaos/app/idempotency"
 )
 
-// ModelData is an agent.model event: the provider and model in place now.
+// ModelData is an agent.model event: the provider and model in place now, what
+// they replace, and who switched them. The event's own time says when.
 type ModelData struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// FromProvider and FromModel are what the agent ran on before.
+	FromProvider string `json:"fromProvider,omitempty"`
+	FromModel    string `json:"fromModel,omitempty"`
+	// By names an MCP client (its token's name) that switched it for the
+	// owner. Empty: the owner, from the page.
+	By string `json:"by,omitempty"`
+	// ByAgent is the agent that asked to switch itself (the owner approved
+	// it); Reason is why it gave. Both empty for the owner and MCP.
+	ByAgent int64  `json:"byAgent,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	// Running is true when a turn was running: it finishes on the model it
+	// started with, and the next turn uses the new one.
+	Running bool `json:"running,omitempty"`
 }
 
 // ModelRequest switches one agent to another provider and model (SetModel).
@@ -23,13 +37,22 @@ type ModelRequest struct {
 	AgentID        int64  `json:"agentId"`
 	Provider       string `json:"provider"`
 	Model          string `json:"model"`
+	// Via: see MessageData.Via. Never read from a client call (json "-").
+	Via string `json:"-"`
+	// SelfBy is set when the agent asked to switch itself (and the owner
+	// approved): its number. SelfReason is the reason it gave. Never read
+	// from a client call.
+	SelfBy     int64  `json:"-"`
+	SelfReason string `json:"-"`
 }
 
 // SetModel switches an agent's provider and model; its next turn uses them.
-// It is the owner's alone, like SetPolicy. The transcript stays: replies made
-// with another provider replay without their thinking blocks (the runner
-// already does that when the prompt prefix changes). A turn in progress
-// finishes with the model it started with. The change is noted in the history.
+// It is the owner's, or an MCP client's with the drive scope. The transcript
+// stays: a reply replays its thinking blocks only to the model that wrote
+// them, and only the adapter of the kind that made it replays the provider's
+// own form of the reply (package run). A turn in progress finishes with the
+// model it started with: the runner reads the agent once at the start of a
+// turn. The change is recorded in the history, with who made it.
 func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 	req.Provider, req.Model = strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
 	if req.Provider == "" || req.Model == "" {
@@ -53,12 +76,27 @@ func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 			return err
 		}
 		at := s.now()
-		ev, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventModel, ModelData{Provider: req.Provider, Model: req.Model}, at)
+		running := a.Status == StatusRunning
+		ev, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventModel, ModelData{Provider: req.Provider, Model: req.Model,
+			FromProvider: a.Provider, FromModel: a.Model, By: req.Via, ByAgent: req.SelfBy, Reason: req.SelfReason, Running: running}, at)
 		if err != nil {
 			return err
 		}
-		note, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventMessage, MessageData{From: FromSystem,
-			Body: fmt.Sprintf("Model changed from %s %s to %s %s by you.", a.Provider, a.Model, req.Provider, req.Model)}, at)
+		who := "you"
+		switch {
+		case req.SelfBy != 0:
+			who = fmt.Sprintf("agent #%d itself, with your approval", req.SelfBy)
+		case req.Via != "":
+			who = fmt.Sprintf("%q through MCP", req.Via)
+		}
+		body := fmt.Sprintf("Model changed from %s %s to %s %s by %s.", a.Provider, a.Model, req.Provider, req.Model, who)
+		if req.SelfReason != "" {
+			body += " Reason: " + strings.TrimRight(req.SelfReason, ".!? ") + "."
+		}
+		if running {
+			body += fmt.Sprintf(" The turn in progress finishes on %s; the next turn uses %s.", a.Model, req.Model)
+		}
+		note, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventMessage, MessageData{From: FromSystem, Body: body, Via: req.Via}, at)
 		if err != nil {
 			return err
 		}

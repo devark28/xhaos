@@ -176,6 +176,34 @@ func fakeClaude(scenario string) {
 		emit(map[string]any{"type": "assistant", "error": "authentication_failed", "message": map[string]any{"id": "x", "role": "assistant", "model": "<synthetic>",
 			"content": []any{map[string]any{"type": "text", "text": "Not logged in · Please run /login"}}}})
 		emit(result(map[string]any{"is_error": true, "stop_reason": "stop_sequence", "result": "Not logged in · Please run /login"}))
+	case "limits": // a subscription login: the CLI reports both windows (the user's real 5h 0.14, 7d 0.08)
+		emit(textDelta("Hi"))
+		emit(map[string]any{"type": "rate_limit_event", "uuid": "u1", "session_id": "s", "rate_limit_info": map[string]any{
+			"status": "allowed", "resetsAt": 1766275200, "rateLimitType": "five_hour", "utilization": 0.14,
+			"unifiedWindows": map[string]any{
+				"five_hour": map[string]any{"utilization": 0.14, "resetsAt": 1766275200, "status": "allowed"},
+				"seven_day": map[string]any{"utilization": 0.08, "resetsAt": 1766700000, "status": "allowed"}}}})
+		emit(assistant(map[string]any{"type": "text", "text": "Hi"}))
+		emit(result(nil))
+	case "limits-documented": // only the documented fields: no unifiedWindows
+		emit(map[string]any{"type": "rate_limit_event", "rate_limit_info": map[string]any{
+			"status": "allowed_warning", "resetsAt": 1766700000, "rateLimitType": "seven_day", "utilization": 0.82}})
+		emit(assistant(map[string]any{"type": "text", "text": "Hi"}))
+		emit(result(nil))
+	case "limits-odd": // a schema we do not know: skipped, the turn still works
+		emit(map[string]any{"type": "rate_limit_event", "rate_limit_info": map[string]any{"unifiedWindows": []any{1, 2}, "status": 7}})
+		emit(map[string]any{"type": "rate_limit_event", "rate_limit_info": "nope"})
+		emit(assistant(map[string]any{"type": "text", "text": "Hi"}))
+		emit(result(nil))
+	case "rejected": // the weekly limit is used up
+		emit(map[string]any{"type": "rate_limit_event", "rate_limit_info": map[string]any{
+			"status": "rejected", "resetsAt": 1766700000, "rateLimitType": "seven_day",
+			"unifiedWindows": map[string]any{
+				"five_hour": map[string]any{"utilization": 0.3, "resetsAt": 1766275200, "status": "allowed"},
+				"seven_day": map[string]any{"utilization": 1, "resetsAt": 1766700000, "status": "rejected"}}}})
+		emit(map[string]any{"type": "assistant", "error": "rate_limit", "message": map[string]any{"id": "x", "role": "assistant", "model": "<synthetic>",
+			"content": []any{map[string]any{"type": "text", "text": "You've hit your weekly limit"}}}})
+		emit(result(map[string]any{"is_error": true, "api_error_status": 429}))
 	case "ratelimit":
 		emit(map[string]any{"type": "assistant", "error": "rate_limit", "message": map[string]any{"id": "x", "role": "assistant", "model": "<synthetic>",
 			"content": []any{map[string]any{"type": "text", "text": "You've hit your session limit"}}}})
@@ -768,5 +796,79 @@ func TestRealClaude(t *testing.T) {
 	t.Logf("answer %q cache read %d", res.Text, res.CacheReadTokens)
 	if !strings.Contains(strings.ToLower(res.Text), "pineapple") {
 		t.Errorf("the tool result did not reach the model: %q", res.Text)
+	}
+}
+
+func TestRateLimitEventGivesBothWindows(t *testing.T) {
+	a, _ := adapter(t, "limits")
+	res, err := a.Stream(context.Background(), llm.Credentials{}, ask("hi"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	five, week := res.Limits.Window(llm.WindowFiveHour), res.Limits.Window(llm.WindowSevenDay)
+	if res.Limits.Status != "allowed" || five == nil || week == nil || *five.Utilization != 0.14 || *week.Utilization != 0.08 {
+		t.Fatalf("limits %+v", res.Limits)
+	}
+	if five.ResetsAt.Unix() != 1766275200 || week.ResetsAt.Unix() != 1766700000 || week.Status != "allowed" {
+		t.Fatalf("windows %+v", res.Limits.Windows)
+	}
+}
+
+func TestRateLimitEventFallsBackToDocumentedFields(t *testing.T) {
+	a, _ := adapter(t, "limits-documented")
+	res, err := a.Stream(context.Background(), llm.Credentials{}, ask("hi"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := res.Limits.Window(llm.WindowSevenDay)
+	if res.Limits.Status != llm.StatusWarning || w == nil || *w.Utilization != 0.82 || w.ResetsAt.Unix() != 1766700000 {
+		t.Fatalf("limits %+v", res.Limits)
+	}
+}
+
+func TestUnknownRateLimitSchemaDoesNotBreakTheTurn(t *testing.T) {
+	a, _ := adapter(t, "limits-odd")
+	res, err := a.Stream(context.Background(), llm.Credentials{}, ask("hi"), nil)
+	if err != nil || res.Text != "Hi" {
+		t.Fatalf("%v %q", err, res.Text)
+	}
+	if res.Limits != nil && len(res.Limits.Windows) > 0 {
+		t.Fatalf("limits from nothing: %+v", res.Limits)
+	}
+}
+
+func TestRejectedIsALimitErrorWithTheWindow(t *testing.T) {
+	a, _ := adapter(t, "rejected")
+	_, err := a.Stream(context.Background(), llm.Credentials{}, ask("hi"), nil)
+	le, ok := llm.AsLimit(err)
+	if !ok || le.Window != llm.WindowSevenDay || le.ResetsAt.Unix() != 1766700000 || !strings.Contains(le.Detail, "weekly limit") {
+		t.Fatalf("err %v, limit %+v", err, le)
+	}
+	// The old behaviour stays for a rate_limit with no event: still an error with the CLI's words.
+	a, _ = adapter(t, "ratelimit")
+	_, err = a.Stream(context.Background(), llm.Credentials{}, ask("hi"), nil)
+	if _, ok := llm.AsLimit(err); !ok || !strings.Contains(err.Error(), "session limit") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// The image of a tool round goes in the same user frame as the tool result,
+// after it.
+func TestToolResultImageGoesAfterTheResult(t *testing.T) {
+	a, dir := adapter(t, "text")
+	turn := ask("check the screenshot")
+	turn.Tools = []llm.Tool{readFile}
+	turn.Messages = append(turn.Messages,
+		llm.Message{Role: "assistant", Text: "Reading.", Calls: []llm.ToolCall{{ID: "t1", Name: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)}}},
+		llm.Message{Role: "user", Results: []llm.ToolResult{{CallID: "t1", Content: "Image shot.png is attached."}},
+			Files: []llm.File{{Name: "shot.png", Type: "image/png", Data: []byte("png")}}})
+	if _, err := a.Stream(context.Background(), llm.Credentials{}, turn, nil); err != nil {
+		t.Fatal(err)
+	}
+	frames := read(t, dir).Frames
+	last := frames[len(frames)-1]["message"].(map[string]any)["content"].([]any)
+	if len(last) != 2 || last[0].(map[string]any)["type"] != "tool_result" || last[0].(map[string]any)["tool_use_id"] != "t1" ||
+		last[1].(map[string]any)["type"] != "image" || last[1].(map[string]any)["source"].(map[string]any)["data"] != "cG5n" {
+		t.Fatalf("last frame content = %v", last)
 	}
 }

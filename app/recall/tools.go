@@ -41,7 +41,7 @@ func (t *Tools) Owns(name string) bool { return names[name] }
 func (t *Tools) Catalog() []tool.Info {
 	var out []tool.Info
 	for _, spec := range t.Specs("") {
-		out = append(out, tool.Info{Name: spec.Name, Description: spec.Description, Effect: tool.Read, Source: "history"})
+		out = append(out, tool.Info{Name: spec.Name, Description: spec.Description, Effect: tool.Read, Source: "history", Audience: tool.Internal})
 	}
 	return out
 }

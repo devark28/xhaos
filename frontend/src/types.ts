@@ -23,6 +23,7 @@ export interface Entry {
   state?: ToolState;
   command?: string;
   output?: string;
+  elided?: boolean; // output is left out (a long one in a snapshot): it loads when the entry is opened
   language?: string;
   seq?: number;
   attachments?: Attachment[];
@@ -31,6 +32,7 @@ export interface Entry {
   stagedImage?: boolean; // a board_add_image waiting for approval: its card shows the image (board.Service.StagedImage)
   board?: { id: number; name: string; added: string }; // a finished board write: "added a note to" the board, linked (board.ts boardAdded)
   via?: string; // an owner message an MCP client sent for the owner: its token's name
+  at?: string; // when a status note (a system entry) was made, ISO time
 }
 
 export interface QuestionOption {
@@ -82,6 +84,7 @@ export interface Agent {
   model?: string;
   modelId?: string;
   modelLabel?: string;
+  turnModelLabel?: string; // the model a turn already running keeps until it ends, after a switch made during it (agent.model "running")
   agentType?: string;
   policy?: Policy;
   prompt?: string;
@@ -168,6 +171,21 @@ export interface BoardSummary {
   updatedAt: string;
 }
 
+// A file in an agent's artifact tray (package artifact): metadata only; the
+// bytes are fetched by download or preview (artifactUrl).
+export interface Artifact {
+  id: number;
+  workspaceId: string;
+  agentId: number;
+  name: string;
+  version: number; // 1 for the first file of this name; saving it again adds 1
+  type: string;
+  size: number;
+  sha256: string;
+  text: boolean; // previewable
+  createdAt: string;
+}
+
 export interface ModelChoice {
   id: string;
   provider: string;
@@ -219,6 +237,7 @@ export interface ToolData {
   by?: string;
   reason?: string;
   output?: string;
+  elided?: boolean; // the output (or a write's diff) was left out for length: agent.ToolEvent has it whole
   via?: string; // answered or decided by an MCP client: its token's name
   run?: string; // the command Xhaos ran instead of the agent's (an MCP-approved commit or push)
 }
@@ -245,6 +264,13 @@ export interface Delta {
   reset?: boolean; // the draft is void: the call is being retried from the start
 }
 
+// What Xhaos knows about a model's images (Settings → Models).
+export interface ModelImages {
+  setting: string; // 'auto' | 'yes' | 'no'
+  learned?: string; // 'no' once the provider refused an image
+  learnedAt?: string;
+}
+
 export interface Provider {
   id: string;
   kind: string;
@@ -254,6 +280,7 @@ export interface Provider {
   hasKey: boolean;
   keyHint?: string;
   contextTokens?: number; // 0 or absent: the kind's default
+  images?: Record<string, ModelImages>; // only models with a setting or a lesson
 }
 
 export interface Project {
@@ -280,12 +307,27 @@ export interface UsageReport {
   agents: { agentId: number; tokens: UsageTokens }[];
 }
 
+// What each provider has said about its limits (limit.Owner.States), from the
+// answers of ordinary calls. A window is a share of an allowance (a 5-hour or
+// weekly subscription window, an API key's request or token rate); it resets
+// at resetsAt. block is set while a call is refused until a known time.
+export interface LimitWindow { name: string; utilization?: number; resetsAt?: string; status?: 'allowed' | 'allowed_warning' | 'rejected' }
+export interface LimitBlock { window: string; credit?: boolean; resetsAt?: string; message: string; at: string }
+export interface ProviderLimit {
+  provider: string; kind: string; name?: string; status?: string; plan?: string; source?: string; updated: string;
+  windows: LimitWindow[]; credits?: { balance?: string; hasCredits: boolean; unlimited?: boolean }; block?: LimitBlock;
+}
+
 export interface ToolInfo {
   name: string;
   description: string;
-  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact';
-  source: string; // built-in, channels, or memory
+  effect: 'read' | 'write' | 'exec' | 'ask' | 'contact' | 'net' | 'delete' | 'model' | 'artifact' | '';
+  source: string; // built-in, channels, memory, boards, or mcp (this server's own MCP endpoint)
+  // Who calls it: an agent (internal), a token or the supervisor chat through MCP (external), or both.
+  audience: ToolAudience;
+  scopes?: string[]; // external tools: the token scopes that reach it (any one)
 }
+export type ToolAudience = 'internal' | 'external' | 'both';
 export interface McpTool {
   name: string;
   agentName: string;

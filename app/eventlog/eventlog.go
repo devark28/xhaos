@@ -12,6 +12,8 @@
 package eventlog
 
 import (
+	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -174,12 +176,22 @@ func (f *files) read(workspaceID string, agentID, off, n int64) (json.RawMessage
 	if _, err := h.ReadAt(buf, off); err != nil {
 		return nil, err
 	}
+	// A line is what write marshalled: the data is the last field, so it is
+	// cut out as it is, not parsed (a snapshot reads thousands of them, many
+	// with long tool output). Anything that does not look so is parsed.
+	if i := bytes.Index(buf, dataKey); i > 0 && bytes.HasSuffix(buf, []byte("}\n")) && buf[0] == '{' {
+		return json.RawMessage(buf[i+len(dataKey) : len(buf)-2]), nil
+	}
 	var l line
 	if err := json.Unmarshal(buf, &l); err != nil {
 		return nil, err
 	}
 	return l.Data, nil
 }
+
+// dataKey starts the data of a line: seq, at, agent and kind come before it
+// and hold no quote that could spell it.
+var dataKey = []byte(`,"data":`)
 
 // lost stands in for a line that cannot be read (a file deleted by hand, or
 // a tail lost in a power cut), so one bad line does not hide a transcript.
@@ -292,19 +304,24 @@ func query(q sqlitedb.Querier, sqlText string, args ...any) ([]Event, error) {
 // Latest returns, for each of the given agents, its last limit events of the
 // given kinds plus one more when there are older ones (so a caller can tell),
 // all in seq order.
+//
+// Each agent is read from the end of its own index entries (events_by_agent)
+// and stops after limit+1 events. One query ranking every agent's events
+// instead sorted the whole log of every agent, which took seconds on a
+// workspace with a long history.
 func Latest(q sqlitedb.Querier, workspaceID string, agentIDs []int64, kinds []string, limit int) ([]Event, error) {
-	if len(agentIDs) == 0 {
-		return []Event{}, nil
+	marks, kindArgs := kindArgs(kinds)
+	out := []Event{}
+	for _, id := range agentIDs {
+		args := append(append([]any{workspaceID, id}, kindArgs...), limit+1)
+		events, err := query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind IN (`+marks+`) ORDER BY seq DESC LIMIT ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, events...)
 	}
-	marks, args := kindArgs(kinds)
-	ids := make([]any, len(agentIDs))
-	for i, id := range agentIDs {
-		ids[i] = id
-	}
-	args = append(append([]any{workspaceID}, args...), ids...)
-	return query(q, `SELECT `+columns+` FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY seq DESC) AS nth
-		FROM events WHERE workspace_id = ? AND kind IN (`+marks+`) AND agent_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`))
-		WHERE nth <= ? ORDER BY seq`, append(args, limit+1)...)
+	slices.SortFunc(out, func(a, b Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	return out, nil
 }
 
 // Before returns up to limit of one agent's events of the given kinds with
@@ -341,4 +358,17 @@ func ListAgent(q sqlitedb.Querier, workspaceID string, agentID int64, kind strin
 // ListAgentTo is ListAgent up to and including seq upTo.
 func ListAgentTo(q sqlitedb.Querier, workspaceID string, agentID int64, kind string, upTo int64) ([]Event, error) {
 	return query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND kind = ? AND seq <= ? ORDER BY seq`, workspaceID, agentID, kind, upTo)
+}
+
+// Get returns one of an agent's events, or an error that is sql.ErrNoRows
+// when it has none with that seq.
+func Get(q sqlitedb.Querier, workspaceID string, agentID, seq int64) (Event, error) {
+	events, err := query(q, `SELECT `+columns+` FROM events WHERE workspace_id = ? AND agent_id = ? AND seq = ?`, workspaceID, agentID, seq)
+	if err != nil {
+		return Event{}, err
+	}
+	if len(events) == 0 {
+		return Event{}, sql.ErrNoRows
+	}
+	return events[0], nil
 }

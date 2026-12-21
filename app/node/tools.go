@@ -80,7 +80,7 @@ func (t *Tools) Catalog() []tool.Info {
 	effects := map[string]string{toolList: tool.Read, toolRun: tool.Exec, toolJob: tool.Read, toolCopy: tool.Write}
 	var out []tool.Info
 	for _, s := range t.Specs("") {
-		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: effects[s.Name], Source: "built-in"})
+		out = append(out, tool.Info{Name: s.Name, Description: s.Description, Effect: effects[s.Name], Source: "built-in", Audience: tool.Internal})
 	}
 	return out
 }

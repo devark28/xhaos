@@ -81,6 +81,10 @@ type Runner struct {
 	// OnFinal, when set, receives an agent's final answer when a turn ends
 	// with one (channels use it to report a subagent's result to its parent).
 	OnFinal func(a agent.Agent, answer string)
+	// OnTool, when set, is told after each built-in tool call has run, with
+	// the folder it ran in and its error (nil: it succeeded). The hooks use
+	// it to learn which worktrees and files an agent made (package hook).
+	OnTool func(ws string, a agent.Agent, root string, call tool.Call, err error)
 	// Sandbox confines agents' shell commands (package sandbox).
 	Sandbox sandbox.Config
 	// Guard keeps protected git state as it was around a dangerously allowed
@@ -93,8 +97,14 @@ type Runner struct {
 	// whose network goes through the proxy (package secret, egress).
 	Secrets *secret.Sealer
 	Egress  *egress.Proxy
+	// ModelSwitch, when set, gives agents set_model: asking the owner to
+	// switch their own model (selfmodel.go).
+	ModelSwitch *ModelSwitch
 	// Usage, when set, counts the tokens of every model call.
 	Usage *usage.Recorder
+	// Limits, when set, knows which providers are out of limit: a turn on one
+	// stops with its message instead of calling it (package limit).
+	Limits LimitGate
 	// Classifier, when set, may allow an ordinary command the policy would
 	// ask about (package classifier); it never overrules a deny.
 	Classifier *classifier.Classifier
@@ -151,7 +161,7 @@ func (r *Runner) profile(a agent.Agent) (Profile, bool) {
 
 // specs lists every tool an agent in the workspace can call.
 func (r *Runner) specs(ws string, a agent.Agent) []llm.Tool {
-	specs := append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...)
+	specs := append(append(append(tool.Specs(), attachTools{r}.Specs(ws)...), titleTools{r}.Specs(ws)...), selfModel{r}.Specs(ws)...)
 	for _, x := range r.Extras {
 		specs = append(specs, x.Specs(ws)...)
 	}
@@ -176,6 +186,9 @@ func (r *Runner) extra(a agent.Agent, name string) ExternalTools {
 	}
 	if (titleTools{r}).Owns(name) {
 		return titleTools{r}
+	}
+	if (selfModel{r}).Owns(name) {
+		return selfModel{r}
 	}
 	for _, x := range r.Extras {
 		if x.Owns(name) {
@@ -416,9 +429,9 @@ func (r *Runner) run(ctx context.Context, root, ws string, a agent.Agent, call t
 }
 
 // Catalog lists the runner's own tools beyond tool.Specs (read_attachment,
-// propose_title), for the Tools panel.
+// propose_title, set_model), for the Tools panel.
 func (r *Runner) Catalog() []tool.Info {
-	return append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...)
+	return append(append(attachTools{r}.Catalog(), titleTools{r}.Catalog()...), selfModel{r}.Catalog()...)
 }
 
 // rootFor is the folder an agent's tools work in.
@@ -611,7 +624,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		// The latest reply's tool calls are settled before anything else, even
 		// when the owner wrote meanwhile: results must follow their calls.
 		if i := lastReply(conv); i >= 0 && len(conv[i].Calls) > 0 && (i+1 == len(conv) || conv[i+1].From != agent.FromTool) {
-			if !r.settle(ctx, ws, a, conv[i]) {
+			if !r.settle(ctx, ws, a, conv[i], budget) {
 				return
 			}
 			continue
@@ -647,12 +660,20 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 		if overflow || estimate(conv, last) > int64(float64(budget)*compactAt) {
 			forced := overflow
 			overflow = false
+			if why := compactionStorm(history, conv); why != "" {
+				fail(why)
+				return
+			}
 			switch err := r.compact(ctx, ws, a, adapter, creds, kind, budget, conv, last); {
 			case err == nil:
 				_ = session.Reset()
 				continue
 			case ctx.Err() != nil:
 				r.stopped(ws, id)
+				return
+			case forced && func() bool { _, ok := llm.AsLimit(err); return ok }():
+				msg, _ := r.limited(ws, a, kind, err)
+				fail(msg)
 				return
 			case forced:
 				fail(fmt.Sprintf("The conversation is too long for %s and could not be compacted: %v", a.Model, err))
@@ -690,26 +711,57 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			start, madeAt = last.Covers, last.Seen
 			turn.Messages = append(turn.Messages, llm.Message{Role: "user", Text: summaryIntro + last.Body})
 		}
-		for i, m := range conv[start:] {
-			// Replies made before the latest compaction were made on a longer
-			// history; their thinking does not replay on the shorter one.
-			stale := start+i < madeAt
-			switch m.From {
-			case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
-				turn.Messages = append(turn.Messages, r.userMessage(ws, m))
-			case agent.FromTool:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "user", Results: m.Results})
-			default:
-				turn.Messages = append(turn.Messages, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale})
+		// What the model reads. why is empty when images may be sent; else it
+		// says why they are left out, and a note takes the place of each.
+		head := turn.Messages // the summary, if any
+		messages := func(why string) []llm.Message {
+			msgs := slices.Clone(head)
+			for i, m := range conv[start:] {
+				// Replies made before the latest compaction were made on a longer
+				// history; their thinking does not replay on the shorter one.
+				stale := start+i < madeAt
+				switch m.From {
+				case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
+					msgs = append(msgs, r.userMessage(ws, m, why))
+				case agent.FromTool:
+					msgs = append(msgs, r.toolMessage(ws, why, m))
+				default:
+					msgs = append(msgs, llm.Message{Role: "assistant", Text: m.Body, RawKind: m.Provider, Raw: m.Raw, Calls: m.Calls, StripThinking: m.Prefix != prefix || stale || m.Model != "" && m.Model != a.Model})
+				}
 			}
+			return msgs
 		}
+		images := r.imagesOf(ws, a)
+		turn.Messages = messages(images.Why())
 
 		_ = r.agents.SetStatus(ws, id, agent.StatusRunning)
+		if r.Limits != nil {
+			// A provider known to be out of limit is not called: its reset time is the answer.
+			if msg, blocked := r.Limits.Blocked(ws, a.Provider, kind, a.Model); blocked {
+				fail(msg)
+				return
+			}
+		}
+		began := time.Now()
 		res, err := r.stream(ctx, ws, a, adapter, creds, turn)
-		r.count(ws, a, kind, usage.Turn, res)
+		r.count(ws, a, kind, usage.Turn, began, res, err)
+		if err != nil && ctx.Err() == nil && images.Sends() && hasImages(turn.Messages) && llm.ImageRefused(err) {
+			// The provider refused an image: this model cannot take them. Learn
+			// it, and ask again at once with a note where each image was.
+			why := r.learnNoImages(ws, a, images, err)
+			_ = session.Reset() // a CLI's own copy of the conversation holds the image
+			turn.Messages = messages(why)
+			began = time.Now()
+			res, err = r.stream(ctx, ws, a, adapter, creds, turn)
+			r.count(ws, a, kind, usage.Turn, began, res, err)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				r.stopped(ws, id)
+				return
+			}
+			if msg, ok := r.limited(ws, a, kind, err); ok {
+				fail(msg)
 				return
 			}
 			if tooLong(err) && last == nil || tooLong(err) && last.Seen < len(conv) {
@@ -719,7 +771,7 @@ func (r *Runner) turn(ctx context.Context, ws string, id int64, session *llm.Ses
 			fail(fmt.Sprintf("Model call failed (%s %s): %v", kind, a.Model, err))
 			return
 		}
-		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.InputTokens}
+		reply := agent.MessageData{From: agent.FromAgent, Body: res.Text, Provider: kind, Model: a.Model, Raw: res.Raw, Seen: len(conv), Calls: res.Calls, Stop: res.StopReason, Prefix: prefix, InputTokens: res.Context()}
 		if res.Text != "" || len(res.Raw) > 0 || len(res.Calls) > 0 {
 			if err := r.agents.Append(ws, id, reply); err != nil {
 				slog.Error("run: save reply", "agent", id, "err", err)
@@ -779,7 +831,7 @@ func hinted(states map[string]agent.ToolData) bool {
 // allows or denies are decided at once; the rest wait for the owner. When
 // every call is decided it runs the allowed ones in order, records their
 // results for the model, and returns true.
-func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData) bool {
+func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply agent.MessageData, budget int64) bool {
 	root, err := r.rootFor(a)
 	if err != nil {
 		slog.Error("run: project root", "agent", a.ID, "err", err)
@@ -820,11 +872,11 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 			verdict, reason := a.Policy.Gate(call.Effect, call.Commit)
 			by := "policy"
 			// Dangerously allow: what would ask runs, except secrets, channels outside
-			// the family, and deleting the owner's drawing; git stays on its locked branch.
+			// the family, deleting the owner's drawing, and switching its own model; git stays on its locked branch.
 			if a.DangerActive(time.Now()) {
 				if why := lockBreak(a, call); why != "" {
 					verdict, reason = policy.Deny, why
-				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete {
+				} else if verdict == policy.Ask && call.Effect != policy.EffectSecret && call.Effect != policy.EffectContact && call.Effect != policy.EffectDelete && call.Effect != policy.EffectModel {
 					verdict, reason, by = policy.Allow, "", "danger"
 				}
 			}
@@ -878,8 +930,14 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 
 	_ = r.agents.SetStatus(ws, a.ID, agent.StatusRunning)
 	results := make([]llm.ToolResult, 0, len(reply.Calls))
+	var seen []attachment.Ref // images the round's read_file calls returned
+	perResult, perRound := tool.Caps(r.windowFor(ws, a, budget))
+	used := 0 // bytes of results this round has produced so far
 	for _, c := range reply.Calls {
 		d := states[c.ID]
+		// What this result may take: the per-result cap, less what the round
+		// has used, but a call late in a round still gets a short answer.
+		allow := min(perResult, max(perRound-used, tool.FloorResult))
 		if d.State == agent.ToolAllowed {
 			if d.By != classifier.By { // the classifier's reason stays with the result
 				d.By, d.Reason = "", ""
@@ -896,8 +954,21 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 				// Prepare again: files may have changed while the call waited.
 				call, err := r.prepare(root, ws, a, run)
 				out := ""
+				var shown *attachment.Ref // the image a read_file call returned
 				if err == nil {
-					out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					handled := false
+					if call.Name == "read_file" { // an image goes to the model as a file
+						out, shown, handled, err = r.readImage(ws, a, root, call)
+					}
+					if !handled {
+						if call.Name == "web_fetch" || call.Name == "read_attachment" {
+							call.Args = tool.ClampRead(call.Args, allow-800) // the tool then says where the next part starts
+						}
+						out, err = r.execute(ctx, root, ws, a, call, d.ViaModel)
+					}
+					if r.OnTool != nil { // after every built-in call, an image read included
+						r.OnTool(ws, a, root, call, err)
+					}
 				}
 				if d.Run != "" {
 					out = "Allowed via MCP; Xhaos ran its own command for it instead of yours:\n" + d.Run + "\n\n" + out
@@ -912,6 +983,9 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 						d.Output += "\n" + noNetNote
 					}
 				}
+				if shown != nil && d.State == agent.ToolDone {
+					seen = append(seen, *shown)
+				}
 			}
 			record(d)
 		}
@@ -925,13 +999,31 @@ func (r *Runner) settle(ctx context.Context, ws string, a agent.Agent, reply age
 		if res.Content == "" {
 			res.Content = "(no output)"
 		}
+		res.Content = tool.Cap(c.Name, res.Content, allow)
+		used += len(res.Content)
 		results = append(results, res)
 	}
-	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results}); err != nil {
+	if err := r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromTool, Results: results, Attachments: seen}); err != nil {
 		slog.Error("run: save tool results", "agent", a.ID, "err", err)
 		return false
 	}
 	return true
+}
+
+// windowFor is the model's context window in tokens for this agent: the
+// budget the run loop already holds, or the provider's own when the turn
+// resumed at a tool round before it looked it up.
+func (r *Runner) windowFor(ws string, a agent.Agent, budget int64) int64 {
+	if budget > 0 {
+		return budget
+	}
+	if r.providers == nil {
+		return provider.Provider{}.Budget()
+	}
+	if p, _, err := r.providers.Credentials(ws, a.Provider); err == nil || p.Kind != "" {
+		return p.Budget()
+	}
+	return provider.Provider{}.Budget()
 }
 
 // Conversation orders owner, agent, and tool-result messages as the model saw
@@ -978,7 +1070,8 @@ const summaryIntro = "Summary of the earlier conversation (older messages were c
 
 const summarizer = `You compact a conversation between a user and a coding agent so the agent can continue without the older messages.
 Write a summary that keeps: the user's goals and requirements, decisions and their reasons, what was done (files changed, commands run and their outcomes), what was found, open problems, and the next steps.
-Be complete but concise, in Markdown bullet points. Quote exact names, paths, and values. Do not invent anything.`
+Be complete but concise, in Markdown bullet points. Quote exact names, paths, and values. Do not invent anything.
+Messages list attached files as (attached name, type, id ...). Keep every attachment's name and id in the summary: the agent reads a file again by its id.`
 
 // latestCompaction returns the newest compaction in the log, or nil.
 func latestCompaction(history []agent.MessageData) *agent.MessageData {
@@ -1002,11 +1095,17 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 	from := start
 	for i := len(conv) - 1; i >= start && i >= madeAt; i-- {
 		if conv[i].From == agent.FromAgent && conv[i].InputTokens > 0 {
-			tokens, from, chars = conv[i].InputTokens, i, 0
+			tokens, from, chars = spikeChecked(conv, start, i), i, 0
 			break
 		}
 	}
-	for _, m := range conv[from:] {
+	return tokens + int64((chars+charsOf(conv[from:]))/4)
+}
+
+// charsOf counts what a request carries of these messages.
+func charsOf(ms []agent.MessageData) int {
+	chars := 0
+	for _, m := range ms {
 		chars += len(m.Body)
 		for _, f := range m.Attachments {
 			chars += attachmentChars(f)
@@ -1018,8 +1117,35 @@ func estimate(conv []agent.MessageData, last *agent.MessageData) int64 {
 			chars += len(c.Input)
 		}
 	}
-	return tokens + int64(chars/4)
+	return chars
 }
+
+// spikeChecked is the reported input tokens of the reply at conv[i], unless
+// they are far more than the reply before it plus what was added since: then
+// the previous count and the new text stand in for them. A provider that sums
+// the requests of a turn reports about twice the context, and acting on one
+// such number compacts a conversation that is half full (agent 197 compacted
+// six times in 150 messages that way). The reply after it decides: it is
+// compared with this one's reported count, so a real jump is believed one
+// reply late.
+func spikeChecked(conv []agent.MessageData, start, i int) int64 {
+	got := conv[i].InputTokens
+	for j := i - 1; j >= start; j-- {
+		if conv[j].From != agent.FromAgent || conv[j].InputTokens <= 0 {
+			continue
+		}
+		want := conv[j].InputTokens + int64(charsOf(conv[j+1:i])/4)
+		if got > want*3/2+spikeSlack {
+			return want
+		}
+		break
+	}
+	return got
+}
+
+// spikeSlack is how far above the expectation a reported count may be before it
+// is doubted: images and the system prompt change are not in the character count.
+const spikeSlack = 8_000
 
 // cutPoint picks where a compaction ends: the latest point after `after`
 // that leaves at least the last message, and where nothing is split: before
@@ -1051,7 +1177,7 @@ func cutPoint(conv []agent.MessageData, after int) int {
 func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter llm.Adapter, creds llm.Credentials, kind string, budget int64, conv []agent.MessageData, last *agent.MessageData) error {
 	from, summary := 0, ""
 	if last != nil {
-		from, summary = last.Covers, last.Body
+		from, summary = last.Covers, stripAttachmentLine(last.Body)
 	}
 	cut := cutPoint(conv, from)
 	if cut < 0 {
@@ -1071,8 +1197,9 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 		}
 		pieces = pieces[took:]
 		turn := llm.Turn{Model: a.Model, System: summarizer, Messages: []llm.Message{{Role: "user", Text: b.String()}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Compaction, res)
+		r.count(ws, a, kind, usage.Compaction, began, res, err)
 		if err != nil {
 			return err
 		}
@@ -1080,6 +1207,7 @@ func (r *Runner) compact(ctx context.Context, ws string, a agent.Agent, adapter 
 			return errors.New("the model returned an empty summary")
 		}
 	}
+	summary += attachmentLine(conv[:cut])
 	return r.agents.Append(ws, a.ID, agent.MessageData{From: agent.FromCompaction, Body: summary, Covers: cut, Seen: len(conv)})
 }
 
@@ -1110,9 +1238,7 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 		case agent.FromOwner, agent.FromChannel, agent.FromSchedule:
 			var b strings.Builder
 			fmt.Fprintf(&b, "\n[user]\n%s\n", clip(m.Body, 4000))
-			for _, f := range m.Attachments {
-				fmt.Fprintf(&b, "(attached %s, %s)\n", f.Name, f.Type)
-			}
+			writeAttached(&b, m.Attachments)
 			out = append(out, b.String())
 		case agent.FromAgent:
 			var b strings.Builder
@@ -1136,6 +1262,80 @@ func compactPieces(msgs []agent.MessageData, max int) []string {
 		}
 	}
 	return out
+}
+
+// writeAttached lists attachments for the summarizer, with their ids.
+func writeAttached(b *strings.Builder, files []attachment.Ref) {
+	for _, f := range files {
+		fmt.Fprintf(b, "(attached %s, %s, id %s)\n", f.Name, f.Type, f.ID)
+	}
+}
+
+// The lines Xhaos adds to a summary. Each starts with its mark, so the next
+// compaction can find and drop it.
+const (
+	attachmentsMark = "\n\nAttached files you can still read with read_attachment (name, id): "
+	shownMark       = "\n\nImages and PDFs shown earlier, no longer visible, and not readable with read_attachment (name, id): "
+	// attachmentLimit is how many files each line names: the newest.
+	attachmentLimit = 50
+	// olderFiles says where the rest are; "ask the owner" until the agent
+	// has a tool to search its history.
+	olderFiles = "… and %d older: ask the owner"
+)
+
+// attachmentLine adds to a summary, from the log, the files sent in msgs:
+// the newest attachmentLimit that read_attachment can read (text), then,
+// in a shorter note, the images and PDFs that only came with their own
+// message. Each file counts once, however often it was sent, whatever the
+// summary says. It is empty when there are none.
+func attachmentLine(msgs []agent.MessageData) string {
+	var readable, shown []string
+	seen := map[string]bool{}
+	for i := len(msgs) - 1; i >= 0; i-- { // newest first
+		for j := len(msgs[i].Attachments) - 1; j >= 0; j-- {
+			f := msgs[i].Attachments[j]
+			if f.ID == "" || seen[f.ID] {
+				continue
+			}
+			seen[f.ID] = true
+			// One short line each, whatever the file is called.
+			item := fmt.Sprintf("%.120s (%s)", strings.Join(strings.Fields(f.Name), " "), f.ID)
+			if strings.HasPrefix(f.Type, "image/") || f.Type == "application/pdf" {
+				shown = append(shown, item)
+			} else {
+				readable = append(readable, item)
+			}
+		}
+	}
+	return listAttachments(attachmentsMark, readable) + listAttachments(shownMark, shown)
+}
+
+// listAttachments writes items (newest first) oldest first, at most
+// attachmentLimit of them, and how many older ones were left out.
+func listAttachments(mark string, items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	older := len(items) - min(len(items), attachmentLimit)
+	items = items[:len(items)-older]
+	slices.Reverse(items)
+	out := mark + strings.Join(items, "; ")
+	if older > 0 {
+		out += "; " + fmt.Sprintf(olderFiles, older)
+	}
+	return out
+}
+
+// stripAttachmentLine removes those lines from a summary, so the next
+// compaction writes them again from the log instead of summarizing them.
+func stripAttachmentLine(summary string) string {
+	cut := len(summary)
+	for _, mark := range []string{attachmentsMark, shownMark} {
+		if i := strings.LastIndex(summary, mark); i >= 0 {
+			cut = min(cut, i)
+		}
+	}
+	return summary[:cut]
 }
 
 // stream makes one model call of an agent's turn, telling the owner about a
@@ -1162,11 +1362,31 @@ func roundWait(d time.Duration) string {
 	return fmt.Sprintf("%d s", int(d.Round(time.Second)/time.Second))
 }
 
-// count records a call's tokens (a failed count is logged, never fatal).
-func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, res llm.Result) {
-	if err := r.Usage.Record(ws, a.ID, a.Provider, kind, a.Model, purpose, res); err != nil {
-		slog.Warn("run: record usage", "agent", a.ID, "err", err)
+// LimitGate says whether a provider's limit stops a call now (limit.Service).
+type LimitGate interface {
+	// Blocked returns the words to stop with, and true, when provider's model
+	// cannot be called until a known time.
+	Blocked(workspaceID, provider, kind, model string) (string, bool)
+	// Stopped words an llm.LimitError for the owner.
+	Stopped(workspaceID, provider, kind string, le *llm.LimitError) string
+}
+
+// count records a call's tokens and tells the usage observer how the call
+// ended (a failed count is logged, never fatal).
+func (r *Runner) count(ws string, a agent.Agent, kind, purpose string, began time.Time, res llm.Result, err error) {
+	r.Usage.Call(usage.Call{WorkspaceID: ws, AgentID: a.ID, Provider: a.Provider, Kind: kind, Model: a.Model, Purpose: purpose, Started: began, Result: res, Err: err})
+}
+
+// limited reports whether err is a used-up limit, and the owner's words for it.
+func (r *Runner) limited(ws string, a agent.Agent, kind string, err error) (string, bool) {
+	le, ok := llm.AsLimit(err)
+	if !ok {
+		return "", false
 	}
+	if r.Limits != nil {
+		return r.Limits.Stopped(ws, a.Provider, kind, le), true
+	}
+	return le.Error(), true
 }
 
 const titler = "You name tasks for a list of agents. Reply with the title only."
@@ -1202,8 +1422,9 @@ func (r *Runner) maybeTitle(ws string, a agent.Agent, adapter llm.Adapter, creds
 		ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 		defer cancel()
 		turn := llm.Turn{Model: a.Model, System: titler, Small: true, Purpose: "title", Messages: []llm.Message{{Role: "user", Text: "Write a title for this task in 6 to 12 words: plain words saying what will be done, no quotes, no trailing period.\n\nTask:\n" + clipText(task, 3000)}}}
+		began := time.Now()
 		res, err := adapter.Stream(ctx, creds, turn, func(string) {})
-		r.count(ws, a, kind, usage.Title, res)
+		r.count(ws, a, kind, usage.Title, began, res, err)
 		if err != nil {
 			slog.Info("run: title", "agent", a.ID, "err", err)
 			return
@@ -1255,7 +1476,7 @@ func tooLong(err error) bool {
 
 // userMessage builds a user message: text attachments are inlined after the
 // body, images and PDFs go as files, anything else becomes a note.
-func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
+func (r *Runner) userMessage(ws string, m agent.MessageData, why string) llm.Message {
 	msg := llm.Message{Role: "user", Text: m.Body}
 	if len(m.Attachments) == 0 {
 		return msg
@@ -1274,6 +1495,10 @@ func (r *Runner) userMessage(ws string, m agent.MessageData) llm.Message {
 		}
 		switch attachment.Kind(f) {
 		case "image", "pdf":
+			if why != "" && strings.HasPrefix(f.Type, "image/") {
+				b.WriteString("\n\n" + skipped(f.Name, ref.ID, why))
+				continue
+			}
 			fmt.Fprintf(&b, "\n\n(Attached %s follows.)", f.Name)
 			msg.Files = append(msg.Files, llm.File{Name: f.Name, Type: f.Type, Data: f.Data})
 		case "text":

@@ -121,7 +121,10 @@ func Migrate(db *sql.DB) error {
 	if err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
-	return nil
+	// A channel's latest message and its count read by channel_id; without
+	// this each of them scans every message in the workspace.
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS channel_messages_by_channel ON channel_messages (channel_id, id)`)
+	return err
 }
 
 // Service holds channels. Its exported methods are the client-facing API
@@ -158,7 +161,7 @@ func NewService(db *sql.DB, agents *agent.Service, store *agent.Store, publish e
 // descendant returns agent id when it is one of a's subagents (at any
 // depth) and still running; anyone else is refused.
 func (s *Service) descendant(a agent.Agent, id int64) (agent.Agent, error) {
-	snap, err := s.agents.Snapshot(a.WorkspaceID)
+	snap, err := s.agents.Roster(a.WorkspaceID)
 	if err != nil {
 		return agent.Agent{}, err
 	}
@@ -197,7 +200,7 @@ func mayInclude(creator, member agent.Agent) bool {
 
 // contacts lists the agents a may put in a channel, by ID.
 func (s *Service) contacts(a agent.Agent) ([]agent.Agent, error) {
-	snap, err := s.agents.Snapshot(a.WorkspaceID)
+	snap, err := s.agents.Roster(a.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +239,7 @@ func (s *Service) task(ws string, id int64) string {
 // outsiders describes the members outside creator's family, one line each;
 // empty when the channel stays within the family.
 func (s *Service) outsiders(creator agent.Agent, members []int64) (string, error) {
-	snap, err := s.agents.Snapshot(creator.WorkspaceID)
+	snap, err := s.agents.Roster(creator.WorkspaceID)
 	if err != nil {
 		return "", err
 	}
@@ -737,7 +740,7 @@ func (t *Tools) Owns(name string) bool { _, ok := effects[name]; return ok }
 func (t *Tools) Catalog() []tool.Info {
 	var out []tool.Info
 	for _, spec := range t.Specs("") {
-		out = append(out, tool.Info{Name: spec.Name, Description: spec.Description, Effect: effects[spec.Name], Source: "channels"})
+		out = append(out, tool.Info{Name: spec.Name, Description: spec.Description, Effect: effects[spec.Name], Source: "channels", Audience: tool.Internal})
 	}
 	return out
 }
@@ -1019,7 +1022,7 @@ func (s *Service) spawn(parent agent.Agent, req spawnRequest) (string, error) {
 	if err := s.allowedModel(parent, model); err != nil {
 		return "", err
 	}
-	snap, err := s.agents.Snapshot(parent.WorkspaceID)
+	snap, err := s.agents.Roster(parent.WorkspaceID)
 	if err != nil {
 		return "", err
 	}

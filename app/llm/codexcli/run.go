@@ -153,6 +153,8 @@ func (a Adapter) run(ctx context.Context, program string, env []string, cwd stri
 		finals      = map[string]string{} // completed text, by item
 		calls       []llm.ToolCall
 		usage       *tokenUsage
+		limits      *llm.Limits // from account/rateLimits/updated notifications
+		lastReq     *tokenUsage // the turn's last request alone
 		lastErr     string
 		interrupted bool
 		grace       <-chan time.Time // set once interrupted: how long the turn may take to end
@@ -224,13 +226,17 @@ loop:
 			var n struct {
 				TurnID     string `json:"turnId"`
 				TokenUsage struct {
-					Total tokenUsage `json:"total"`
+					Total tokenUsage  `json:"total"`
+					Last  *tokenUsage `json:"last"`
 				} `json:"tokenUsage"`
 			}
 			if json.Unmarshal(m.Params, &n) == nil && n.TurnID == turnID {
 				u := n.TokenUsage.Total
-				usage = &u
+				usage, lastReq = &u, n.TokenUsage.Last
 			}
+
+		case "account/rateLimits/updated":
+			limits = readRateLimits(limits, m.Params)
 
 		case "error":
 			var n struct {
@@ -295,6 +301,9 @@ loop:
 			msg = "the turn failed"
 		}
 		err := codexErrorText(code, msg)
+		if code == "usageLimitExceeded" || code == "rateLimitExceeded" {
+			return llm.Result{}, limitFor(limits, err.Error())
+		}
 		if code == "" || code == "other" {
 			return llm.Result{}, fail(err.Error())
 		}
@@ -312,7 +321,7 @@ loop:
 			text.WriteString(shown[id])
 		}
 	}
-	res := llm.Result{Text: text.String(), Calls: calls, StopReason: "end_turn"}
+	res := llm.Result{Text: text.String(), Calls: calls, StopReason: "end_turn", Limits: limits}
 	if len(calls) > 0 {
 		res.StopReason = "tool_use"
 	}
@@ -321,6 +330,13 @@ loop:
 		res.CacheReadTokens = usage.CachedInputTokens
 		res.CacheWriteTokens = usage.CacheWriteInputTokens
 		res.OutputTokens = usage.OutputTokens
+		// A turn of several requests reports their sum in total; the context is
+		// the last request's prompt (the same shape as InputTokens above).
+		if lastReq != nil {
+			if n := lastReq.InputTokens + lastReq.CacheWriteInputTokens; n > 0 && n < res.InputTokens {
+				res.ContextTokens = n
+			}
+		}
 	}
 	return res, nil
 }

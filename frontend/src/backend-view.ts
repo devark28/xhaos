@@ -33,7 +33,7 @@ const toolVerbs: Record<string, string> = {
   // the supervisor chat's tools (the MCP tools, app/supervisor)
   schedule_create: 'Create schedule', schedule_list: 'List schedules', schedule_delete: 'Delete schedule',
   list_agents: 'List agents', get_agent: 'Look at', list_questions: 'List questions', wait_for_events: 'Wait for events', list_projects: 'List projects', list_models: 'List models',
-  list_channels: 'List channels', read_channel: 'Read channel', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', send_message: 'Message', answer_question: 'Answer',
+  list_channels: 'List channels', read_channel: 'Read channel', list_artifacts: 'List artifacts', read_artifact: 'Read artifact', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', set_model: 'Switch model of', send_message: 'Message', answer_question: 'Answer',
   post_channel: 'Post to channel', open_channel: 'Open channel with', list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',
   board_list: 'List', board_read: 'Read', board_create: 'Create board', board_add_note: 'Add a note to', board_add_image: 'Add an image to', board_add_shapes: 'Add shapes to', board_edit: 'Edit' };
 const stateNotes: Record<string, string> = { pending: 'waiting for you', allowed: 'allowed', denied: 'denied', done: '', failed: 'failed' };
@@ -50,6 +50,7 @@ function toolEntry(data: ToolData, seq: number): Entry {
     // A channel to agents outside the caller's family: who, and what they do.
     return { kind: 'approval', callId: data.callId, state: data.state, text: `Open channel ${data.summary}?`, command: data.preview || '', language: 'text', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
   }
+  if (data.effect === 'model') return selfModelEntry(data, seq);
   if (data.name.startsWith('board_')) return boardEntry(data, seq);
   const write = data.effect === 'write';
   const verb = toolVerbs[data.name] || data.name;
@@ -68,8 +69,20 @@ function toolEntry(data: ToolData, seq: number): Entry {
     // A commit or push an MCP client allowed: what ran is Xhaos's command.
     command: (data.state !== 'denied' && data.run) || data.summary || '',
     output: write && data.preview && data.state !== 'failed' ? data.preview : output,
+    ...(data.elided ? { elided: true } : {}),
     seq,
   };
+}
+
+// An agent switching its own model: always waits for the owner. The card shows
+// from and to, the agent's reason, the cost and the provider's limits (the
+// server writes them as lines, see app/run/selfmodel.go).
+function selfModelEntry(data: ToolData, seq: number): Entry {
+  if (data.state === 'pending') {
+    return { kind: 'approval', callId: data.callId, state: data.state, text: 'Switch this agent’s model?', command: data.preview || data.summary, language: 'text', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
+  }
+  const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `Switch own model${note ? ` · ${note}` : ''}`, command: data.preview || data.summary || '', output: data.state === 'denied' ? '' : data.output || '', seq };
 }
 
 // Board calls: the approval shows what will be added, as text (with the image
@@ -81,7 +94,7 @@ function boardEntry(data: ToolData, seq: number): Entry {
   }
   const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
   const board = data.state === 'done' ? boardAdded(data.name, data.output || '') ?? undefined : undefined;
-  return { kind: 'tool', callId: data.callId, state: data.state, text: `${verb}${note ? ` · ${note}` : ''}`, command: data.summary || '', output: data.state === 'denied' ? '' : data.output || '', board, seq };
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `${verb}${note ? ` · ${note}` : ''}`, command: data.summary || '', output: data.state === 'denied' ? '' : data.output || '', board, ...(data.elided ? { elided: true } : {}), seq };
 }
 
 // MCP calls: "Call <server> · <tool>", with their input as JSON.
@@ -91,7 +104,7 @@ function mcpEntry(data: ToolData, seq: number): Entry {
     return { kind: 'approval', callId: data.callId, state: data.state, text: `Call ${what}?`, command: data.preview || '', language: 'json', output: data.reason ? `Asking because ${data.reason}.` : '', seq };
   }
   const note = data.state === 'denied' ? `denied${data.by === 'policy' ? ` by policy: ${data.reason}` : ''}` : stateNotes[data.state] || data.state;
-  return { kind: 'tool', callId: data.callId, state: data.state, text: `Call ${what}${note ? ` · ${note}` : ''}`, command: data.preview || '', output: data.state === 'denied' ? '' : data.output || '', seq };
+  return { kind: 'tool', callId: data.callId, state: data.state, text: `Call ${what}${note ? ` · ${note}` : ''}`, command: data.preview || '', output: data.state === 'denied' ? '' : data.output || '', ...(data.elided ? { elided: true } : {}), seq };
 }
 
 // ask_user: the questions themselves are answered in the Questions panel;
@@ -139,11 +152,16 @@ function entry(event: BackendEvent): Entry | null {
     const files = (event.data?.attachments || []).map((f: Attachment) => ({ ...f, server: true }));
     const item: Entry = files.length ? { kind, text, seq: event.seq, attachments: files } : { kind, text, seq: event.seq };
     if (event.data?.via) item.via = event.data.via;
+    if (kind === 'system' && event.at) item.at = event.at;
     return item;
   }
   if (event.kind === 'agent.tool') return event.data?.name === 'ask_user' ? askEntry(event.data, event.seq) : toolEntry(event.data || {}, event.seq);
   return null; // kinds this view doesn't render yet are kept in the log only
 }
+
+// fullOutput is what an entry shows inside its details, from the whole tool
+// event (agent.ToolEvent) an entry left out for length (Entry.elided).
+export const fullOutput = (event: BackendEvent): string => entry(event)?.output || '';
 
 // addEntry appends an entry, or replaces the earlier entry for the same tool call.
 function addEntry(agent: Agent, item: Entry) {
@@ -241,6 +259,8 @@ export function applyEvent(view: Workspace, event: BackendEvent): Change | null 
     agent.provider = event.data.provider;
     agent.model = event.data.model;
     agent.modelLabel = modelLabel(event.data.provider, event.data.model);
+    // A turn already running goes on with the model it started with.
+    if (event.data.running && event.data.fromModel) agent.turnModelLabel ||= modelLabel(event.data.fromProvider, event.data.fromModel);
     return { tree: true, agentId: agent.id };
   }
   if (event.kind === 'agent.title') { // the model's title replaces the prompt's first line, or a rename the agent proposed
@@ -262,7 +282,7 @@ export function applyEvent(view: Workspace, event: BackendEvent): Change | null 
     agent.status = statuses[event.data?.status] || agent.status;
     if (agent.status === 'terminated') agent.archivedAt ||= event.at || new Date().toISOString();
     else delete agent.archivedAt; // restored
-    if (agent.status !== 'running') delete agent.live;
+    if (agent.status !== 'running') { delete agent.live; delete agent.turnModelLabel; }
     return { tree: true, agentId: agent.id };
   }
   const item = entry(event);
