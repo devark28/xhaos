@@ -125,26 +125,43 @@ With five of the real histories added to the same project as noise (`-distractor
 - **Queries:** each search embeds the query twice, once per model (in parallel; the slower one, CodeRankEmbed at a p50 of about 196 ms, sets the time). It then fuses two meaning lists, since cosines from two models are not on one scale.
 - **Code:** a model per chunk kind, two vector tables or a model column, and two servers to start and watch, each with its own "vectors from another model are dropped" rule.
 
-On the real prose and name queries CodeRankEmbed alone matched bge-small (0.88 each on the subset). So two embedders would buy little over **CodeRankEmbed for everything**, which costs nearly as much indexing time with one server and simpler code. The choice is between bge-small (cheap; misses code asked for by behaviour) and CodeRankEmbed (about three times the indexing CPU and twice the memory; finds half of these). The owner decides. The default stays bge-small until then.
+On the real prose and name queries CodeRankEmbed alone matched bge-small (0.88 each on the subset). So two embedders would buy little over **CodeRankEmbed for everything**, which costs nearly as much indexing time with one server and simpler code. The owner chose CodeRankEmbed alone (2026-12-21); see the defaults below.
+
+### Meaning only, for code asked for by what it does
+
+`history_search` takes `mode`: `hybrid` (the default) or `meaning`. `meaning` ranks by the meaning list alone, in cosine order, with no keyword list and no recency. It is the `meaning` row of the tables above: with CodeRankEmbed, 0.80 against the default hybrid's 0.70 on the code corpus alone, and 0.50 against 0.40 among real histories. The tool's description tells the agent to use it for code described by what it does ("a function that retries a call with growing waits"), where the names may say nothing. Hybrid stays the default: on the real queries (decisions, files, commands, names) it was the best setting. Without an embedding model, `meaning` falls back to keyword matches and says so.
 
 ### The defaults
 
 - `rrfK = 10`, `candidates = 50`, `keywordWeight = 0.5`, `recencyWeight = 0.5` (`app/recall/store.go`).
-- Model: **bge-small-en-v1.5** (the `-recall-model` default). On real histories it matched the code-trained CodeRankEmbed (0.88 each on the subset) and scored 0.90 on the full set, while embedding about three times faster (3.4 against 1.1 chunks/s) in well under half the memory (about 105 MB against up to 274 MB) and with half the disk for vectors (384 dims). CodeRankEmbed's lead on synthetic data (0.83 against 0.80) is one query in 30.
-- bge-small's context is 512 tokens; about 80 of the 18,818 chunks came out at 530 to 544 tokens. The client then embeds that batch one text at a time and cuts a text that is still too long, so nothing is lost but its tail.
+- Model: **CodeRankEmbed** (`recall.DefaultModel`, the `-recall-model` default; owner decision 2026-12-21). An agent's history is mostly code: in the six real histories, commands, writes and tool results are 88% of the pieces and about 90% of the text. CodeRankEmbed is the only model tried that finds `bar` (the Fibonacci function) when asked for "fibonacci". On the real prose and name queries it matched bge-small (0.88 each on the subset). It costs about three times the indexing CPU (1.1 against 3.4 chunks/s), about twice the memory (176 to 274 MB against about 105 MB) and twice the vector width (768 dims; recall.db 20.1 against 16.6 MB on the subset). A query takes a p50 of about 160 to 200 ms against about 135 ms.
+- Its query prefix (`recall.Models`) is the one its card requires, `Represent this query for searching relevant code: `, in front of queries only; passages go in as they are.
+- bge-small-en-v1.5 is still known to `recall.Models` and runs with `-recall-model bge-small-en-v1.5`: the cheaper choice for a small machine, which misses code asked for by behaviour. Its context is 512 tokens; about 80 of the 18,818 chunks came out at 530 to 544 tokens. The client then embeds that batch one text at a time and cuts a text that is still too long, so nothing is lost but its tail. CodeRankEmbed's 1,024 tokens per slot (below) hold every chunk.
 
 ## Running the embedding model
 
-Xhaos talks to any llama-server started with `--embedding`, on a Unix socket or a URL:
+Xhaos talks to any llama-server started with `--embedding`, on a Unix socket or a URL. The default model:
+
+| | |
+|---|---|
+| model | CodeRankEmbed (nomic-ai/CodeRankEmbed, 137M parameters, 768 dims, CLS pooling, trained to 2,048 tokens), **MIT** licence |
+| GGUF | `CodeRankEmbed-Q8_0.gguf` from [handwoven8588/CodeRankEmbed-GGUF](https://huggingface.co/handwoven8588/CodeRankEmbed-GGUF) (MIT) at commit `14be4104a35a5f4e32e6e225955ccf271fb5b956`: 146,033,152 bytes, SHA-256 `14615b1e4f4c24f3599309deaef97e54dc4f8c59cd2842dbc7c94e3bda1fdaeb`. The download URL is `https://huggingface.co/handwoven8588/CodeRankEmbed-GGUF/resolve/14be4104a35a5f4e32e6e225955ccf271fb5b956/CodeRankEmbed-Q8_0.gguf`. Its card measures Q8_0 as no worse for retrieval than FP32 (nDCG@10 within 0.0006). The card says to serve it with `--pooling cls`. This file's metadata already declares CLS (`nomic-bert.pooling_type` = 2), which llama-server uses when `--pooling` is not given, so the measurements above ran with CLS. The flag below makes it explicit. |
+| llama.cpp | `llama-server` from release b12110, the classifier's build (deploy.md) |
+| memory | 176 to 274 MB resident while embedding (measured RSS; about 209 MB on the code corpus), plus the model file in the page cache |
+| speed | about 1.1 chunks/s on the shared VPS with two threads; a query p50 of about 160 to 200 ms |
 
 ```sh
-llama-server -m bge-small-en-v1.5-q8_0.gguf --embedding -t 2 -c 4096 -np 4 -b 2048 -ub 2048 \
+curl -fL -o CodeRankEmbed-Q8_0.gguf \
+  https://huggingface.co/handwoven8588/CodeRankEmbed-GGUF/resolve/14be4104a35a5f4e32e6e225955ccf271fb5b956/CodeRankEmbed-Q8_0.gguf
+echo "14615b1e4f4c24f3599309deaef97e54dc4f8c59cd2842dbc7c94e3bda1fdaeb  CodeRankEmbed-Q8_0.gguf" | sha256sum -c
+llama-server -m CodeRankEmbed-Q8_0.gguf --embedding --pooling cls -t 2 -c 4096 -np 4 -b 2048 -ub 2048 \
   --host /run/xhaos-recall/recall.sock
-xhaos ... -recall-url unix:/run/xhaos-recall/recall.sock -recall-model bge-small-en-v1.5
+xhaos ... -recall-url unix:/run/xhaos-recall/recall.sock   # -recall-model CodeRankEmbed is the default
 ```
 
-- `-recall-model` must name what the server runs. `recall.Models` gives each known model its query prefix. Vectors made by another model are dropped and made again.
-- Run it at normal priority with two threads (`-t 2`). Next to the classifier, that slowed the classifier's median verdict from about 3 to 5 s alone to about 6.4 s. Measure again on a quiet machine before turning on `-recall-backfill`.
+- `-c 4096 -np 4` gives each of the four slots 1,024 tokens, more than any chunk (at most 1,000 characters). Do not raise `-c` past 4 × 2,048, the trained length.
+- `-recall-model` must name what the server runs. `recall.Models` gives each known model its query prefix. Vectors made by another model are dropped and made again. So a server that ran bge-small and now runs CodeRankEmbed drops its bge vectors and embeds again, newest first, every chunk since recall began (those from before only with `-recall-backfill`); a chunk waiting for its vector matches by keyword.
+- Run it at normal priority with two threads (`-t 2`), as its own service on a Unix socket: [deploy.md](deploy.md#the-history-search-model) has the unit. Next to the classifier, bge-small with two threads slowed the classifier's median verdict from about 3 to 5 s alone to about 6.4 s. CodeRankEmbed's effect on the classifier is not measured yet; it uses the same two threads for longer. Measure on a quiet machine before turning on `-recall-backfill`.
 - A Unix socket in a folder only the xhaos user can reach is safer than a loopback port, for the same reason as the classifier's: a sandboxed command could listen on the port while the model is down.
-- `-recall-backfill` also embeds the history from before recall was enabled. It is off by default: keyword search covers that history anyway, and embedding 18,818 chunks takes the shared CPU for one to two hours with bge-small and about five with CodeRankEmbed.
+- `-recall-backfill` also embeds the history from before recall was enabled. It is off by default: keyword search covers that history anyway, and embedding 18,818 chunks takes the shared CPU for about five hours with CodeRankEmbed (one to two with bge-small).
 - `install.sh` does not install the model yet.
