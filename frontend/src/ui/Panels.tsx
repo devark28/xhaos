@@ -522,7 +522,7 @@ function Settings({ focus, message, testing, request }: { focus?: SectionId; mes
         <Section id="hooks" title="Hooks" summary="act when an agent ends" open={open.has('hooks')} onToggle={() => toggle('hooks')}>
           <HooksSettings />
         </Section>
-        <Section id="build-caches" title="Build caches" summary="shared tool caches, size limit, cache folders" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
+        <Section id="build-caches" title="Build caches" summary="cache folders, size limit" open={open.has('build-caches')} onToggle={() => toggle('build-caches')}>
           <BuildCaches />
         </Section>
         <Section id="appearance" title="Appearance" summary="text size, theme, fonts" open={open.has('appearance')} onToggle={() => toggle('appearance')}>

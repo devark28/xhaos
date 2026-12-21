@@ -4,22 +4,28 @@
 import { parseDurationIn } from './duration.ts';
 
 export interface HookKind { kind: string; label: string; delay?: boolean }
-export interface HookCache { path: string; requires?: string }
+// One cache folder: relative to a worktree, or a folder in the project's cache
+// ($XHAOS_PROJECT_CACHE/…). requires: only where that file sits beside it.
+// whole: the size limit removes all of it at once, never the folders inside.
+export interface HookCache { path: string; requires?: string; whole?: boolean }
+export interface EnvVar { name: string; value: string }
+export type HookAction = 'command' | 'clean_caches' | 'set_env';
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
-  action: 'command' | 'clean_caches'; command?: string; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
+  action: HookAction; command?: string; env?: EnvVar[]; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
 }
 export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
   action: string; status: 'ok' | 'failed' | 'skipped' | 'blocked'; message: string; bytesFreed: number; at: string; millis: number;
 }
-// One build cache: an environment variable pointing at a folder in the
-// project's shared cache. partial: when the size limit is hit, the folders
-// inside it may be removed one at a time (otherwise it goes whole).
-export interface BuildCache { name: string; dir: string; partial?: boolean }
-// A workspace's Build caches settings (Settings → Build caches).
-export interface BuildCaches { caches: HookCache[]; shareBuildCaches: boolean; buildCaches: BuildCache[]; buildCapGB: number }
-export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[]; defaultBuildCaches: BuildCache[] }
+// A workspace's Build caches settings (Settings → Build caches): the cache
+// folders a cleanup may remove, and the size limit of the ones in a project's cache.
+export interface BuildCaches { caches: HookCache[]; buildCapGB: number }
+// variables: what a value of "Set environment variables" may use; refusedEnv: names it refuses.
+export interface HookOverview {
+  hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[];
+  variables: { name: string; meaning: string }[]; refusedEnv: string[];
+}
 // A page of the run log, newest first (see mergeTop for how a reload joins pages).
 export interface HookRunLog {
   runs: HookRun[]; bytesFreed: number; total: number; matching: number; more: boolean;
@@ -42,42 +48,46 @@ export function mergeTop<T extends { id: number }>(held: T[], fresh: T[]): { row
 }
 
 // cachesText shows the cache list one folder per line; "path | file" means
-// "only where file sits beside it" (target | Cargo.toml).
-export const cachesText = (list: HookCache[]) => list.map(c => (c.requires ? `${c.path} | ${c.requires}` : c.path)).join('\n');
+// "only where file sits beside it" (target | Cargo.toml), "path | whole" "the
+// size limit removes all of it at once".
+const WHOLE = 'whole';
+export const cachesText = (list: HookCache[]) => list.map(c => (c.requires ? `${c.path} | ${c.requires}` : c.whole ? `${c.path} | ${WHOLE}` : c.path)).join('\n');
 
 export function parseCaches(text: string): HookCache[] {
   const out: HookCache[] = [];
   for (const line of text.split('\n')) {
-    const [path, requires] = line.split('|').map(p => p.trim());
-    if (path) out.push(requires ? { path, requires } : { path });
+    const [path, second] = line.split('|').map(p => p.trim());
+    if (!path) continue;
+    out.push(!second ? { path } : second === WHOLE ? { path, whole: true } : { path, requires: second });
   }
   return out;
 }
 
-// The build cache list as text, one per line: "NAME = folder", then
-// "| by part" when the folders inside may be removed one at a time.
-const BY_PART = 'by part';
-export const buildCachesText = (list: BuildCache[]) => list.map(c => `${c.name} = ${c.dir}${c.partial ? ` | ${BY_PART}` : ''}`).join('\n');
+// The variables of a "Set environment variables" hook as text, one NAME=value
+// per line (a value may hold =, and is kept as typed after the first one).
+export const envText = (list: EnvVar[]) => list.map(v => `${v.name}=${v.value}`).join('\n');
 
-// parseBuildCaches reads that text. A line without "NAME = folder" is an
-// error to show, never dropped silently; the server checks the rest.
-export function parseBuildCaches(text: string): { list: BuildCache[] } | { error: string } {
-  const list: BuildCache[] = [];
+// parseEnv reads that text. A line without NAME=value is an error to show,
+// never dropped silently; the server checks the names and values.
+export function parseEnv(text: string): { list: EnvVar[] } | { error: string } {
+  const list: EnvVar[] = [];
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
-    const [pair, flag, ...extra] = line.split('|').map(p => p.trim());
-    const eq = pair!.indexOf('=');
-    const name = eq < 0 ? '' : pair!.slice(0, eq).trim(), dir = eq < 0 ? '' : pair!.slice(eq + 1).trim();
-    if (!name || !dir) return { error: `“${line}” should read NAME = folder, like UV_CACHE_DIR = uv.` };
-    if (extra.length || (flag && flag !== BY_PART)) return { error: `“${line}”: after the folder, only “| ${BY_PART}” is understood.` };
-    list.push(flag ? { name, dir, partial: true } : { name, dir });
+    const eq = line.indexOf('=');
+    const name = eq < 0 ? '' : line.slice(0, eq).trim();
+    if (!name) return { error: `“${line}” should read NAME=value, like MY_CACHE_DIR=$XHAOS_PROJECT_CACHE/mine.` };
+    list.push({ name, value: line.slice(eq + 1).trim() });
   }
   return { list };
 }
 
-export const sameBuildCaches = (a: BuildCache[], b: BuildCache[]) =>
-  a.length === b.length && a.every((c, i) => c.name === b[i]!.name && c.dir === b[i]!.dir && !!c.partial === !!b[i]!.partial);
+// The event of a "Set environment variables" hook: evaluated by Xhaos while it
+// builds an agent's command, so it is the only one such a hook has, and no other
+// action can use it.
+export const COMMAND_STARTING = 'command.starting';
+export const kindsFor = (action: HookAction, kinds: HookKind[]) =>
+  kinds.filter(k => (k.kind === COMMAND_STARTING) === (action === 'set_env'));
 
 // capText says a size limit in gigabytes ("20 GB", or "no limit").
 export const capText = (gb: number) => (gb > 0 ? `${gb} GB` : 'no limit');
@@ -101,7 +111,7 @@ export function bytesText(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export const ACTION_LABEL: Record<Hook['action'], string> = { command: 'Run a command', clean_caches: 'Clean build caches' };
+export const ACTION_LABEL: Record<HookAction, string> = { command: 'Run a command', clean_caches: 'Clean build caches', set_env: 'Set environment variables' };
 
 // when says what makes a hook run: its event, and for an idle hook, how long.
 export function when(h: Pick<Hook, 'event' | 'afterSecs'>, kinds: HookKind[]): string {

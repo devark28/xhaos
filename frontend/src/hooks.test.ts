@@ -1,22 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, buildCachesText, parseBuildCaches, sameBuildCaches, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, envText, parseEnv, kindsFor, when } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
-  const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }];
-  assert.equal(cachesText(list), 'target | Cargo.toml\n.turbo');
-  assert.deepEqual(parseCaches('target | Cargo.toml\n\n  .turbo  \n |x'), list);
+  const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }, { path: '$XHAOS_PROJECT_CACHE/uv', whole: true }, { path: '$XHAOS_PROJECT_CACHE/cargo-target' }];
+  assert.equal(cachesText(list), 'target | Cargo.toml\n.turbo\n$XHAOS_PROJECT_CACHE/uv | whole\n$XHAOS_PROJECT_CACHE/cargo-target');
+  assert.deepEqual(parseCaches(cachesText(list)), list);
+  assert.deepEqual(parseCaches('target | Cargo.toml\n\n  .turbo  \n |x'), list.slice(0, 2));
   assert.deepEqual(parseCaches(''), []);
 });
 
-test('build cache lists round-trip through their text', () => {
-  const list = [{ name: 'CARGO_TARGET_DIR', dir: 'cargo-target', partial: true }, { name: 'UV_CACHE_DIR', dir: 'uv' }];
-  assert.equal(buildCachesText(list), 'CARGO_TARGET_DIR = cargo-target | by part\nUV_CACHE_DIR = uv');
-  assert.deepEqual(parseBuildCaches(buildCachesText(list)), { list });
-  assert.deepEqual(parseBuildCaches('\n  A=b  \n'), { list: [{ name: 'A', dir: 'b' }] });
-  assert.deepEqual(parseBuildCaches(''), { list: [] });
-  for (const bad of ['just words', 'A =', '= b', 'A = b | sometimes', 'A = b | by part | x']) assert.ok('error' in parseBuildCaches(bad), bad);
-  assert.ok(sameBuildCaches(list, [...list]) && !sameBuildCaches(list, list.slice(1)) && !sameBuildCaches(list, [list[0]!, { name: 'UV_CACHE_DIR', dir: 'uv', partial: true }]));
+test('environment variable lists round-trip through their text', () => {
+  const list = [{ name: 'CARGO_TARGET_DIR', value: '$XHAOS_PROJECT_CACHE/cargo-target' }, { name: 'FLAGS', value: 'a=b' }];
+  assert.equal(envText(list), 'CARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target\nFLAGS=a=b');
+  assert.deepEqual(parseEnv(envText(list)), { list });
+  assert.deepEqual(parseEnv('\n  A = b  \nEMPTY=\n'), { list: [{ name: 'A', value: 'b' }, { name: 'EMPTY', value: '' }] });
+  assert.deepEqual(parseEnv(''), { list: [] });
+  for (const bad of ['just words', '=b', '  =']) assert.ok('error' in parseEnv(bad), bad);
+});
+
+test('"Set environment variables" has its own event, and only it', () => {
+  const kinds = [{ kind: 'agent.terminated', label: 'An agent is terminated' }, { kind: 'command.starting', label: 'An agent’s command starts' }];
+  assert.deepEqual(kindsFor('set_env', kinds).map(k => k.kind), ['command.starting']);
+  assert.deepEqual(kindsFor('clean_caches', kinds).map(k => k.kind), ['agent.terminated']);
+  assert.deepEqual(kindsFor('command', kinds).map(k => k.kind), ['agent.terminated']);
 });
 
 test('idle delays parse and print', () => {
