@@ -120,8 +120,8 @@ function usageSoon() {
 }
 
 // ---- memories ----------------------------------------------------------------
-interface BackendMemory { id: number; workspaceId: string; content: string; source: string; createdAt: string; updatedAt: string }
-const toMemory = (m: BackendMemory): Memory => ({ id: String(m.id), workspaceId: m.workspaceId, content: m.content, source: m.source, createdAt: m.createdAt, updatedAt: m.updatedAt });
+interface BackendMemory { id: number; workspaceId: string; content: string; source: string; scope: 'workspace' | 'agent'; agentId?: number; replacesId?: number; suggest?: boolean; unreviewed?: boolean; createdAt: string; updatedAt: string }
+const toMemory = (m: BackendMemory): Memory => ({ id: String(m.id), workspaceId: m.workspaceId, content: m.content, source: m.source, scope: m.scope, agentId: m.agentId, replacesId: m.replacesId, suggest: m.suggest, unreviewed: m.unreviewed, createdAt: m.createdAt, updatedAt: m.updatedAt });
 
 // refreshMemories loads the workspace's memories from the server. Notes an
 // older version kept in this browser are imported once, then dropped here,
