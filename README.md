@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/xhaos-write-dark.gif">
+    <img src="docs/assets/xhaos-write-light.gif" alt="The Xhaos logo, xh, written block by block" width="220" height="150">
+  </picture>
+</p>
+
 # Xhaos
 
 **A self-hosted workspace for running many AI coding agents at once, from your browser.**
