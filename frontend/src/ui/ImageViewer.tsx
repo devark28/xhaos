@@ -3,7 +3,8 @@
 // steps to the next and the one before of the same agent's tray with the arrow
 // keys, the buttons or a swipe, and closes on Escape. Download is beside the
 // name. A picture over the preview cap is not fetched: it says so and offers
-// the download (the same for one that fails to load).
+// the download (the same for one that fails to load). A picture is fetched
+// only when it is shown: the next one is not read ahead.
 import { useEffect, useRef, useState, type KeyboardEvent, type TouchEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors, breakpoints } from './theme/tokens.stylex.ts';
@@ -34,8 +35,6 @@ export function ImageViewer({ images, id, onShow, onClose }: {
   }, []);
   useEffect(() => { setZoomed(false); setFailed(false); }, [id]);
   const next = neighbour(images, id, 1), before = neighbour(images, id, -1);
-  // The next picture is fetched ahead, so stepping is quick.
-  useEffect(() => { if (next && !imageTooLarge(next)) new Image().src = artifactUrl(next.id, true); }, [next?.id]);
   if (!a) return null;
   const go = (to: Artifact | null) => { if (to) onShow(to.id); };
   const onKeyDown = (event: KeyboardEvent) => {

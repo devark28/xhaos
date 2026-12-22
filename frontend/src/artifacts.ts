@@ -96,3 +96,11 @@ export function swipeStep(dx: number, dy: number, zoomed: boolean): -1 | 0 | 1 {
   if (zoomed || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
   return dx < 0 ? 1 : -1;
 }
+
+// toggled is the set with id added, or removed when it was there: the pictures
+// whose Preview is pressed. Nothing of a picture is fetched until it is in it.
+export function toggled(set: ReadonlySet<number>, id: number): Set<number> {
+  const now = new Set(set);
+  if (!now.delete(id)) now.add(id);
+  return now;
+}

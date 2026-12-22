@@ -1,7 +1,9 @@
 // The Artifacts panel: the files agents saved in their trays for you, newest
-// first, one card each: name, agent, size, time, Preview (text and markdown) or
-// a thumbnail (PNG, JPEG, GIF, WebP: a click opens the large view), Download
-// and Delete (asks first). Opened from an agent's card it shows that
+// first, one card each: name, agent, size, time, Preview (text, markdown, and
+// PNG, JPEG, GIF, WebP pictures), Download and Delete (asks first). Nothing of
+// a picture is fetched until its Preview is pressed: then its thumbnail shows
+// on the card (Hide collapses it) and a click on the thumbnail opens the large
+// view. Opened from an agent's card it shows that
 // agent's files; Show all lists every agent's. Agents only add: nothing here
 // edits an entry, and a file saved again under the same name is a new card
 // ("v2"). Entries stay when the agent terminates.
@@ -16,7 +18,7 @@ import { fileSize } from '../attachments.ts';
 import { markdown } from '../markdown.ts';
 import { useApp, findAgentIn, errorText } from './state/store.ts';
 import { artifactsAreLoaded, deleteArtifact, loadArtifacts, showArtifacts } from './state/artifacts.ts';
-import { artifactRows, artifactUrl, deleteArtifactText, downloadName, emptyText, imagesOfAgent, imageTooLarge, isImage, isMarkdown, previewNote, tooLargeText } from '../artifacts.ts';
+import { artifactRows, artifactUrl, deleteArtifactText, downloadName, emptyText, imagesOfAgent, imageTooLarge, isImage, isMarkdown, previewNote, toggled, tooLargeText } from '../artifacts.ts';
 import type { Artifact } from '../types.ts';
 
 type Preview = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; text: string; truncated: boolean };
@@ -47,9 +49,9 @@ function PreviewBody({ a }: { a: Artifact }) {
   );
 }
 
-// The thumbnail of a picture: a button of fixed size (so the ones scrolled
-// past are not fetched: the image is lazy) that opens the large view. A
-// picture over the preview cap is not asked for.
+// The thumbnail of a picture, mounted only once its Preview is pressed (so
+// nothing is fetched before): a button that opens the large view. A picture
+// over the preview cap is not asked for.
 function Thumb({ a, onOpen }: { a: Artifact; onOpen: () => void }) {
   const [failed, setFailed] = useState(false);
   const none = imageTooLarge(a) || failed;
@@ -81,6 +83,8 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
   useEffect(() => { void loadArtifacts().then(() => setLoaded(true)); }, []);
   const [shown, setShown] = useState(FIRST);
   const [previewing, setPreviewing] = useState<number | null>(null);
+  const [pictures, setPictures] = useState<ReadonlySet<number>>(new Set()); // pictures whose Preview is pressed
+  const togglePicture = (id: number) => setPictures(was => toggled(was, id));
   const [viewing, setViewing] = useState<number | null>(null); // the picture in the large view
   const [deleting, setDeleting] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,13 +111,14 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
             <span data-artifact-size>{fileSize(a.size)}</span>
             <time data-artifact-time dateTime={a.createdAt} title={new Date(a.createdAt).toLocaleString()}>{formatTime(a.createdAt)}</time>
           </div>
-          {isImage(a) && <Thumb a={a} onOpen={() => setViewing(a.id)} />}
           <div {...stylex.props(styles.actions)}>
+            {isImage(a) && <Button data-preview-artifact={a.id} aria-pressed={pictures.has(a.id)} onClick={() => togglePicture(a.id)}>{pictures.has(a.id) ? 'Hide' : 'Preview'}</Button>}
             {a.text && <Button data-preview-artifact={a.id} aria-pressed={previewing === a.id} onClick={() => setPreviewing(previewing === a.id ? null : a.id)}>{previewing === a.id ? 'Hide' : 'Preview'}</Button>}
             <a data-download-artifact={a.id} href={artifactUrl(a.id)} download={downloadName(a)} {...stylex.props(styles.download)}>Download</a>
             <Button data-delete-artifact={a.id} onClick={() => setDeleting(a.id)}>Delete</Button>
           </div>
           {previewing === a.id && <PreviewBody a={a} />}
+          {isImage(a) && pictures.has(a.id) && <Thumb a={a} onOpen={() => setViewing(a.id)} />}
         </section>
       ))}
       {(rows.length > shown || shown > FIRST) && (

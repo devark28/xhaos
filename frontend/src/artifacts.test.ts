@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactCounts, imagesOfAgent, imageTooLarge, isImage, neighbour, positionText, swipeStep, viewerStep, artifactRows, artifactUrl, deleteArtifactText, downloadName, isMarkdown, previewNote, withArtifact, withoutArtifact } from './artifacts.ts';
+import { artifactCounts, imagesOfAgent, imageTooLarge, isImage, neighbour, positionText, swipeStep, toggled, viewerStep, artifactRows, artifactUrl, deleteArtifactText, downloadName, isMarkdown, previewNote, withArtifact, withoutArtifact } from './artifacts.ts';
 import type { Artifact } from './types.ts';
 
 const make = (id: number, agentId: number, name = `f${id}.txt`, version = 1): Artifact =>
@@ -81,4 +81,13 @@ test('arrow keys and swipes step; a scroll or a zoomed pan does not', () => {
   assert.equal(swipeStep(-20, 0, false), 0); // too short
   assert.equal(swipeStep(-80, 120, false), 0); // mostly vertical
   assert.equal(swipeStep(-200, 0, true), 0); // zoomed: it pans
+});
+
+test('a picture is shown only once its Preview is pressed, and Hide takes it away', () => {
+  const none = new Set<number>();
+  const one = toggled(none, 7);
+  assert.deepEqual([...one], [7]);
+  assert.deepEqual([...toggled(one, 7)], []);
+  assert.deepEqual([...toggled(one, 8)].sort(), [7, 8]);
+  assert.equal(none.size, 0); // the old set is not changed
 });
