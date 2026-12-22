@@ -47,3 +47,52 @@ export const previewNote = (truncated: boolean): string => truncated ? 'Showing 
 export const emptyText = (agentId?: number): string => agentId === undefined
   ? 'No artifacts yet. Files an agent saves for you (reports, exports, images) appear here.'
   : `Agent #${agentId} has not saved any artifacts.`;
+
+// ---- pictures -------------------------------------------------------------------
+
+// A picture is a PNG, JPEG, GIF or WebP the server found by its bytes (never by
+// its name; SVG is text, not a picture here, because it can carry script).
+export const isImage = (a: Pick<Artifact, 'image'>): boolean => Boolean(a.image);
+
+// imageTooLarge: a picture over the server's preview cap. The page does not
+// ask for it; it says so and offers the download.
+export const imageTooLarge = (a: Pick<Artifact, 'image' | 'tooLarge'>): boolean => isImage(a) && Boolean(a.tooLarge);
+
+export const tooLargeText = 'Too large to preview. Download it.';
+
+// imagesOfAgent are the pictures of one agent's tray, in the list's order
+// (newest first): what the large view steps through.
+export function imagesOfAgent(list: Artifact[], agentId: number): Artifact[] {
+  return artifactRows(list, agentId).filter(isImage);
+}
+
+// neighbour is the picture `step` places on in the list (1 next, -1 before), or
+// null at either end or when id is not in it.
+export function neighbour<T extends { id: number }>(images: T[], id: number, step: number): T | null {
+  const at = images.findIndex(a => a.id === id);
+  return at < 0 ? null : images[at + step] ?? null;
+}
+
+// positionText is "3 of 42" for the large view.
+export function positionText(images: { id: number }[], id: number): string {
+  const at = images.findIndex(a => a.id === id);
+  return at < 0 ? '' : `${at + 1} of ${images.length}`;
+}
+
+// A key in the large view: arrows step; the rest is not ours.
+export function viewerStep(key: string): -1 | 1 | 0 {
+  if (key === 'ArrowRight') return 1;
+  if (key === 'ArrowLeft') return -1;
+  return 0;
+}
+
+export const SWIPE_MIN = 48; // px a finger moves sideways to turn a page
+
+// swipeStep is the step a finger's drag asks for: left turns to the next
+// picture, right to the one before. A drag that is mostly vertical (a scroll,
+// a pull) or short is none, and so is any drag while the picture is zoomed
+// (it pans then).
+export function swipeStep(dx: number, dy: number, zoomed: boolean): -1 | 0 | 1 {
+  if (zoomed || Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
+  return dx < 0 ? 1 : -1;
+}
