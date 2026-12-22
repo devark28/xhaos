@@ -3,7 +3,7 @@ import { DangerDialog } from './Danger.tsx';
 import * as stylex from '@stylexjs/stylex';
 import { activeAgents } from '../model.ts';
 import { watchStickyColumns } from '../sticky-columns.ts';
-import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
+import { colors, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentCard, TerminateDialog } from './AgentCard.tsx';
@@ -15,6 +15,7 @@ import { setLayout, clearSearch, toggleAgentsOnly } from './state/panels.ts';
 import { showAgent } from './state/location.ts';
 import { SidePanel } from './SidePanel.tsx';
 import { useNarrow } from './narrow.ts';
+import { Loading } from './Loading.tsx';
 
 // The bar above the agents: search context, expand/collapse all, columns.
 function AgentsToolbar() {
@@ -101,7 +102,7 @@ export function App() {
   const workspaceName = useApp(s => s.workspaceName);
   const only = useApp(s => s.agentsOnly) && !narrow && !drawing;
   // Until the snapshot arrives the page says so, instead of being blank.
-  if (!ready) return <><p id="loading" role="status" {...stylex.props(page.loading)}>Loading {workspaceName || 'the workspace'}…</p><Toast /></>;
+  if (!ready) return <><Loading name={workspaceName || 'the workspace'} /><Toast /></>;
   return (
     <main data-mobile-view={narrow ? view : undefined} data-agents-only={only || undefined} {...stylex.props(page.main, narrow && page.phone, only && page.only)}>
       <div {...stylex.props(page.left, drawing && !narrow && page.drawing, narrow && page.phoneLeft, narrow && view === 'panel' && page.gone, only && page.onlyLeft)}>
@@ -121,7 +122,6 @@ export function App() {
 }
 
 const page = stylex.create({
-  loading: { margin: 0, padding: 24, fontFamily: fonts.mono, fontSize: 12, color: colors.textFaint },
   // The page: the work column on the left and the side panel (30% of the
   // width) on the right. Narrow screens stack the panel below the work.
   main: {
