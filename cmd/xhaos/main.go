@@ -99,6 +99,7 @@ func main() {
 	classifierURL := flag.String("classifier-url", "", "the local command classifier's llama-server: a Unix socket, unix:/run/xhaos-classifier/classifier.sock, or a base URL (optional; without it only the built-in list of build, test and lint commands is used)")
 	classifierTimeout := flag.Duration("classifier-timeout", 15*time.Second, "time limit for one classifier answer; past it the command asks")
 	maxArtifact := flag.Int64("artifact-max-file", 0, "largest file one agent can save in its artifact tray, in bytes (default 25 MiB)")
+	maxPreview := flag.Int64("artifact-max-preview", 0, "largest picture the artifact tray shows inline, in bytes (default 20 MiB); a bigger one is downloaded")
 	maxArtifacts := flag.Int64("artifact-max-agent", 0, "most bytes one agent's artifact tray can hold in all (default 250 MiB); the owner frees space by deleting entries")
 	recallURL := flag.String("recall-url", "", "history search's embedding model, a llama-server started with --embedding: a Unix socket, unix:/run/xhaos-recall/recall.sock, or a base URL (optional; without it history_search matches by keyword only)")
 	recallModel := flag.String("recall-model", recall.DefaultModel, "the embedding model -recall-url runs; vectors of another model are dropped and made again")
@@ -173,7 +174,7 @@ func main() {
 			Debug:   filepath.Join(filepath.Dir(*dbPath), "classifier-debug"),
 		},
 		Recall:    backend.RecallConfig{URL: *recallURL, Model: *recallModel, Backfill: *recallBackfill},
-		Artifacts: artifact.Limits{MaxFile: *maxArtifact, MaxAgent: *maxArtifacts},
+		Artifacts: artifact.Limits{MaxFile: *maxArtifact, MaxAgent: *maxArtifacts, MaxPreview: *maxPreview},
 		Publish:   func(e eventlog.Event) { hub.Publish(e.WorkspaceID, EventName, e) },
 		Notify:    func(d run.Delta) { hub.PublishLossy(d.WorkspaceID, DeltaEventName, d) },
 		BoardLive: func(ws string, n board.Notice) { hub.Publish(ws, BoardEventName, n) },

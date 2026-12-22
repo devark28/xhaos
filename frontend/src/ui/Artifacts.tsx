@@ -1,6 +1,9 @@
 // The Artifacts panel: the files agents saved in their trays for you, newest
-// first, one card each: name, agent, size, time, Preview (text and markdown),
-// Download and Delete (asks first). Opened from an agent's card it shows that
+// first, one card each: name, agent, size, time, Preview (text, markdown, and
+// PNG, JPEG, GIF, WebP pictures), Download and Delete (asks first). Nothing of
+// a picture is fetched until its Preview is pressed: then its thumbnail shows
+// on the card (Hide collapses it) and a click on the thumbnail opens the large
+// view. Opened from an agent's card it shows that
 // agent's files; Show all lists every agent's. Agents only add: nothing here
 // edits an entry, and a file saved again under the same name is a new card
 // ("v2"). Entries stay when the agent terminates.
@@ -9,12 +12,13 @@ import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { ConfirmDialog } from './Confirm.tsx';
+import { ImageViewer } from './ImageViewer.tsx';
 import { formatTime } from './appearance.ts';
 import { fileSize } from '../attachments.ts';
 import { markdown } from '../markdown.ts';
 import { useApp, findAgentIn, errorText } from './state/store.ts';
 import { artifactsAreLoaded, deleteArtifact, loadArtifacts, showArtifacts } from './state/artifacts.ts';
-import { artifactRows, artifactUrl, deleteArtifactText, downloadName, emptyText, isMarkdown, previewNote } from '../artifacts.ts';
+import { artifactRows, artifactUrl, deleteArtifactText, downloadName, emptyText, imagesOfAgent, imageTooLarge, isImage, isMarkdown, previewNote, toggled, tooLargeText } from '../artifacts.ts';
 import type { Artifact } from '../types.ts';
 
 type Preview = { state: 'loading' } | { state: 'error'; message: string } | { state: 'ready'; text: string; truncated: boolean };
@@ -45,6 +49,22 @@ function PreviewBody({ a }: { a: Artifact }) {
   );
 }
 
+// The thumbnail of a picture, mounted only once its Preview is pressed (so
+// nothing is fetched before): a button that opens the large view. A picture
+// over the preview cap is not asked for.
+function Thumb({ a, onOpen }: { a: Artifact; onOpen: () => void }) {
+  const [failed, setFailed] = useState(false);
+  const none = imageTooLarge(a) || failed;
+  return (
+    <button type="button" data-artifact-thumb={a.id} data-thumb-state={imageTooLarge(a) ? 'too-large' : failed ? 'error' : 'image'} onClick={onOpen}
+      aria-label={`View ${a.name}`} title={none ? undefined : `View ${a.name}`} {...stylex.props(styles.thumb)}>
+      {none
+        ? <span {...stylex.props(styles.thumbNote)}>{failed ? 'Could not load the preview' : tooLargeText}</span>
+        : <img src={artifactUrl(a.id, true)} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} {...stylex.props(styles.thumbImg)} />}
+    </button>
+  );
+}
+
 function AgentLabel({ id }: { id: number }) {
   const title = useApp(s => findAgentIn(s, id)?.title);
   return <>#{id}{title ? ` ${title}` : ''}</>;
@@ -63,6 +83,9 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
   useEffect(() => { void loadArtifacts().then(() => setLoaded(true)); }, []);
   const [shown, setShown] = useState(FIRST);
   const [previewing, setPreviewing] = useState<number | null>(null);
+  const [pictures, setPictures] = useState<ReadonlySet<number>>(new Set()); // pictures whose Preview is pressed
+  const togglePicture = (id: number) => setPictures(was => toggled(was, id));
+  const [viewing, setViewing] = useState<number | null>(null); // the picture in the large view
   const [deleting, setDeleting] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const asked = rows.find(a => a.id === deleting); // gone elsewhere: the dialog closes
@@ -71,6 +94,8 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
     setBusy(true);
     try { await deleteArtifact(asked.id); } finally { setBusy(false); setDeleting(null); }
   };
+  const viewed = all.find(a => a.id === viewing); // deleted meanwhile: the view closes
+  const viewable = viewed ? imagesOfAgent(all, viewed.agentId) : [];
   if (!loaded && !rows.length) return <p data-artifacts-loading {...stylex.props(styles.muted)}>Loading…</p>;
   if (!rows.length) return <p data-artifacts-empty {...stylex.props(styles.muted)}>{emptyText(agentId)}</p>;
   return (
@@ -87,11 +112,13 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
             <time data-artifact-time dateTime={a.createdAt} title={new Date(a.createdAt).toLocaleString()}>{formatTime(a.createdAt)}</time>
           </div>
           <div {...stylex.props(styles.actions)}>
+            {isImage(a) && <Button data-preview-artifact={a.id} aria-pressed={pictures.has(a.id)} onClick={() => togglePicture(a.id)}>{pictures.has(a.id) ? 'Hide' : 'Preview'}</Button>}
             {a.text && <Button data-preview-artifact={a.id} aria-pressed={previewing === a.id} onClick={() => setPreviewing(previewing === a.id ? null : a.id)}>{previewing === a.id ? 'Hide' : 'Preview'}</Button>}
             <a data-download-artifact={a.id} href={artifactUrl(a.id)} download={downloadName(a)} {...stylex.props(styles.download)}>Download</a>
             <Button data-delete-artifact={a.id} onClick={() => setDeleting(a.id)}>Delete</Button>
           </div>
           {previewing === a.id && <PreviewBody a={a} />}
+          {isImage(a) && pictures.has(a.id) && <Thumb a={a} onOpen={() => setViewing(a.id)} />}
         </section>
       ))}
       {(rows.length > shown || shown > FIRST) && (
@@ -101,6 +128,7 @@ export function ArtifactList({ agentId }: { agentId?: number }) {
           {shown > FIRST && <Button data-list-less onClick={() => setShown(FIRST)}>Show fewer</Button>}
         </div>
       )}
+      {viewed && <ImageViewer images={viewable} id={viewed.id} onShow={setViewing} onClose={() => setViewing(null)} />}
       <ConfirmDialog open={asked !== undefined} text={asked ? deleteArtifactText(asked) : ''} action="Delete" busy={busy}
         onConfirm={() => void remove()} onCancel={() => setDeleting(null)} />
     </div>
@@ -125,6 +153,9 @@ const styles = stylex.create({
   agent: { backgroundColor: 'transparent', borderWidth: 0, padding: 0, cursor: 'pointer', color: colors.textMuted, fontFamily: 'inherit', fontSize: 10, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textDecoration: { default: 'none', ':hover': 'underline' } },
   actions: { display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 11 },
   download: { display: 'inline-flex', alignItems: 'center', paddingInline: 8, borderRadius: 4, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, color: 'inherit', textDecoration: 'none', fontSize: 11, backgroundColor: { default: 'transparent', ':hover': colors.hover } },
+  thumb: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: 120, padding: 0, overflow: 'hidden', cursor: 'pointer', borderRadius: 4, borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, backgroundColor: colors.chip, color: colors.textFaint },
+  thumbImg: { width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'top left', display: 'block' },
+  thumbNote: { fontSize: 11, padding: 8, textAlign: 'center' },
   pre: { margin: 0, marginTop: 4, padding: 8, maxHeight: 320, overflow: 'auto', fontFamily: fonts.mono, fontSize: 11, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', backgroundColor: colors.chip, borderRadius: 4 },
   markdown: { marginTop: 4, padding: 8, maxHeight: 320, overflow: 'auto', fontSize: 12, borderRadius: 4, backgroundColor: colors.chip, overflowWrap: 'anywhere' },
 });

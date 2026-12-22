@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -15,7 +16,8 @@ import (
 
 // Path is where the page downloads and previews entries: GET Path+<id> saves
 // the file (Content-Disposition: attachment); GET Path+<id>?preview=1 sends a
-// text entry as plain text, for the page to show.
+// text entry as plain text, or a picture (PNG, JPEG, GIF, WebP, found by its
+// bytes) as itself, for the page to show.
 const Path = "/xhaos/artifact/"
 
 // PreviewMax is how much of a text entry a preview sends; the page says so
@@ -29,8 +31,10 @@ const downloadTime = 10 * time.Minute
 // Handler serves the entries to the page. workspace names the caller's
 // workspace (the session's); an entry of another workspace is not found. The
 // bytes are never sent as something a browser would run: downloads are
-// attachments of type application/octet-stream, previews plain text, both
-// with nosniff and a sandboxing policy.
+// attachments of type application/octet-stream; a preview is plain text or a
+// raster picture of the type its bytes have (never what its name says, and
+// never SVG, which can carry script: SVG is text here); every response has
+// nosniff and a sandboxing policy.
 func (s *Store) Handler(workspace func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -57,9 +61,27 @@ func (s *Store) Handler(workspace func(*http.Request) string) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		h.Set("Cache-Control", "private, no-store")
+		if r.URL.Query().Get("preview") != "" && a.Image != "" {
+			if a.Size > s.limits.MaxPreview {
+				http.Error(w, fmt.Sprintf("%s is %s: too large to preview (over %s); download it", a.Name, human(a.Size), human(s.limits.MaxPreview)), http.StatusRequestEntityTooLarge)
+				return
+			}
+			h.Set("Content-Type", a.Image)
+			h.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": a.DownloadName()}))
+			// An entry never changes and its id is never reused, so the
+			// browser may keep a picture for a while (a tray of thumbnails
+			// opens at once the second time); it stays private to this browser.
+			h.Set("Cache-Control", "private, max-age=600")
+			h.Set("Vary", "Cookie")
+			h.Set("Content-Length", strconv.FormatInt(a.Size, 10))
+			if r.Method != http.MethodHead {
+				_, _ = io.Copy(w, f)
+			}
+			return
+		}
 		if r.URL.Query().Get("preview") != "" {
 			if !a.Text {
-				http.Error(w, "this artifact is not text", http.StatusUnsupportedMediaType)
+				http.Error(w, "this artifact has no preview (not text or a PNG, JPEG, GIF or WebP picture)", http.StatusUnsupportedMediaType)
 				return
 			}
 			h.Set("Content-Type", "text/plain; charset=utf-8")

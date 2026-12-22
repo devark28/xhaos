@@ -2,9 +2,15 @@ package mcpserver_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/mcpserver"
@@ -96,5 +102,79 @@ func TestArtifactsListAndReadInPages(t *testing.T) {
 		if strings.Contains(n, "artifact") && n != "list_artifacts" && n != "read_artifact" {
 			t.Errorf("unexpected artifact tool %s", n)
 		}
+	}
+}
+
+func TestReadArtifactReturnsAPictureAsAnImage(t *testing.T) {
+	e := setup(t, false, false)
+	a, err := e.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "pic", WorkspaceID: ws, Title: "Shooter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var small bytes.Buffer
+	if err := png.Encode(&small, image.NewRGBA(image.Rect(0, 0, 8, 6))); err != nil {
+		t.Fatal(err)
+	}
+	var wide bytes.Buffer // wider than a model is sent: shrunk
+	if err := png.Encode(&wide, image.NewRGBA(image.Rect(0, 0, 3000, 100))); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"small.dat": small.Bytes(), "wide.png": wide.Bytes()} { // the name does not matter
+		if _, err := e.s.ArtifactFiles.Write(ws, a.ID, name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cs := e.connect(t, e.token(t, "reader", mcpserver.ScopeRead))
+	list := ok(t, cs, "list_artifacts", map[string]any{"agent": a.ID})
+	ids := map[string]float64{}
+	for _, it := range list["artifacts"].([]any) {
+		m := it.(map[string]any)
+		if m["image"] != "image/png" {
+			t.Errorf("list: %v", m)
+		}
+		ids[m["name"].(string)] = m["id"].(float64)
+	}
+	read := func(args map[string]any) (*sdk.CallToolResult, map[string]any) {
+		res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "read_artifact", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("read_artifact %v: %v %+v", args, err, res)
+		}
+		var meta map[string]any
+		for _, c := range res.Content {
+			if tc, ok := c.(*sdk.TextContent); ok {
+				if err := json.Unmarshal([]byte(tc.Text), &meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return res, meta
+	}
+	images := func(res *sdk.CallToolResult) (out []*sdk.ImageContent) {
+		for _, c := range res.Content {
+			if ic, ok := c.(*sdk.ImageContent); ok {
+				out = append(out, ic)
+			}
+		}
+		return out
+	}
+
+	res, meta := read(map[string]any{"agent": a.ID, "id": ids["small.dat"]})
+	got := images(res)
+	if len(got) != 1 || got[0].MIMEType != "image/png" || !bytes.Equal(got[0].Data, small.Bytes()) || meta["encoding"] != "image" || meta["width"] != 8.0 {
+		t.Errorf("small picture: %d images, %v", len(got), meta)
+	}
+	res, meta = read(map[string]any{"agent": a.ID, "id": ids["wide.png"]})
+	got = images(res)
+	if len(got) != 1 {
+		t.Fatalf("wide picture: %d images, %v", len(got), meta)
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(got[0].Data)); err != nil || cfg.Width > 1568 || meta["width"].(float64) > 1568 {
+		t.Errorf("wide picture not shrunk: %v %v", cfg, meta)
+	}
+	// raw pages the original bytes as base64, with no image.
+	res, meta = read(map[string]any{"agent": a.ID, "id": ids["small.dat"], "raw": true})
+	chunk, err := base64.StdEncoding.DecodeString(meta["content"].(string))
+	if len(images(res)) != 0 || err != nil || !bytes.Equal(chunk, small.Bytes()) || meta["encoding"] != "base64" {
+		t.Errorf("raw: %d images, %v, %v", len(images(res)), err, meta["encoding"])
 	}
 }

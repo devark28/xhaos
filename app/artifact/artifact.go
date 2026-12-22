@@ -32,6 +32,7 @@ import (
 
 	"github.com/devark28/xhaos/app/apperr"
 	"github.com/devark28/xhaos/app/eventlog"
+	"github.com/devark28/xhaos/app/imagefile"
 	"github.com/devark28/xhaos/app/sqlitedb"
 )
 
@@ -47,6 +48,9 @@ const (
 const (
 	DefaultMaxFile  int64 = 25 << 20  // one file
 	DefaultMaxAgent int64 = 250 << 20 // all of one agent's entries together
+	// DefaultMaxPreview is the largest image the page shows inline; a bigger
+	// one is downloaded.
+	DefaultMaxPreview int64 = 20 << 20
 )
 
 // MaxName is the longest entry name, in bytes.
@@ -67,6 +71,10 @@ const maxList = 1000
 type Limits struct {
 	MaxFile  int64 `json:"maxFile"`  // bytes in one file
 	MaxAgent int64 `json:"maxAgent"` // bytes in all of one agent's entries
+	// MaxPreview is the largest image served inline for the page to show
+	// (thumbnails and the large view); a bigger one says "too large to
+	// preview" and is downloaded.
+	MaxPreview int64 `json:"maxPreview"`
 }
 
 func (l Limits) filled() Limits {
@@ -76,22 +84,34 @@ func (l Limits) filled() Limits {
 	if l.MaxAgent <= 0 {
 		l.MaxAgent = DefaultMaxAgent
 	}
+	if l.MaxPreview <= 0 {
+		l.MaxPreview = DefaultMaxPreview
+	}
 	return l
 }
 
 // Artifact is one entry's metadata.
 type Artifact struct {
-	ID          int64     `json:"id"`
-	WorkspaceID string    `json:"workspaceId"`
-	AgentID     int64     `json:"agentId"`
-	Name        string    `json:"name"`
-	Version     int       `json:"version"` // 1 for the first file of this name; each later one adds 1
-	Type        string    `json:"type"`
-	Size        int64     `json:"size"`
-	SHA256      string    `json:"sha256"`
-	Text        bool      `json:"text"` // valid UTF-8 without NUL bytes: previewable, read as text
-	CreatedAt   time.Time `json:"createdAt"`
-	file        string
+	ID          int64  `json:"id"`
+	WorkspaceID string `json:"workspaceId"`
+	AgentID     int64  `json:"agentId"`
+	Name        string `json:"name"`
+	Version     int    `json:"version"` // 1 for the first file of this name; each later one adds 1
+	Type        string `json:"type"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	Text        bool   `json:"text"` // valid UTF-8 without NUL bytes: previewable, read as text
+	// Image is the type of a PNG, JPEG, GIF or WebP picture, found by the
+	// file's first bytes and never by its name; empty for anything else. An
+	// image is previewable as a picture, and Text is false for it. SVG is not
+	// an image here: it is text, and shown as text (it can carry script).
+	Image string `json:"image"`
+	// TooLarge is a picture over the preview cap (Limits.MaxPreview): the page
+	// does not ask for it, says "too large to preview" and offers the download.
+	TooLarge   bool      `json:"tooLarge"`
+	CreatedAt  time.Time `json:"createdAt"`
+	file       string
+	imageKnown bool // false for an entry saved before images were told apart: Store.fill sniffs it
 }
 
 // DownloadName is the file name a download is saved under: the entry's name,
@@ -115,6 +135,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 	size         INTEGER NOT NULL,
 	sha256       TEXT NOT NULL,
 	is_text      INTEGER NOT NULL,
+	image_type   TEXT, -- NULL: saved before images were told apart (found by sniffing the file)
 	file         TEXT NOT NULL,
 	created_at   TEXT NOT NULL,
 	UNIQUE (agent_id, name, version)
@@ -127,8 +148,20 @@ BEGIN SELECT RAISE(ABORT, 'artifacts are immutable'); END;`
 // Migrate creates the table. It does not refer to agents, so it can run
 // before them.
 func Migrate(db *sql.DB) error {
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// A tray made before images were told apart lacks the column. Adding one
+	// is not an UPDATE of a row, so the immutability trigger allows it.
+	var have int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('artifacts') WHERE name = 'image_type'`).Scan(&have); err != nil {
+		return err
+	}
+	if have == 0 {
+		_, err := db.Exec(`ALTER TABLE artifacts ADD COLUMN image_type TEXT`)
+		return err
+	}
+	return nil
 }
 
 // Store keeps the entries in dir.
@@ -139,6 +172,7 @@ type Store struct {
 	publish eventlog.Publisher
 	now     func() time.Time
 	mu      sync.Mutex // the cap check and the insert are one step
+	sniffed sync.Map   // entry id -> image type found in an older entry's file (entries never change)
 }
 
 // NewStore opens the tray in dir (made if missing). publish, when set,
@@ -189,9 +223,27 @@ func CleanName(name string) (string, error) {
 
 func isText(data []byte) bool { return utf8.Valid(data) && !strings.ContainsRune(string(data), 0) }
 
-// typeOf is the media type shown with an entry: by extension, else by what
-// the bytes are.
-func typeOf(name string, data []byte, text bool) string {
+// rasterTypes are the picture types told apart by their bytes.
+var rasterTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
+
+// imageOf is the picture type of data (PNG, JPEG, GIF or WebP), found by its
+// first bytes; "" for anything else, and for valid text, which no real
+// picture is (a picture's header always holds bytes that are not UTF-8 or
+// is NUL), so a text file that starts like one stays text.
+func imageOf(data []byte, text bool) string {
+	if text {
+		return ""
+	}
+	return imagefile.Sniff(data[:min(len(data), 512)])
+}
+
+// typeOf is the media type shown with an entry: what the bytes say for a
+// picture, else the extension's, else what the bytes are. A name that claims
+// a picture the bytes are not (x.png holding HTML) does not keep the claim.
+func typeOf(name string, data []byte, text bool, image string) string {
+	if image != "" {
+		return image
+	}
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
 	case ".md", ".markdown":
@@ -201,7 +253,9 @@ func typeOf(name string, data []byte, text bool) string {
 		if i := strings.IndexByte(t, ';'); i >= 0 {
 			t = t[:i]
 		}
-		return t
+		if !rasterTypes[t] {
+			return t
+		}
 	}
 	if text {
 		return "text/plain"
@@ -238,7 +292,9 @@ func (s *Store) Write(ws string, agentID int64, name string, data []byte) (Artif
 	}
 	sum := sha256.Sum256(data)
 	text := isText(data)
-	a := Artifact{WorkspaceID: ws, AgentID: agentID, Name: name, Size: size, SHA256: hex.EncodeToString(sum[:]), Text: text, Type: typeOf(name, data, text), CreatedAt: s.now(), file: newKey()}
+	image := imageOf(data, text)
+	a := Artifact{WorkspaceID: ws, AgentID: agentID, Name: name, Size: size, SHA256: hex.EncodeToString(sum[:]), Text: text, Image: image, imageKnown: true, Type: typeOf(name, data, text, image), CreatedAt: s.now(), file: newKey()}
+	a.TooLarge = image != "" && size > s.limits.MaxPreview
 	// The file first: a row never points at missing bytes. Read-only for
 	// everyone, the server included.
 	tmp := s.path(a) + ".tmp"
@@ -269,8 +325,8 @@ func (s *Store) insert(a *Artifact) (eventlog.Event, error) {
 		return eventlog.Event{}, err
 	}
 	a.Version = int(last.Int64) + 1
-	res, err := tx.Exec(`INSERT INTO artifacts (workspace_id, agent_id, name, version, type, size, sha256, is_text, file, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.WorkspaceID, a.AgentID, a.Name, a.Version, a.Type, a.Size, a.SHA256, a.Text, a.file, sqlitedb.Stamp(a.CreatedAt))
+	res, err := tx.Exec(`INSERT INTO artifacts (workspace_id, agent_id, name, version, type, size, sha256, is_text, image_type, file, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.WorkspaceID, a.AgentID, a.Name, a.Version, a.Type, a.Size, a.SHA256, a.Text, a.Image, a.file, sqlitedb.Stamp(a.CreatedAt))
 	if err != nil {
 		return eventlog.Event{}, err
 	}
@@ -282,14 +338,16 @@ func (s *Store) insert(a *Artifact) (eventlog.Event, error) {
 	return ev, tx.Commit()
 }
 
-const columns = `id, workspace_id, agent_id, name, version, type, size, sha256, is_text, file, created_at`
+const columns = `id, workspace_id, agent_id, name, version, type, size, sha256, is_text, image_type, file, created_at`
 
 func scan(row interface{ Scan(...any) error }) (Artifact, error) {
 	var a Artifact
 	var at string
-	if err := row.Scan(&a.ID, &a.WorkspaceID, &a.AgentID, &a.Name, &a.Version, &a.Type, &a.Size, &a.SHA256, &a.Text, &a.file, &at); err != nil {
+	var image sql.NullString
+	if err := row.Scan(&a.ID, &a.WorkspaceID, &a.AgentID, &a.Name, &a.Version, &a.Type, &a.Size, &a.SHA256, &a.Text, &image, &a.file, &at); err != nil {
 		return Artifact{}, err
 	}
+	a.Image, a.imageKnown = image.String, image.Valid
 	a.CreatedAt = sqlitedb.ParseStamp(at)
 	return a, nil
 }
@@ -300,7 +358,35 @@ func (s *Store) Get(ws string, id int64) (Artifact, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Artifact{}, fmt.Errorf("%w: artifact #%d", apperr.NotFound, id)
 	}
+	s.fill(&a)
 	return a, err
+}
+
+// fill tells an entry saved before images were told apart (image_type NULL)
+// whether it is a picture, from its file's first bytes. An entry never
+// changes, so the answer is kept for the life of the server.
+func (s *Store) fill(a *Artifact) {
+	defer func() { a.TooLarge = a.Image != "" && a.Size > s.limits.MaxPreview }()
+	if a.imageKnown || a.ID == 0 {
+		return
+	}
+	a.imageKnown = true
+	if a.Text {
+		return
+	}
+	if v, ok := s.sniffed.Load(a.ID); ok {
+		a.Image = v.(string)
+		return
+	}
+	f, err := os.Open(s.path(*a))
+	if err != nil {
+		return // missing bytes: not cached, so a later listing looks again
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	a.Image = imageOf(head[:n], false)
+	s.sniffed.Store(a.ID, a.Image)
 }
 
 // Listing is a workspace's entries (or one agent's), newest first, with the
@@ -337,10 +423,16 @@ func (s *Store) List(ws string, agentID int64) (Listing, error) {
 		}
 		out.Artifacts = append(out.Artifacts, a)
 	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
 	if len(out.Artifacts) > maxList {
 		out.Artifacts, out.More = out.Artifacts[:maxList], true
 	}
-	return out, rows.Err()
+	for i := range out.Artifacts {
+		s.fill(&out.Artifacts[i]) // after the rows are read: the file reads do not hold the query open
+	}
+	return out, nil
 }
 
 // Count is how many entries an agent has.

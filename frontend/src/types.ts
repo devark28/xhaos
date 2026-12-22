@@ -189,7 +189,9 @@ export interface Artifact {
   type: string;
   size: number;
   sha256: string;
-  text: boolean; // previewable
+  text: boolean; // previewable as text
+  image: string; // 'image/png', 'image/jpeg', 'image/gif' or 'image/webp' (found by the bytes), else ''
+  tooLarge: boolean; // a picture over the preview cap: not shown, download it
   createdAt: string;
 }
 
