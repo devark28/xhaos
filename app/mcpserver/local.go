@@ -96,6 +96,9 @@ func (l *Local) CallFor(ctx context.Context, ws string, supervisor int64, name s
 		if err != nil {
 			return "", err
 		}
+		if shown, ok := out.(*withImage); ok { // this caller has text only
+			out = shown.plain
+		}
 		text, err := json.MarshalIndent(out, "", "  ")
 		return string(text), err
 	}
