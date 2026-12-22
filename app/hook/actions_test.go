@@ -504,18 +504,30 @@ func TestAMessageLoopStopsThreeDeep(t *testing.T) {
 func TestMessagesAreCappedPerHourPerHook(t *testing.T) {
 	e := setup(t)
 	b := e.agentWith("target", auto)
-	h := e.save(hook.SaveRequest{Event: hook.ProviderUsage, Action: hook.ActionMessageAgent,
+	// An event the target's own turns never emit. provider.usage would not do: the message makes
+	// the target take a turn, that turn emits a real provider.usage, and the hook fires again,
+	// at a moment that depends on the machine (a blocked run #31 turned up before lastRun read).
+	h := e.save(hook.SaveRequest{Event: hook.AgentTerminated, Action: hook.ActionMessageAgent,
 		Options: hook.Options{Message: "ping", Target: hook.TargetAgent, TargetAgent: b.ID}})
 	e.fill(h, hook.ActionMessageAgent, hook.MessagesPerHour-1)
-	e.emit(hook.ProviderUsage, 0, map[string]any{"provider": "f"})
+	e.emit(hook.AgentTerminated, 0, map[string]any{})
 	if r := e.lastRun(h); r.Status != hook.RunOK {
 		t.Fatalf("the last allowed message: %+v", r)
 	}
 	e.wait(b.ID, agent.StatusComplete)
-	e.emit(hook.ProviderUsage, 0, map[string]any{"provider": "f"})
+	e.emit(hook.AgentTerminated, 0, map[string]any{})
 	r := e.lastRun(h)
 	if r.Status != hook.RunBlocked || !strings.Contains(r.Message, "at most 30 messages an hour") || !strings.Contains(r.Message, fmt.Sprintf("→ #%d", b.ID)) {
 		t.Fatalf("run = %+v", r)
+	}
+	// The 29 filled in, the last allowed one and the blocked one: no run came from anywhere else.
+	// (Counted in the table: the Runs log lists a page of ten.)
+	var n int
+	if err := e.s.DB().QueryRow(`SELECT COUNT(*) FROM hook_runs WHERE hook_id = ?`, h.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != hook.MessagesPerHour+1 {
+		t.Fatalf("%d runs of the hook, want %d", n, hook.MessagesPerHour+1)
 	}
 }
 
