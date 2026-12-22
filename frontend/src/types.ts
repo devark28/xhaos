@@ -32,6 +32,7 @@ export interface Entry {
   stagedImage?: boolean; // a board_add_image waiting for approval: its card shows the image (board.Service.StagedImage)
   board?: { id: number; name: string; added: string }; // a finished board write: "added a note to" the board, linked (board.ts boardAdded)
   via?: string; // an owner message an MCP client sent for the owner: its token's name
+  hook?: string; // an owner message a hook sent: the hook's name
   at?: string; // when a status note (a system entry) was made, ISO time
 }
 
@@ -102,6 +103,7 @@ export interface Agent {
   demoScenario?: string;
   sample?: boolean;
   questionBatch?: QuestionBatch;
+  startedByHook?: { id: number; name: string; depth: number; chain?: string }; // a hook started it (Settings → Hooks)
   titleProposal?: TitleProposal; // the agent proposes a new title; it does not wait for the answer
   createdAt?: string;
 }
@@ -214,6 +216,10 @@ export interface BackendAgent {
   danger?: Danger;
   titleProposal?: TitleProposal;
   forkOf?: number; // forked from this agent (app/agent/fork.go)
+  startedByHook?: number; // the hook that started it (Settings → Hooks), with its name
+  startedByHookName?: string;
+  hookDepth?: number;
+  hookChain?: string;
 }
 
 export interface BackendEvent {

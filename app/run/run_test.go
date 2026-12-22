@@ -28,6 +28,7 @@ import (
 	"github.com/devark28/xhaos/app/backend"
 	"github.com/devark28/xhaos/app/btw"
 	"github.com/devark28/xhaos/app/channel"
+	"github.com/devark28/xhaos/app/cmdenv"
 	"github.com/devark28/xhaos/app/danger"
 	"github.com/devark28/xhaos/app/eventlog"
 	"github.com/devark28/xhaos/app/llm"
@@ -1542,6 +1543,7 @@ curl -sk -H "Authorization: Bearer $MY_TOKEN" https://api.allowed.test/hello; ec
 curl -sk -m 5 https://evil.test/ || echo EVIL-BLOCKED
 curl -sk -m 5 --noproxy '*' https://127.0.0.1:` + port + `/ || echo DIRECT-BLOCKED
 touch planted.txt 2>/dev/null || echo READONLY
+echo "settings=[$CMDENV_PLAIN]"
 python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)" 2>/dev/null || echo UDP-BLOCKED`
 	h := setupIn(t, root, func(turn llm.Turn) (llm.Result, error) {
 		last := turn.Messages[len(turn.Messages)-1]
@@ -1551,6 +1553,7 @@ python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)" 2>/
 		return llm.Result{Calls: []llm.ToolCall{
 			tc("s", "bash", map[string]any{"command": cmd, "secrets": []string{"MY_TOKEN"}}),
 			tc("x", "bash", map[string]any{"command": "echo $OTHER", "secrets": []string{"OTHER"}}),
+			tc("p", "bash", map[string]any{"command": `echo "settings=[$CMDENV_PLAIN]"`}),
 		}, StopReason: "tool_use"}, nil
 	}, func(o *backend.Options) { o.Sandbox = sandbox.Auto })
 	p := h.s.Egress()
@@ -1566,6 +1569,10 @@ python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)" 2>/
 	h.s.Providers.Save(provider.SaveRequest{WorkspaceID: ws, ID: "f", Kind: "fake", APIKey: "k", Models: []string{"m1"}})
 	h.s.Secrets.Save(secret.SaveRequest{WorkspaceID: ws, Name: "MY_TOKEN", Value: "tok_abcdef123456", Hosts: []string{"api.allowed.test"}})
 	h.s.Secrets.Save(secret.SaveRequest{WorkspaceID: ws, Name: "OTHER", Value: "other-value"})
+	// Settings → Command environment reaches a plain command, not a sealed one.
+	if _, err := h.s.CommandEnv.SetCommandEnvironment(cmdenv.SetRequest{WorkspaceID: ws, Lines: "CMDENV_PLAIN=yes"}); err != nil {
+		t.Fatal(err)
+	}
 	auto := policy.Policy{Access: "rw", Review: "auto", Commit: "review"}
 	a, _ := h.s.Agents.Create(agent.CreateRequest{IdempotencyKey: "a", WorkspaceID: ws, Title: "a", Provider: "f", Model: "m1", Policy: &auto})
 	h.s.Secrets.Grant(secret.GrantRequest{WorkspaceID: ws, Name: "MY_TOKEN", AgentID: a.ID, Mode: secret.Ask})
@@ -1579,8 +1586,15 @@ python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)" 2>/
 		t.Fatalf("ungranted secret = %+v", st)
 	}
 	h.s.Agents.Decide(agent.DecideRequest{IdempotencyKey: "d", WorkspaceID: ws, AgentID: a.ID, CallID: "s", Allow: true})
+	h.s.Agents.Decide(agent.DecideRequest{IdempotencyKey: "d2", WorkspaceID: ws, AgentID: a.ID, CallID: "p", Allow: true})
 	h.waitStatus(t, a.ID, agent.StatusComplete)
+	if got := h.tools(t, a.ID)["p"].Output; !strings.Contains(got, "settings=[yes]") {
+		t.Errorf("a plain command lacks the command environment: %q", got)
+	}
 	out := h.tools(t, a.ID)["s"].Output
+	if !strings.Contains(out, "settings=[]") {
+		t.Errorf("a sealed command got the command environment:\n%s", out)
+	}
 	for _, want := range []string{"value: [secret:MY_TOKEN]", "secure hello, auth=true", "EVIL-BLOCKED", "DIRECT-BLOCKED", "READONLY", "UDP-BLOCKED"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

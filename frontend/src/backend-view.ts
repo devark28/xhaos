@@ -22,6 +22,7 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
     policy: agent.policy,
     danger: agent.danger || undefined,
     titleProposal: agent.titleProposal || undefined,
+    startedByHook: agent.startedByHook ? { id: agent.startedByHook, name: agent.startedByHookName || `hook ${agent.startedByHook}`, depth: agent.hookDepth || 1, chain: agent.hookChain || undefined } : undefined,
     createdAt: agent.createdAt,
     archivedAt: agent.status === 'terminated' ? agent.createdAt : undefined,
     activity: [],
@@ -152,6 +153,7 @@ function entry(event: BackendEvent): Entry | null {
     const files = (event.data?.attachments || []).map((f: Attachment) => ({ ...f, server: true }));
     const item: Entry = files.length ? { kind, text, seq: event.seq, attachments: files } : { kind, text, seq: event.seq };
     if (event.data?.via) item.via = event.data.via;
+    if (event.data?.hookId) item.hook = event.data.hookName || `hook ${event.data.hookId}`;
     if (kind === 'system' && event.at) item.at = event.at;
     return item;
   }

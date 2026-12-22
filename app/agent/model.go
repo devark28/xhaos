@@ -21,6 +21,8 @@ type ModelData struct {
 	// By names an MCP client (its token's name) that switched it for the
 	// owner. Empty: the owner, from the page.
 	By string `json:"by,omitempty"`
+	// ByHook names the hook that switched it (Settings → Hooks).
+	ByHook string `json:"byHook,omitempty"`
 	// ByAgent is the agent that asked to switch itself (the owner approved
 	// it); Reason is why it gave. Both empty for the owner and MCP.
 	ByAgent int64  `json:"byAgent,omitempty"`
@@ -44,6 +46,8 @@ type ModelRequest struct {
 	// from a client call.
 	SelfBy     int64  `json:"-"`
 	SelfReason string `json:"-"`
+	// ByHook is the name of the hook that switches it. Never read from a client call.
+	ByHook string `json:"-"`
 }
 
 // SetModel switches an agent's provider and model; its next turn uses them.
@@ -78,7 +82,7 @@ func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 		at := s.now()
 		running := a.Status == StatusRunning
 		ev, err := eventlog.Append(tx, req.WorkspaceID, a.ID, EventModel, ModelData{Provider: req.Provider, Model: req.Model,
-			FromProvider: a.Provider, FromModel: a.Model, By: req.Via, ByAgent: req.SelfBy, Reason: req.SelfReason, Running: running}, at)
+			FromProvider: a.Provider, FromModel: a.Model, By: req.Via, ByHook: req.ByHook, ByAgent: req.SelfBy, Reason: req.SelfReason, Running: running}, at)
 		if err != nil {
 			return err
 		}
@@ -86,6 +90,8 @@ func (s *Service) SetModel(req ModelRequest) (Agent, error) {
 		switch {
 		case req.SelfBy != 0:
 			who = fmt.Sprintf("agent #%d itself, with your approval", req.SelfBy)
+		case req.ByHook != "":
+			who = fmt.Sprintf("the hook %q", req.ByHook)
 		case req.Via != "":
 			who = fmt.Sprintf("%q through MCP", req.Via)
 		}

@@ -32,10 +32,6 @@ type Overview struct {
 	Kinds    []KindInfo  `json:"kinds"`
 	Settings Settings    `json:"settings"`
 	Defaults []CachePath `json:"defaultCaches"`
-	// Variables and Refused are for the "Set environment variables" form:
-	// what a value may use and the names that cannot be set.
-	Variables []VarInfo `json:"variables"`
-	Refused   []string  `json:"refusedEnv"`
 }
 
 // Hooks returns the workspace's hooks, the events they can use, and its cache list.
@@ -54,7 +50,7 @@ func (s *Service) Hooks(workspaceID string) (Overview, error) {
 	for i := range hooks {
 		hooks[i] = s.decorate(hooks[i])
 	}
-	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches, Variables: Variables, Refused: RefusedEnv}, nil
+	return Overview{Hooks: hooks, Kinds: Kinds, Settings: set, Defaults: DefaultCaches}, nil
 }
 
 // SaveRequest adds a hook (ID 0) or changes one.
@@ -67,8 +63,8 @@ type SaveRequest struct {
 	AfterSecs   int64  `json:"afterSecs,omitempty"`
 	Action      string `json:"action"`
 	Command     string `json:"command,omitempty"`
-	// Env: the variables of a "Set environment variables" hook.
-	Env []EnvVar `json:"env,omitempty"`
+	// Options: the fields of the notify, start_agent and switch_model actions.
+	Options Options `json:"options"`
 	// Enabled is the wanted switch. A command hook is always saved off when
 	// its command is new or changed: the owner turns it on with SetEnabled,
 	// which is where the command is approved.
@@ -84,15 +80,6 @@ const (
 func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Command = strings.TrimSpace(req.Command)
-	if req.Action == ActionSetEnv {
-		// Its only event, and the form need not send it. Not agent.created
-		// or agent.started: those reach the engine through a queue, so a
-		// command could start before the variables were known.
-		if req.Event != "" && req.Event != CommandStarting {
-			return req, fmt.Errorf("%w: \"Set environment variables\" works when a command starts, not on %s", apperr.Invalid, req.Event)
-		}
-		req.Event = CommandStarting
-	}
 	info, ok := kindInfo(req.Event)
 	if !ok {
 		return req, fmt.Errorf("%w: unknown event %q", apperr.Invalid, req.Event)
@@ -103,24 +90,19 @@ func (s *Service) validate(req SaveRequest) (SaveRequest, error) {
 	case !info.Delay:
 		req.AfterSecs = 0
 	}
-	if req.Event == CommandStarting && req.Action != ActionSetEnv {
-		return req, fmt.Errorf("%w: only \"Set environment variables\" can run when a command starts: the command is already starting", apperr.Invalid)
+	if req.Action != ActionCommand {
+		req.Command = ""
 	}
 	switch req.Action {
 	case ActionCleanCaches:
-		req.Command, req.Env = "", nil
-	case ActionSetEnv:
-		req.Command = ""
-		env, err := CleanEnv(req.Env)
-		if err != nil {
+		req.Options = Options{}
+	case ActionNotify, ActionStartAgent, ActionSwitchModel, ActionMessageAgent:
+		var err error
+		if req.Options, err = s.validateOptions(req.WorkspaceID, req.Action, req.Options); err != nil {
 			return req, err
 		}
-		if len(env) == 0 {
-			return req, fmt.Errorf("%w: give at least one variable", apperr.Invalid)
-		}
-		req.Env = env
 	case ActionCommand:
-		req.Env = nil
+		req.Options = Options{}
 		if req.Command == "" {
 			return req, fmt.Errorf("%w: give the command to run", apperr.Invalid)
 		}
@@ -146,15 +128,14 @@ func defaultName(req SaveRequest, info KindInfo) string {
 	switch req.Action {
 	case ActionCommand:
 		what = "Run a command"
-	case ActionSetEnv:
-		what = "Set environment variables"
-		if len(req.Env) > 0 {
-			names := make([]string, len(req.Env))
-			for i, v := range req.Env {
-				names[i] = v.Name
-			}
-			return what + ": " + strings.Join(names, ", ")
-		}
+	case ActionNotify:
+		what = "Notify me"
+	case ActionStartAgent:
+		what = "Start an agent"
+	case ActionSwitchModel:
+		what = "Switch model"
+	case ActionMessageAgent:
+		what = "Message an agent"
 	}
 	when := strings.ToLower(info.Label)
 	if info.Delay {
@@ -195,8 +176,8 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand {
 			req.Enabled = false // a new command is not approved yet
 		}
-		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, env, enabled, approved_hash, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, envText(req.Env), b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
+		res, err := s.db.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, after_secs, action, command, options, enabled, approved_hash, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, req.WorkspaceID, req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, optionsJSON(req.Options), b2i(req.Enabled), "", sqlitedb.Stamp(time.Now()))
 		if err != nil {
 			return Hook{}, err
 		}
@@ -219,9 +200,9 @@ func (s *Service) Save(req SaveRequest) (Hook, error) {
 		if req.Action == ActionCommand && hash == "" {
 			req.Enabled = false
 		}
-		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, env = ?, enabled = ?, approved_hash = ?,
+		if _, err := s.db.Exec(`UPDATE hooks SET project_id = ?, name = ?, event = ?, after_secs = ?, action = ?, command = ?, options = ?, enabled = ?, approved_hash = ?,
 			approved_files = CASE WHEN ? = '' THEN '' ELSE approved_files END WHERE id = ?`,
-			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, envText(req.Env), b2i(req.Enabled), hash, hash, id); err != nil {
+			req.ProjectID, req.Name, req.Event, req.AfterSecs, req.Action, req.Command, optionsJSON(req.Options), b2i(req.Enabled), hash, hash, id); err != nil {
 			return Hook{}, err
 		}
 		s.forget(old)
@@ -246,13 +227,13 @@ func (s *Service) catchUp(h Hook) {
 	}
 }
 
-// envText is the stored form of a hook's variables.
-func envText(env []EnvVar) string {
-	if len(env) == 0 {
+// optionsJSON is how a hook's Options are stored: empty when it has none.
+func optionsJSON(o Options) string {
+	if o == (Options{}) {
 		return ""
 	}
-	b, _ := json.Marshal(env)
-	return string(b)
+	raw, _ := json.Marshal(o)
+	return string(raw)
 }
 
 func b2i(b bool) int {

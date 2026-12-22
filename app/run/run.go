@@ -88,10 +88,11 @@ type Runner struct {
 	OnTool func(ws string, a agent.Agent, root string, call tool.Call, err error)
 	// Sandbox confines agents' shell commands (package sandbox).
 	Sandbox sandbox.Config
-	// CommandEnv, when set, gives the environment variables the owner's
-	// "Set environment variables" hooks add to an agent's shell command (see
-	// hook.CommandEnv): the agent and its project's folder in, NAME=value
-	// out. It is called as each command is built, so nothing can run first.
+	// CommandEnv, when set, gives the environment variables of Settings →
+	// Command environment for an agent's shell command (cmdenv.Service.For):
+	// the agent and its project's folder in, NAME=value out. It is called as
+	// each command is built, so nothing can run first. A command's own
+	// assignment still wins, and sealed commands (with secrets) skip it.
 	CommandEnv func(workspaceID string, agentID, projectID int64, root string) []string
 	// Guard keeps protected git state as it was around a dangerously allowed
 	// agent's commands (package danger).

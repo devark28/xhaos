@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, envText, parseEnv, kindsFor, when } from './hooks.ts';
+import { afterText, bytesText, eventDetail, eventLines, showMore, cachesText, parseAfter, parseCaches, linesOf, when, ACTIONS, ACTION_LABEL, WHO_LABEL, modelKey, splitModelKey, webhookHost } from './hooks.ts';
 
 test('cache lists round-trip through their text', () => {
   const list = [{ path: 'target', requires: 'Cargo.toml' }, { path: '.turbo' }, { path: '$XHAOS_PROJECT_CACHE/uv', whole: true }, { path: '$XHAOS_PROJECT_CACHE/cargo-target' }];
@@ -10,20 +10,12 @@ test('cache lists round-trip through their text', () => {
   assert.deepEqual(parseCaches(''), []);
 });
 
-test('environment variable lists round-trip through their text', () => {
-  const list = [{ name: 'CARGO_TARGET_DIR', value: '$XHAOS_PROJECT_CACHE/cargo-target' }, { name: 'FLAGS', value: 'a=b' }];
-  assert.equal(envText(list), 'CARGO_TARGET_DIR=$XHAOS_PROJECT_CACHE/cargo-target\nFLAGS=a=b');
-  assert.deepEqual(parseEnv(envText(list)), { list });
-  assert.deepEqual(parseEnv('\n  A = b  \nEMPTY=\n'), { list: [{ name: 'A', value: 'b' }, { name: 'EMPTY', value: '' }] });
-  assert.deepEqual(parseEnv(''), { list: [] });
-  for (const bad of ['just words', '=b', '  =']) assert.ok('error' in parseEnv(bad), bad);
-});
-
-test('"Set environment variables" has its own event, and only it', () => {
-  const kinds = [{ kind: 'agent.terminated', label: 'An agent is terminated' }, { kind: 'command.starting', label: 'An agent’s command starts' }];
-  assert.deepEqual(kindsFor('set_env', kinds).map(k => k.kind), ['command.starting']);
-  assert.deepEqual(kindsFor('clean_caches', kinds).map(k => k.kind), ['agent.terminated']);
-  assert.deepEqual(kindsFor('command', kinds).map(k => k.kind), ['agent.terminated']);
+test('a project\u2019s lines are its own, and an unset list is empty', () => {
+  const env = { every: 'A=1', projects: [{ projectId: 7, lines: 'A=2\nB=3' }] };
+  assert.equal(linesOf(env, 0), 'A=1');
+  assert.equal(linesOf(env, 7), 'A=2\nB=3');
+  assert.equal(linesOf(env, 8), '');
+  assert.equal(linesOf({ every: '', projects: [] }, 0), '');
 });
 
 test('idle delays parse and print', () => {
@@ -107,4 +99,36 @@ test('a note reloads only a log that is shown, once per burst', () => {
   fire();
   assert.deepEqual([runs, events], [1, 1]);
   assert.equal(live.subscribers(), 0);
+});
+
+test('every action has a label, and the new ones are offered', () => {
+  assert.deepEqual(ACTIONS, ['command', 'clean_caches', 'notify', 'start_agent', 'switch_model', 'message_agent']);
+  assert.ok(ACTIONS.every(a => ACTION_LABEL[a].length > 0));
+  assert.deepEqual(Object.keys(WHO_LABEL), ['event_agent', 'provider_agents', 'move_back']);
+});
+
+test('a model menu value round-trips, and keeps a model name with a bar', () => {
+  assert.equal(modelKey('claude', 'sonnet'), 'claude|sonnet');
+  assert.equal(modelKey('claude', ''), '');
+  assert.deepEqual(splitModelKey('openai|gpt|x'), { provider: 'openai', model: 'gpt|x' });
+  assert.deepEqual(splitModelKey(''), { provider: '', model: '' });
+});
+
+test('a webhook shows its host and never the path that may hold a secret', () => {
+  assert.equal(webhookHost('https://hooks.example.com/services/T0/B0/SECRET'), 'hooks.example.com');
+  assert.equal(webhookHost('not a url'), '');
+});
+
+test('a hook-started agent and a hook’s message carry the hook’s name into the view', async () => {
+  const { viewFromSnapshot } = await import('./backend-view.ts');
+  const base = { workspaceId: 'w', status: 'idle', policy: { access: 'rw', review: 'auto', commit: 'allowed' }, createdAt: '2026-12-21T10:00:00Z' };
+  const view = viewFromSnapshot({
+    seq: 2, workspace: { id: 'w', name: 'W' },
+    agents: [{ ...base, id: 1, title: 'by hand' }, { ...base, id: 2, title: 'by hook', startedByHook: 5, startedByHookName: 'Review it', hookDepth: 1, hookChain: '#1 → hook “Review it”' }],
+    transcript: [{ workspaceId: 'w', seq: 2, agentId: 1, kind: 'agent.message', data: { from: 'owner', body: 'wake up', hookId: 5, hookName: 'Review it', hookDepth: 1 } }],
+  } as any);
+  const hand = view.agents.find(x => x.id === 1)!, hooked = view.agents.find(x => x.id === 2)!;
+  assert.equal(hand.startedByHook, undefined);
+  assert.deepEqual(hooked.startedByHook, { id: 5, name: 'Review it', depth: 1, chain: '#1 → hook “Review it”' });
+  assert.equal(hand.activity?.[0].hook, 'Review it');
 });

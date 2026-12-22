@@ -193,3 +193,27 @@ func TestSnapshotHasNoBoardEvents(t *testing.T) {
 		}
 	}
 }
+
+// A fork takes its source's hook depth and chain, so forking an agent a hook
+// started cannot get out of the loop guard. It is not "started by" the hook.
+func TestForkOfAHookStartedAgentKeepsItsHookDepth(t *testing.T) {
+	s, _, _ := open(t)
+	hook := &agent.HookOrigin{ID: 7, Name: "Follow up", Depth: 2, Chain: "#1 → hook “Follow up”"}
+	a := mustCreate(t, s, agent.CreateRequest{IdempotencyKey: "a", Prompt: "go", Hook: hook})
+	if a.HookDepth != 2 || a.StartedByHook != 7 {
+		t.Fatalf("hook-started agent = %+v", a)
+	}
+	f, err := s.Agents.Fork(agent.ForkRequest{IdempotencyKey: "f", WorkspaceID: ws, SourceID: a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.ForkOf != a.ID || f.HookDepth != 2 || f.HookChain != hook.Chain || f.StartedByHook != 0 || f.StartedByHookName != "" {
+		t.Fatalf("fork = %+v", f)
+	}
+	// A fork of a hand-started agent stays at 0.
+	b := mustCreate(t, s, agent.CreateRequest{IdempotencyKey: "b", Prompt: "go"})
+	g, err := s.Agents.Fork(agent.ForkRequest{IdempotencyKey: "g", WorkspaceID: ws, SourceID: b.ID})
+	if err != nil || g.HookDepth != 0 || g.HookChain != "" {
+		t.Fatalf("fork of a hand-started agent = %+v, %v", g, err)
+	}
+}

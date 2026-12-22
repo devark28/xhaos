@@ -31,6 +31,7 @@ const services = {
   dictation: 'github.com/devark28/xhaos/app/dictation.Service',
   node: 'github.com/devark28/xhaos/app/node.Service',
   hook: 'github.com/devark28/xhaos/app/hook.Service',
+  cmdenv: 'github.com/devark28/xhaos/app/cmdenv.Service',
   classifier: 'github.com/devark28/xhaos/app/classifier.Service',
   schedule: 'github.com/devark28/xhaos/app/schedule.Owner',
   mcpserver: 'github.com/devark28/xhaos/app/mcpserver.Service',

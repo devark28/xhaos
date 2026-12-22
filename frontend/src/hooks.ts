@@ -8,11 +8,19 @@ export interface HookKind { kind: string; label: string; delay?: boolean }
 // ($XHAOS_PROJECT_CACHE/…). requires: only where that file sits beside it.
 // whole: the size limit removes all of it at once, never the folders inside.
 export interface HookCache { path: string; requires?: string; whole?: boolean }
-export interface EnvVar { name: string; value: string }
-export type HookAction = 'command' | 'clean_caches' | 'set_env';
+export type HookAction = 'command' | 'clean_caches' | 'notify' | 'start_agent' | 'switch_model' | 'message_agent';
+// Who a Switch model hook moves: the agent the event is about, every agent of
+// the event's provider, or those a hook moved off it, back to where they were.
+export type SwitchWho = 'event_agent' | 'provider_agents' | 'move_back';
+// What the notify, start_agent and switch_model actions are set to (package hook, Options).
+// Whom a Message an agent hook writes to: the event's agent, its parent, or one agent by number.
+export type MessageTarget = 'event_agent' | 'parent' | 'agent';
+export interface HookOptions {
+  target?: MessageTarget; targetAgent?: number; message?: string; webhookUrl?: string; task?: string; projectId?: number; provider?: string; model?: string; who?: SwitchWho;
+}
 export interface Hook {
   id: number; workspaceId: string; projectId: number; name: string; event: string; afterSecs?: number;
-  action: HookAction; command?: string; env?: EnvVar[]; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
+  action: HookAction; command?: string; options?: HookOptions; enabled: boolean; approved: boolean; scripts?: string[]; changed?: string[]; createdAt: string;
 }
 export interface HookRun {
   id: number; hookId: number; hookName: string; event: string; agentId?: number; projectId?: number;
@@ -21,11 +29,12 @@ export interface HookRun {
 // A workspace's Build caches settings (Settings → Build caches): the cache
 // folders a cleanup may remove, and the size limit of the ones in a project's cache.
 export interface BuildCaches { caches: HookCache[]; buildCapGB: number }
-// variables: what a value of "Set environment variables" may use; refusedEnv: names it refuses.
-export interface HookOverview {
-  hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[];
-  variables: { name: string; meaning: string }[]; refusedEnv: string[];
-}
+export interface HookOverview { hooks: Hook[]; kinds: HookKind[]; settings: BuildCaches; defaultCaches: HookCache[] }
+// Settings → Command environment (package cmdenv): the NAME=value lines every
+// command gets, as typed: for every project, and for single projects.
+export interface CommandEnvironment { every: string; projects: { projectId: number; lines: string }[] }
+export const linesOf = (env: CommandEnvironment, projectId: number) =>
+  projectId === 0 ? env.every : env.projects.find(p => p.projectId === projectId)?.lines ?? '';
 // A page of the run log, newest first (see mergeTop for how a reload joins pages).
 export interface HookRunLog {
   runs: HookRun[]; bytesFreed: number; total: number; matching: number; more: boolean;
@@ -34,7 +43,8 @@ export interface HookRunLog {
 export const RUN_PAGE = 10, RUN_FILTER_FROM = 10;
 
 // A tiny note from the server that a log changed (hook.Notice): never rows.
-export interface HookNotice { workspaceId: string; kind: 'runs' | 'events'; id: number }
+// A notify hook's note carries the line to show (and the agent it is about).
+export interface HookNotice { workspaceId: string; kind: 'runs' | 'events' | 'notify'; id: number; text?: string; agentId?: number }
 
 // mergeTop joins a reloaded first page to the rows the page already holds
 // (newest first, by id): the new ones go on top and the older pages stay where
@@ -63,32 +73,6 @@ export function parseCaches(text: string): HookCache[] {
   return out;
 }
 
-// The variables of a "Set environment variables" hook as text, one NAME=value
-// per line (a value may hold =, and is kept as typed after the first one).
-export const envText = (list: EnvVar[]) => list.map(v => `${v.name}=${v.value}`).join('\n');
-
-// parseEnv reads that text. A line without NAME=value is an error to show,
-// never dropped silently; the server checks the names and values.
-export function parseEnv(text: string): { list: EnvVar[] } | { error: string } {
-  const list: EnvVar[] = [];
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (!line) continue;
-    const eq = line.indexOf('=');
-    const name = eq < 0 ? '' : line.slice(0, eq).trim();
-    if (!name) return { error: `“${line}” should read NAME=value, like MY_CACHE_DIR=$XHAOS_PROJECT_CACHE/mine.` };
-    list.push({ name, value: line.slice(eq + 1).trim() });
-  }
-  return { list };
-}
-
-// The event of a "Set environment variables" hook: evaluated by Xhaos while it
-// builds an agent's command, so it is the only one such a hook has, and no other
-// action can use it.
-export const COMMAND_STARTING = 'command.starting';
-export const kindsFor = (action: HookAction, kinds: HookKind[]) =>
-  kinds.filter(k => (k.kind === COMMAND_STARTING) === (action === 'set_env'));
-
 // capText says a size limit in gigabytes ("20 GB", or "no limit").
 export const capText = (gb: number) => (gb > 0 ? `${gb} GB` : 'no limit');
 
@@ -111,7 +95,29 @@ export function bytesText(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export const ACTION_LABEL: Record<HookAction, string> = { command: 'Run a command', clean_caches: 'Clean build caches', set_env: 'Set environment variables' };
+export const ACTION_LABEL: Record<HookAction, string> = {
+  command: 'Run a command', clean_caches: 'Clean build caches', notify: 'Notify me', start_agent: 'Start an agent', switch_model: 'Switch model', message_agent: 'Message an agent',
+};
+export const TARGET_LABEL: Record<MessageTarget, string> = { event_agent: 'The agent the event is about', parent: 'Its parent', agent: 'An agent by number' };
+export const ACTIONS = Object.keys(ACTION_LABEL) as HookAction[];
+
+export const WHO_LABEL: Record<SwitchWho, string> = {
+  event_agent: 'The agent the event is about',
+  provider_agents: 'Every agent on the event’s provider',
+  move_back: 'Agents a hook moved off the event’s provider, back where they were',
+};
+
+// modelKey is "provider|model", the value of the model menu; '' is none.
+export const modelKey = (provider?: string, model?: string) => (provider && model ? `${provider}|${model}` : '');
+export function splitModelKey(key: string): { provider: string; model: string } {
+  const at = key.indexOf('|');
+  return at < 0 ? { provider: '', model: '' } : { provider: key.slice(0, at), model: key.slice(at + 1) };
+}
+
+// webhookHost is where a webhook goes, without the path that may hold a secret.
+export function webhookHost(url: string): string {
+  try { return new URL(url).host; } catch { return ''; }
+}
 
 // when says what makes a hook run: its event, and for an idle hook, how long.
 export function when(h: Pick<Hook, 'event' | 'afterSecs'>, kinds: HookKind[]): string {

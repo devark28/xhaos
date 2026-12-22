@@ -252,11 +252,14 @@ func (s *Service) Fork(req ForkRequest) (Agent, error) {
 			title = TitleFrom(fmt.Sprintf("Fork of #%d: %s", src.ID, src.Title))
 		}
 
+		// The fork takes the source's hook depth and chain, so forking an agent
+		// a hook started cannot get out of the loop guard (package hook). It is
+		// not "started by" the hook: that stays on the source.
 		now := s.now()
-		res, err := tx.Exec(`INSERT INTO agents (workspace_id, parent_id, title, role, status, provider, model, access, review, commit_policy, created_at, project_id, title_auto, fork_of, fork_seq)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		res, err := tx.Exec(`INSERT INTO agents (workspace_id, parent_id, title, role, status, provider, model, access, review, commit_policy, created_at, project_id, title_auto, fork_of, fork_seq, hook_depth, hook_chain)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
 			req.WorkspaceID, sqlitedb.NullID(parentID), title, req.Role, StatusIdle, provider, model,
-			p.Access, p.Review, p.Commit, sqlitedb.Stamp(now), sqlitedb.NullID(projectID), src.ID, at)
+			p.Access, p.Review, p.Commit, sqlitedb.Stamp(now), sqlitedb.NullID(projectID), src.ID, at, src.HookDepth, src.HookChain)
 		if err != nil {
 			return err
 		}

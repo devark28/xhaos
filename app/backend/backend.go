@@ -14,6 +14,7 @@ import (
 	"github.com/devark28/xhaos/app/btw"
 	"github.com/devark28/xhaos/app/channel"
 	"github.com/devark28/xhaos/app/classifier"
+	"github.com/devark28/xhaos/app/cmdenv"
 	"github.com/devark28/xhaos/app/dictation"
 	"github.com/devark28/xhaos/app/hook"
 	"github.com/devark28/xhaos/app/llm/openai"
@@ -28,6 +29,7 @@ import (
 	"github.com/devark28/xhaos/app/tool"
 	"github.com/devark28/xhaos/app/usage"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -82,6 +84,9 @@ type Options struct {
 	// cannot be added); NodeLive gets nodes' live changes (package node).
 	NodeURL  string
 	NodeLive node.Notifier
+	// HookWebhook calls the webhooks of notify hooks (nil: web.Client, which
+	// refuses local and private addresses). Tests give one that allows them.
+	HookWebhook *http.Client
 	// HookLive hears that a hook run was logged or an event stored (hook.Notice).
 	HookLive hook.Notifier
 	// Classifier is the local command classifier (zero URL: no model; the built-in list still applies).
@@ -133,6 +138,9 @@ type Services struct {
 	Dictation      *dictation.Service
 	Nodes          *node.Service
 	Hooks          *hook.Service
+	// CommandEnv is Settings → Command environment: the variables every
+	// agent command gets.
+	CommandEnv *cmdenv.Service
 	// Timers fire persistent timers (the hooks' "idle for" events; the cron
 	// scheduler can move onto it).
 	Timers *timer.Service
@@ -198,6 +206,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"classifier", classifier.Migrate},
 		{"mcpserver", mcpserver.Migrate},
 		{"timer", timer.Migrate},
+		{"cmdenv", cmdenv.Migrate},
 		{"hook", hook.Migrate},
 		{"limit", limit.Migrate},
 	}
@@ -410,8 +419,16 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	risky.Sandbox = runner.Sandbox
 	catalog.Sandbox = runner.Sandbox
 	hooks.Sandbox = runner.Sandbox
-	runner.CommandEnv = hooks.CommandEnv
+	commandEnv := cmdenv.NewService(db)
+	commandEnv.ProjectCache = runner.Sandbox.ProjectCache
+	runner.CommandEnv = commandEnv.For
 	hooks.Live = opts.HookLive
+	hooks.Actions = agents
+	hooks.Models = hookModels{providers: providers, limits: limits}
+	hooks.BaseURL = opts.NodeURL
+	if hooks.Webhook = opts.HookWebhook; hooks.Webhook == nil {
+		hooks.Webhook = web.Client(false)
+	}
 	runner.OnTool = hooks.OnTool
 	runner.Worktrees = func(ws string, id int64) []string {
 		wt, err := hook.Worktrees(db, ws, id)
@@ -532,6 +549,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		Dictation:     dictation.NewService(db, opts.Dictation),
 		Nodes:         nodes,
 		Hooks:         hook.NewService(db, hooks),
+		CommandEnv:    commandEnv,
 		HookEngine:    hooks,
 		Timers:        timers,
 		NodeHub:       nodeHub,

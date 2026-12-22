@@ -5,6 +5,7 @@ import { onBoardEvent, onBoardNotice, refreshBoards, resyncOpenBoard } from './b
 import { artifactsAreLoaded, onArtifactEvent, refreshArtifacts } from './artifacts.ts';
 import { onNodeNotice, refreshNodes } from './nodes.ts';
 import { hookLive } from './hooklive.ts';
+import { onHookNotice } from './notify.ts';
 import { viewFromSnapshot, applyEvent, applyDelta, applyChannelEvent, channelsFromBackend, prependOlder, setChannelMessages } from '../../backend-view.ts';
 import { ensureQuestionDemo, hasPendingQuestions } from '../../questions.ts';
 import { flatten } from '../../model.ts';
@@ -231,7 +232,7 @@ async function startBackend(connection: Backend, workspaceId: string) {
   // Nodes going online and offline, and their jobs (not stored; see node.Notice).
   connection.events?.On?.(NODE_EVENT_NAME, event => onNodeNotice(event?.data ?? event));
   // A hook run was logged or an event stored: only a section that shows that log hears it.
-  connection.events?.On?.(HOOK_EVENT_NAME, event => hookLive.notice(event?.data ?? event));
+  connection.events?.On?.(HOOK_EVENT_NAME, event => { const n = event?.data ?? event; hookLive.notice(n); onHookNotice(n); });
   // Live reply text: apply at most once per frame while replies stream.
   // Each streamed piece belongs to the reply being written when it arrived;
   // once that reply is saved, pieces still waiting for the next frame are

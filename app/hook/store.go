@@ -11,17 +11,18 @@ import (
 	"time"
 
 	"github.com/devark28/xhaos/app/apperr"
+	"github.com/devark28/xhaos/app/cmdenv"
 	"github.com/devark28/xhaos/app/sqlitedb"
 )
 
 // Actions a hook can run.
 const (
-	ActionCommand     = "command"
-	ActionCleanCaches = "clean_caches"
-	// ActionSetEnv adds environment variables to the agent's commands (see
-	// envhook.go). It runs nothing, so it needs no approval, and its only
-	// event is CommandStarting.
-	ActionSetEnv = "set_env"
+	ActionCommand      = "command"
+	ActionCleanCaches  = "clean_caches"
+	ActionNotify       = "notify"        // tell the owner (see actions.go)
+	ActionStartAgent   = "start_agent"   // start a new agent with a task
+	ActionSwitchModel  = "switch_model"  // move agents to another provider and model
+	ActionMessageAgent = "message_agent" // send an agent a message, as from the owner
 )
 
 // Run statuses.
@@ -29,7 +30,7 @@ const (
 	RunOK      = "ok"
 	RunFailed  = "failed"
 	RunSkipped = "skipped" // nothing to do, or not allowed to run (see Message)
-	RunBlocked = "blocked" // a command hook's script changed since the owner approved it
+	RunBlocked = "blocked" // not run on purpose: a command hook's script changed since the owner approved it, or the loop guard refused an agent
 )
 
 // Hook says: when Event happens (in Project, or anywhere in the workspace),
@@ -46,9 +47,9 @@ type Hook struct {
 	AfterSecs int64  `json:"afterSecs,omitempty"`
 	Action    string `json:"action"`
 	Command   string `json:"command,omitempty"`
-	// Env is what a "Set environment variables" hook adds (see EnvVar).
-	Env     []EnvVar `json:"env,omitempty"`
-	Enabled bool     `json:"enabled"`
+	// Options are the fields of the notify, start_agent and switch_model actions.
+	Options Options `json:"options"`
+	Enabled bool    `json:"enabled"`
 	// Approved: the owner approved this very command (a command hook never
 	// runs otherwise, and its Enabled is false until then). Changing the
 	// command clears it and turns the hook off.
@@ -128,7 +129,8 @@ CREATE TABLE IF NOT EXISTS hooks (
 	after_secs    INTEGER NOT NULL DEFAULT 0,
 	action        TEXT NOT NULL,
 	command       TEXT NOT NULL DEFAULT '',
-	env           TEXT NOT NULL DEFAULT '',
+	options       TEXT NOT NULL DEFAULT '',
+	env           TEXT NOT NULL DEFAULT '', -- no longer read: see migrateEnvHooks
 	enabled       INTEGER NOT NULL DEFAULT 1,
 	approved_hash TEXT NOT NULL DEFAULT '',
 	approved_files TEXT NOT NULL DEFAULT '',
@@ -179,6 +181,17 @@ CREATE TABLE IF NOT EXISTS hook_events (
 	paths        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS hook_events_by_workspace ON hook_events (workspace_id, id);
+CREATE TABLE IF NOT EXISTS hook_moves (
+	workspace_id  TEXT NOT NULL,
+	agent_id      INTEGER NOT NULL,
+	from_provider TEXT NOT NULL,
+	from_model    TEXT NOT NULL,
+	to_provider   TEXT NOT NULL,
+	to_model      TEXT NOT NULL,
+	hook_id       INTEGER NOT NULL,
+	at            TEXT NOT NULL,
+	PRIMARY KEY (workspace_id, agent_id)
+);
 CREATE TABLE IF NOT EXISTS hook_migrations (name TEXT PRIMARY KEY);`
 
 // Migrate creates the tables. Workspaces must exist.
@@ -204,20 +217,30 @@ func Migrate(db *sql.DB) error {
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN approved_files TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
+	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN options TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
 	if _, err := db.Exec(`ALTER TABLE hooks ADD COLUMN env TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
-	return migrateSharedTarget(db, had > 0)
+	if err := migrateSharedTarget(db, had > 0); err != nil {
+		return err
+	}
+	return migrateEnvHooks(db)
 }
 
-// migrateSharedTarget runs once per database. Before "Set environment
-// variables" existed, Xhaos pointed CARGO_TARGET_DIR at a folder in the
+// migrateSharedTarget runs once per database. Before Settings → Command
+// environment existed, Xhaos pointed CARGO_TARGET_DIR at a folder in the
 // project's cache for every command of a workspace whose share_target switch
 // was on (it was on unless the owner turned it off). So that nothing changes
-// for them, each such workspace of an upgraded database gets the equivalent
-// hook and the folder in its cache list (the cap, target_cap_gb, already
-// carries over). A new database gets nothing. It is a hook like any other:
-// deleting it later is the owner's choice, and it does not come back.
+// for them, each such workspace of an upgraded database gets that line in its
+// every-project list and the folder in its cache list (the cap,
+// target_cap_gb, already carries over). A new database gets nothing. The lines
+// are ordinary text: deleting them later is the owner's choice, and they do
+// not come back.
+//
+// 0.2.1 made a hook of it instead; a database that was already migrated then
+// has that hook, and migrateEnvHooks turns it into the same line.
 func migrateSharedTarget(db *sql.DB, upgrade bool) error {
 	const name = "set-env-from-shared-target"
 	var done int
@@ -252,13 +275,11 @@ func migrateSharedTarget(db *sql.DB, upgrade bool) error {
 	}
 	rows.Close()
 	const folder = ProjectCachePrefix + "/cargo-target"
-	envJSON, _ := json.Marshal([]EnvVar{{Name: "CARGO_TARGET_DIR", Value: folder}})
 	for _, o := range all {
 		if o.share == 0 {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO hooks (workspace_id, project_id, name, event, action, env, enabled, created_at) VALUES (?, 0, ?, ?, ?, ?, 1, ?)`,
-			o.ws, "Share one build folder per project", CommandStarting, ActionSetEnv, string(envJSON), sqlitedb.Stamp(time.Now())); err != nil {
+		if err := cmdenv.Append(tx, o.ws, 0, "# Share one build folder per project\nCARGO_TARGET_DIR="+folder); err != nil {
 			return err
 		}
 		list := append([]CachePath(nil), DefaultCaches...)
@@ -268,6 +289,97 @@ func migrateSharedTarget(db *sql.DB, upgrade bool) error {
 		}
 		raw, _ := json.Marshal(append(list, CachePath{Path: folder}))
 		if _, err := tx.Exec(`INSERT INTO hook_settings (workspace_id, caches) VALUES (?, ?) ON CONFLICT (workspace_id) DO UPDATE SET caches = excluded.caches`, o.ws, string(raw)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO hook_migrations (name) VALUES (?)`, name); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateEnvHooks runs once per database. In 0.2.1 the variables every command
+// gets were hooks with the action set_env, on the event command.starting.
+// They are a setting now (package cmdenv), so each such hook becomes lines
+// in the list of its scope (every project, or the project it was limited to)
+// and is deleted: its name as a # comment above its lines; a hook that was
+// off as commented-out lines; a variable a later hook of the same scope set
+// again, commented out as replaced (the later one won before as well). Hooks
+// go in the order they were made. The old column hooks.env is only read here.
+func migrateEnvHooks(db *sql.DB) error {
+	const name = "set-env-hooks-to-command-environment"
+	var done int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM hook_migrations WHERE name = ?`, name).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, workspace_id, project_id, name, enabled, env FROM hooks WHERE action = 'set_env' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type legacy struct {
+		id, project int64
+		ws, name    string
+		on          bool
+		vars        []cmdenv.EnvVar
+	}
+	var hooks []legacy
+	for rows.Next() {
+		var h legacy
+		var on int
+		var raw string
+		if err := rows.Scan(&h.id, &h.ws, &h.project, &h.name, &on, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		h.on = on != 0
+		_ = json.Unmarshal([]byte(raw), &h.vars)
+		hooks = append(hooks, h)
+	}
+	rows.Close()
+	type scope struct {
+		ws      string
+		project int64
+	}
+	lastOn := map[scope]map[string]int64{} // the hook whose line wins, per name
+	for _, h := range hooks {
+		if !h.on {
+			continue
+		}
+		k := scope{h.ws, h.project}
+		if lastOn[k] == nil {
+			lastOn[k] = map[string]int64{}
+		}
+		for _, v := range h.vars {
+			lastOn[k][v.Name] = h.id
+		}
+	}
+	for _, h := range hooks {
+		title := strings.NewReplacer("\n", " ", "\r", " ").Replace(h.name)
+		var b strings.Builder
+		if h.on {
+			b.WriteString("# " + title)
+		} else {
+			b.WriteString("# " + title + " (it was off)")
+		}
+		for _, v := range h.vars {
+			line := v.Name + "=" + v.Value
+			switch {
+			case !h.on:
+				line = "# " + line
+			case lastOn[scope{h.ws, h.project}][v.Name] != h.id:
+				line = "# " + line + "   (replaced by a later hook)"
+			}
+			b.WriteString("\n" + line)
+		}
+		if err := cmdenv.Append(tx, h.ws, h.project, b.String()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM hooks WHERE id = ?`, h.id); err != nil {
 			return err
 		}
 	}
@@ -302,15 +414,15 @@ func approvedFiles(q sqlitedb.Querier, id int64) Fingerprints {
 	return fp
 }
 
-const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, env, enabled, approved_hash, created_at FROM hooks`
+const selectHook = `SELECT id, workspace_id, project_id, name, event, after_secs, action, command, options, enabled, approved_hash, created_at FROM hooks`
 
 func scanHook(r interface{ Scan(...any) error }) (Hook, error) {
 	var h Hook
 	var enabled int
-	var hash, at, env string
-	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &env, &enabled, &hash, &at)
-	if env != "" {
-		_ = json.Unmarshal([]byte(env), &h.Env)
+	var hash, at, options string
+	err := r.Scan(&h.ID, &h.WorkspaceID, &h.ProjectID, &h.Name, &h.Event, &h.AfterSecs, &h.Action, &h.Command, &options, &enabled, &hash, &at)
+	if options != "" {
+		_ = json.Unmarshal([]byte(options), &h.Options)
 	}
 	h.Enabled = enabled != 0
 	h.Approved = h.Action == ActionCommand && hash != "" && hash == hashCommand(h.Command)
@@ -347,9 +459,11 @@ func listHooks(q sqlitedb.Querier, where string, args ...any) ([]Hook, error) {
 }
 
 // hooksFor lists the enabled hooks of the workspace that match an event of
-// this kind in this project.
+// this kind in this project. An event that belongs to no project (a
+// provider's limit) matches every hook of its kind: a hook limited to a
+// project then acts on that project's agents only.
 func hooksFor(q sqlitedb.Querier, ws, kind string, projectID int64) ([]Hook, error) {
-	all, err := listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ?)`, ws, kind, projectID)
+	all, err := listHooks(q, `workspace_id = ? AND event = ? AND enabled = 1 AND (project_id = 0 OR project_id = ? OR ? = 0)`, ws, kind, projectID, projectID)
 	out := all[:0]
 	for _, h := range all {
 		if h.Enabled { // an unapproved command reads as off
