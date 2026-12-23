@@ -14,18 +14,22 @@
     "build": "node scripts/build.mjs",
     "check": "npm run typecheck && node scripts/build.mjs && node --check scripts/dev.mjs",
     "test": "node --test frontend/src/*.test.ts",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "workflows:schema": "node frontend/src/workflows/write-schema.ts"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
     "@excalidraw/excalidraw": "0.18.1",
     "@fontsource/fira-code": "5.3.0",
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@fontsource/inter": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
     "@stylexjs/stylex": "0.19.1",
+    "@xyflow/react": "^13.1.0",
     "immer": "11.1.21",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "yaml": "2.9.1",
     "zustand": "5.0.15"
   },
   "devDependencies": {
@@ -33,6 +37,7 @@
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "ajv": "8.17.1",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },

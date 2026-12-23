@@ -21,6 +21,7 @@ const tabs: { kind: PanelKind; id: string; icon: IconName; label: string; also?:
   { kind: 'boards', id: 'boards', icon: 'board', label: 'Boards' },
   { kind: 'artifacts', id: 'artifacts', icon: 'tray', label: 'Artifacts' },
   { kind: 'memories', id: 'memories', icon: 'memory', label: 'Memories' },
+  { kind: 'workflows', id: 'workflows', icon: 'workflow', label: 'Workflows' },
   { kind: 'nodes', id: 'nodes', icon: 'server', label: 'Nodes' },
   // Configuration you rarely reach for (models, tools and MCP) lives under Settings.
   { kind: 'settings', id: 'settings', icon: 'settings', label: 'Settings', also: ['providers', 'tools'] },
