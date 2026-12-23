@@ -5,13 +5,14 @@ on fixtures (`frontend/src/ui/Workflows.tsx`, Developer mode is not needed: it i
 a tab next to Agents and Draw). The language, its checker and its JSON Schema are
 real and tested (`frontend/src/workflows/`, `docs/workflows.schema.json`); there is
 no engine, no database table and no Go code. Written against `origin/main` at
-`5205448` and the hook actions of PR #28 (`feat/hook-actions`), which are not in
-`main` yet.
+`2d46815`, which has the hook actions (PR #28) and the command environment (PR #27).
+
+> **Naming (owner, 23 Dec 2026):** the middle card is called **When**, no longer "trigger", because "trigger" reads both ways (the cause vs the rule that reacts). An *event* is what happened, a *when* card decides to start or resume a run on it, and an *action* is what to do. The YAML key is `when:` and the event that started a run is `start.…` (it was `trigger.…`). The prototype code, schema, fixtures and screenshots use the new names.
 
 ## 1. The short version
 
 - A **workflow** is a text file (YAML) of three kinds of cards:
-  **events** (what happened), **triggers** (an event plus conditions, or a wait
+  **events** (what happened), **when cards** (an event plus conditions, or a wait
   for an event in the middle of a run) and **actions** (what to do).
 - The **text is the source of truth.** Agents and the supervisor read and write
   it; the owner may too. The **canvas is the human view**: drawn from the text,
@@ -20,7 +21,7 @@ no engine, no database table and no Go code. Written against `origin/main` at
   messages a model can act on.
 - A **run** is one execution. It is stored step by step in the database, so it
   survives a restart, can wait for days, and says where it is and why it stopped.
-- **Hooks become one-step workflows** (one trigger, one action). Settings → Hooks
+- **Hooks become one-step workflows** (one when card, one action). Settings → Hooks
   goes; its Runs log becomes workflow runs. Build caches and Command environment
   stay settings.
 - Everything an agent can not do alone is built in: **long waits**, **steps that
@@ -56,23 +57,23 @@ causing an event); neither embeds the other.
 | Kind | Answers | Has |
 |---|---|---|
 | **Event** | What happened? | A `type` from the event catalog (section 4.3) and its parameters (for example a project, or a provider). It does nothing by itself: it names a kind of event. |
-| **Trigger** | When does this go? | `event:` (an event card), `where:` (a condition), and either starts a run (no `after`) or makes a run wait (`after`, with a `timeout`). |
+| **When** | When does this go? | `event:` (an event card), `where:` (a condition), and either starts a run (no `after`) or makes a run wait (`after`, with a `timeout`). |
 | **Action** | What is done? | A `type` from the action catalog (section 4.4), its `with:` fields, and how it joins and fails (`after`, `join`, `if`, `on_error`, `retries`, `timeout`, `max_visits`). |
 
 Two cards are one idea in the owner’s words ("an event plus conditions") but are
-separate here so one event card can feed several triggers, and so a mid-run wait
-(an event the run waits for) uses the same cards as a start. A wait is a trigger
-with `after:`. The canvas draws the event card above its trigger.
+separate here so one event card can feed several when cards, and so a mid-run wait
+(an event the run waits for) uses the same cards as a start. A wait is a when card
+with `after:`. The canvas draws the event card above its when card.
 
 ### 3.2 A run
 
-A trigger without `after` **starts a run** when an event matches its `where`. The
+A when card without `after` **starts a run** when an event matches its `where`. The
 run then walks the cards: a card runs when everything in its `after` is done (all
 of them, or the first with `join: any`) and its `if` is true. A card whose `if` is
 false is **skipped**, and so is any card that depends only on skipped cards.
 
 ```
-event ──► trigger (starts) ──► action ──► action ─┬─► trigger (waits) ──► action
+event ──► when (starts) ──► action ──► action ─┬─► when (waits) ──► action
                                                   └─► action (if …)
 ```
 
@@ -123,7 +124,7 @@ enabled: true                    # optional; a workflow nobody approved stays of
 vars: { reviewer_model: openai/gpt-6 }   # names for repeated values: ${vars.x}
 limits: { agents: 6, steps: 40, runtime: 12h }
 events:   { <id>: { type: …, <params> } }
-triggers: { <id>: { event: <event id>, where: …, after: …, timeout: … } }
+when: { <id>: { event: <event id>, where: …, after: …, timeout: … } }
 actions:  { <id>: { type: …, after: …, if: …, with: { … } } }
 on_fail: <action id>             # runs when the run fails or is stopped
 ```
@@ -131,23 +132,23 @@ on_fail: <action id>             # runs when the run fails or is stopped
 Card ids are one namespace across the three sections (`^[a-z][a-z0-9_]*$`). Order
 in the file does not matter; the canvas lays cards out from `after`.
 
-### 4.3 Trigger fields
+### 4.3 When fields
 
 | Field | Meaning |
 |---|---|
 | `event`* | The event card this waits for (an id from events:). |
-| `after` | Without it the trigger starts a run. With it, the run waits here once that card is done. |
+| `after` | Without it the when card starts a run. With it, the run waits here once that card is done. |
 | `where` | A condition on the event, e.g. event.agent.id == steps.review.agent. |
 | `timeout` | How long a wait may last before it fails the run. |
 | `on_timeout` | fail (default) or continue. |
 | `until` | count: N waits for N matching events (a join). |
 | `concurrency` | key: one run per key; on_conflict: skip or queue. |
 
-A starting trigger with an agent event and no `where` and no `concurrency` gets a
+A starting when card with an agent event and no `where` and no `concurrency` gets a
 warning: it starts a run for every event.
 
 `concurrency: { key: "${event.agent.id}", on_conflict: skip }` is the guard every
-agent-triggered workflow should have: one run per key at a time; `skip` drops the
+agent-started workflow should have: one run per key at a time; `skip` drops the
 new event, `queue` runs it after. `until: { count: 3 }` is the **join across
 events** (wait for N agents to finish, N matching events).
 
@@ -167,8 +168,9 @@ events** (wait for N agents to finish, N matching events).
 | `provider.limit_reached` | A call was refused for a used-up limit or an empty balance. Once per block. | `provider`, `window` | `provider`, `window`, `resets_at` |
 | `provider.limit_reset` | A window’s reset time came (a timer; also fires after a restart). | `provider`, `window` | `provider`, `window`, `resets_at` |
 | `memory.saved` | An agent saved a private note. | — | `id`, `source` |
-| `time.elapsed` (new) | The given time after the trigger began to wait (or after the run started, as the first trigger of a schedule). A timer row in the database: it survives restarts. | `after`* | `at` |
+| `time.elapsed` (new) | The given time after the when card began to wait (or after the run started, as the first when card of a schedule). A timer row in the database: it survives restarts. | `after`* | `at` |
 | `webhook.received` (new) | An outside program (CI, a deploy tool) POSTs JSON to this workflow’s inbox link. The body is event.body. | `name`* | `body` |
+| `custom.<name>` (new) | An event you name (`custom.deploy_done`), fired by an agent, a script or you with `event_emit` (below). Its payload is free JSON. | `project` | `name`, `data`, `emitted_by`, `project` |
 | `workflow.run_finished` (new) | Another workflow’s run ended. It counts as one level of depth. | `workflow`, `status` | `workflow`, `run`, `status` |
 
 `*` = required. Events marked *(new)* do not exist in `app/hook/event.go` today;
@@ -176,6 +178,47 @@ the rest are the real hook events (the table is the subset a workflow may use;
 `command.starting` stays a setting, section 10). Waits on `time.elapsed`,
 `agent.idle` and `provider.limit_reset` are timers: a row with an absolute
 deadline that survives a restart (the hook engine already does this for idle).
+
+#### Custom events
+
+A workflow can wait for an event nobody had to build into Xhaos: `custom.<name>`.
+
+```yaml
+events:
+  deployed:
+    type: custom.deploy_done
+    project: web
+when:
+  go:
+    event: deployed
+    where: event.data.env == 'prod'
+    concurrency: { key: "${event.data.env}", on_conflict: skip }
+```
+
+- **Who emits.** Anyone who can reach Xhaos: an **agent**, with the MCP tool
+  `event_emit(name, data)`; a **script or CI job**, with the HTTP endpoint
+  `POST /xhaos/events/custom/<name>` (the JSON body is `data`; same sign-in as the
+  rest of `/xhaos/`, no public route); and **you**, from the same endpoint or a button
+  on the event card. `event.emitted_by` says which (`agent` with its id, `mcp`,
+  `http` or `owner`), so a `where` can tell them apart. An agent that emits is
+  inside the loop guard of section 9: the event carries the emitter’s depth and chain.
+- **Name.** `custom.` and then lowercase letters, digits and `_`, starting with a
+  letter, at most 40 characters in all after the dot (`custom.deploy_done`,
+  not `custom.Deploy-Done`). The checker says what is allowed when it is wrong.
+  The `custom.` prefix keeps names from ever colliding with built-in kinds.
+- **Payload.** Free JSON, **at most 16 KB**; larger is refused with an error the
+  emitter sees. It is read as `event.data.…` in a `where` and `start.data.…` later.
+  The checker does not know its shape, so any `event.data.<path>` is accepted; a path
+  that is missing at run time is empty, not an error. The payload is **untrusted
+  input**, like `webhook.received`: it is data to read, never text that runs.
+- **Rate.** At most 60 emits a minute per name; the rest are refused, so a looping
+  script cannot flood the log.
+- **Who reacts.** Only workflows that have an event card of that name; with none, the
+  event is written to the log and nothing runs. It does not cross a project unless a
+  `project:` says so (section 4.9).
+- **`webhook.received` stays.** That is the outside door with its own link and
+  secret (open question 5); `custom.<name>` is the inside one. A tool that needs to
+  call a webhook can still use `webhook.received`.
 
 ### 4.5 Actions
 
@@ -236,13 +279,13 @@ What a card may read:
 
 | Root | Is | Valid in |
 |---|---|---|
-| `event.…` | the event being tested | a **trigger’s `where`** only |
-| `trigger.…` | the event that **started** the run: `trigger.agent.id`, `trigger.git.branch`, … | every action, and a waiting trigger’s `where` |
+| `event.…` | the event being tested | a **when card’s `where`** only |
+| `start.…` | the event that **started** the run: `start.agent.id`, `start.git.branch`, … | every action, and a waiting when card’s `where` |
 | `steps.<id>.…` | what a card before this one produced | after it, never before |
 | `vars.…` | the file’s `vars:` | everywhere |
 | `run.…` | `id`, `visits`, `stopped_because`, `started_at` | everywhere (`stopped_because` is meant for `on_fail`) |
 
-A **wait trigger** hands on its event as `steps.<trigger>.event`
+A **wait (a when card with `after`)** hands on its event as `steps.<when>.event`
 (`steps.review_back.event.result.verdict`). An **agent.start** with a `result:`
 shape forces the agent to end by calling a new `submit_result` tool; the verdict
 arrives as the `result` of its `agent.completed` event, so the card after the wait
@@ -251,28 +294,64 @@ reads a field, not prose.
 The checker rejects, with a message: reading a card that may not have run
 (`steps.x` where `x` is not before this card on every path), an unknown field
 (`steps.test.okay`: "has no ‘okay’. It has: ok, exit_code, output"), an unknown
-function, and `event.` outside a trigger.
+function, and `event.` outside a when card.
 
 **A race the design closes.** An agent can complete between the action that
-starts it and the trigger that waits for it. Events are stored in an event log
+starts it and the when card that waits for it. Events are stored in an event log
 with increasing ids; a wait matches events **after the moment the card it follows
 began**, not after the moment it started waiting. So `review` followed by
 `review_back` can not miss a fast reviewer.
 
 ### 4.8 Waits and joins
 
-- **Wait for an event** (a CI result, a reset, an agent): a trigger with `after`,
+- **Wait for an event** (a CI result, a reset, an agent): a when card with `after`,
   an event card, a `where` that picks *the* event (`event.agent.id ==
   steps.review.agent`), and a **`timeout` that is required** (the checker refuses a
   wait with none). `on_timeout: fail` (default) fails the run; `continue` goes on
-  with `steps.<trigger>.event` empty.
-- **Wait for N** events: `until: { count: N }` on the trigger. For N *agents*
+  with `steps.<when>.event` empty.
+- **Wait for N** events: `until: { count: N }` on the when card. For N *agents*
   (each started by an earlier card) use `until` with a `where` that matches them.
 - **Join** actions: `after: [a, b]` runs when both are done (`join: all`, the
   default) or when the first is (`join: any`). Skipped cards count as done for
   a join, so a branch that did not run does not block it.
 - **Time**: `time.elapsed` waits a fixed time; `agent.idle` and
   `provider.limit_reset` are timers the system already keeps.
+
+### 4.9 Several projects
+
+A workflow belongs to the owner, **not to a project**. An **event** card filters
+by `project:` (a project name; absent means events from every project), and
+`agent.start` takes any `project:`, so one workflow can react in one project and act
+in another:
+
+```yaml
+workflow: cross-review
+name: Review app-a changes in app-b
+events:
+  done:
+    type: agent.completed
+    project: app-a
+when:
+  go:
+    event: done
+    where: event.agent.origin != 'workflow'
+    concurrency: { key: "${event.agent.id}", on_conflict: skip }
+actions:
+  review:
+    type: agent.start
+    after: go
+    with:
+      model: openai/gpt-6
+      project: app-b
+      task: "Review app-a’s change #${start.agent.id}."
+```
+
+An agent started this way is an ordinary agent of project `app-b`, with that
+project’s folder and settings. **Shared worktrees across projects are out of scope**:
+a run does not hand a git worktree from one project to another. The reviewer reads
+the other project’s result through `start.result` and `start.git` (a branch name and
+changed files as text), not through a shared checkout. A fixture of the prototype,
+`cross-review`, adds a custom event to this example.
 
 ## 5. The three workflows
 
@@ -303,7 +382,7 @@ events:
   reviewer_done:
     type: agent.completed
 
-triggers:
+when:
   finished:
     event: worker_done
     where: event.agent.origin != 'workflow'
@@ -316,7 +395,7 @@ triggers:
   fixed:
     event: worker_done
     after: send_back
-    where: event.agent.id == trigger.agent.id
+    where: event.agent.id == start.agent.id
     timeout: 24h
 
 actions:
@@ -326,12 +405,12 @@ actions:
     join: any
     max_visits: 3
     with:
-      title: "Review of #${trigger.agent.id}"
+      title: "Review of #${start.agent.id}"
       model: ${vars.reviewer_model}
-      project: ${trigger.agent.project}
+      project: ${start.agent.project}
       policy: { access: ro, review: manual, commit: blocked }
       task: |
-        Review the work of agent #${trigger.agent.id} on branch ${trigger.git.branch}.
+        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.
         Read the diff only; change nothing. Finish by submitting a verdict.
       result:
         verdict: { enum: [pass, problems] }
@@ -341,7 +420,7 @@ actions:
     after: review_back
     if: steps.review_back.event.result.verdict == 'problems'
     with:
-      to: ${trigger.agent.id}
+      to: ${start.agent.id}
       text: |
         The reviewer found problems. Fix them, then finish again:
         ${steps.review_back.event.result.problems}
@@ -350,13 +429,13 @@ actions:
     after: review_back
     if: steps.review_back.event.result.verdict == 'pass'
     with:
-      message: "#${trigger.agent.id} passed review."
-      link: ${trigger.agent.id}
+      message: "#${start.agent.id} passed review."
+      link: ${start.agent.id}
   tell_stuck:
     type: notify
     with:
-      message: "Review of #${trigger.agent.id} stopped: ${run.stopped_because}"
-      link: ${trigger.agent.id}
+      message: "Review of #${start.agent.id} stopped: ${run.stopped_because}"
+      link: ${start.agent.id}
 
 on_fail: tell_stuck
 ```
@@ -404,14 +483,14 @@ events:
     type: provider.limit_reset
     provider: claude
 
-triggers:
+when:
   limit:
     event: limit_hit
     concurrency: { key: "${event.provider}", on_conflict: skip }
   reset:
     event: limit_reset
     after: failover
-    where: event.provider == trigger.provider
+    where: event.provider == start.provider
     timeout: 8d
 
 actions:
@@ -426,7 +505,7 @@ actions:
     after: failover
     if: steps.failover.count > 0
     with:
-      message: "${trigger.provider} limit reached: ${steps.failover.count} agents moved to ${vars.fallback}."
+      message: "${start.provider} limit reached: ${steps.failover.count} agents moved to ${vars.fallback}."
   restore:
     type: model.restore
     after: reset
@@ -436,7 +515,7 @@ actions:
     type: notify
     after: restore
     with:
-      message: "${trigger.provider} is back: ${steps.restore.count} agents moved home, ${steps.restore.kept} left alone."
+      message: "${start.provider} is back: ${steps.restore.count} agents moved home, ${steps.restore.kept} left alone."
 
   say_stopped:
     type: notify
@@ -478,7 +557,7 @@ events:
     type: webhook.received
     name: ci
 
-triggers:
+when:
   finished:
     event: fix_done
     where: startsWith(event.git.branch, 'fix/')
@@ -497,7 +576,7 @@ actions:
     on_error: continue
     timeout: 25m
     with:
-      in: ${trigger.git.worktree}
+      in: ${start.git.worktree}
       run: |
         go build ./... && go vet ./... && go test ./...
   open_pr:
@@ -506,23 +585,23 @@ actions:
     if: steps.test.ok
     approval: ask
     with:
-      head: ${trigger.git.branch}
-      title: "Fix: ${trigger.agent.title}"
-      body: "Opened by agent #${trigger.agent.id}. Tests passed."
+      head: ${start.git.branch}
+      title: "Fix: ${start.agent.title}"
+      body: "Opened by agent #${start.agent.id}. Tests passed."
       secret: github-token
   tell_failed:
     type: notify
     after: test
     if: "!steps.test.ok"
     with:
-      message: "Tests failed on ${trigger.git.branch}: no PR was opened."
-      link: ${trigger.agent.id}
+      message: "Tests failed on ${start.git.branch}: no PR was opened."
+      link: ${start.agent.id}
   tell_pr:
     type: notify
     after: ci
     with:
       message: "PR ${steps.open_pr.url} is open. CI said: ${steps.ci.event.body.status}."
-      link: ${trigger.agent.id}
+      link: ${start.agent.id}
 ```
 
 - `test` is a command in the agent’s worktree. `on_error: continue` turns a
@@ -543,13 +622,13 @@ Things the first draft of the language did not have, found by writing these thre
 1. A loop needs a **second `after` on the entry card with `join: any`**, and a hard
    `max_visits`. Without a bound rule, the review loop is an infinite loop.
 2. A wait must be able to name *its* event (`steps.review.agent`), so `where` on a
-   waiting trigger reads earlier steps.
+   waiting when card reads earlier steps.
 3. A failing command must be a **value** (`ok`), not always a failure.
 4. The **race** between starting an agent and waiting for it (section 4.7).
 5. `model.restore` needs a **ledger**, not the output of the run, because a run may
    be stopped between the two.
 6. `on_fail` needs to be a card: the owner must hear about a failed or stopped run.
-7. A starting trigger needs a **concurrency key**, or every `agent.completed` starts
+7. A starting when card needs a **concurrency key**, or every `agent.completed` starts
    a run (the checker warns).
 8. An action that touches the outside world needs **approval as part of its type**
    (`command`, `github.pull_request`), not an optional setting.
@@ -559,7 +638,7 @@ Things the first draft of the language did not have, found by writing these thre
 The canvas is a view of the text. Two directions only:
 
 - **Text → canvas.** Nodes and edges are rebuilt from the text on every change
-  (`workflows/graph.ts`): a card is below the cards in its `after`, a trigger below
+  (`workflows/graph.ts`): a card is below the cards in its `after`, a when card below
   its event card, branches are side by side, the `on_fail` card is last and labelled.
   An edge that returns to a card still being walked is a **dashed back edge** (a
   loop). There is no stored layout, so there is nothing to drift from the text and
@@ -595,46 +674,34 @@ word and a mark, red only for *failed*), with its visit count (`×2`).
 ### 6.2 Colour and icons
 
 The cards use the accent (violet; it follows Settings) and greys, and nothing else.
-Kinds and types are told apart by **shape**: a small icon per kind (event, trigger,
+Kinds and types are told apart by **shape**: a small icon per kind (event, when,
 action) and per type (`agent.start`, `command`, `notify`…), plus the kind word in
 small capitals. Colour is kept only where it means something: *failed* is red, used
 on the status word and mark, not on whole cards. The icons in the prototype are
 **placeholders** (`workflows/icons.ts`, one function `iconFor(kind, type)`); the real
 set (almost sharp, the bare minimum of rounding) replaces that one file.
 
-### 6.3 React Flow or our own canvas
+### 6.3 The canvas is React Flow
 
-Both were built behind one switch (the *React Flow / Own* control above the canvas,
-for this comparison only), drawing the same card face from the same text.
+The prototype first drew the same card face on two canvases, React Flow
+(`@xyflow/react` + dagre) and our own (rows + SVG), behind a switch for the owner to
+compare. **The owner picked React Flow, and the own canvas and the switch are deleted**
+(`layout.ts`, `WorkflowCanvasOwn.tsx`, the engine setting in the store and the
+switch in the tab).
 
-| | React Flow (`@xyflow/react` + dagre) | Own (rows + SVG) |
-|---|---|---|
-| Our code | `graph.ts` 82 + `WorkflowCanvas.tsx` 121 = **203 lines** | `layout.ts` 61 + `WorkflowCanvasOwn.tsx` 152 = **213 lines** |
-| Pan, zoom, controls | built in | ours (wheel, pinch, buttons, fit) |
-| Layout | dagre: any shape, branches side by side, back edges | rows: one column of rows, branches side by side |
-| Edges | routed around cards, arrowheads, dashed loops | curved SVG, drawn by us |
-| Size | about 950 KB unpacked; the Workflows chunk is about 300 KB with it (loaded only when the tab opens) | none |
-| Smooth on 66 cards | 16.7 ms median, p95 16.7 ms while panning and zooming | the same |
-| Looks | close; its edges are tidier at joins and loops | close; softer curves |
-| Ongoing cost | upgrades, its CSS variables, its quirks | every browser, touch and wheel quirk is ours |
+What the comparison found, for the record: the code we own was about the same size
+(React Flow 203 lines, ours 213), and on a 66-card workflow both held 60 frames a
+second while dragging and zooming (median frame 16.7 ms, 95th percentile 16.7 ms,
+headless Chromium on this machine), so smoothness was not the reason. React Flow
+gives pan, zoom, controls, edge routing and touch handling that we would otherwise
+write and keep working in every browser; with it the code that is ours is the
+*graph*, not the engine. The cost is a dependency to keep updated (MIT, widely used)
+and a Workflows chunk of about 300 KB, loaded only when the tab opens.
 
-Measured in headless Chromium on a 66-card workflow (16 rounds of three checks and a
-join): both stay at **60 frames a second** while dragging and zooming (median frame
-16.7 ms, 95th percentile 16.7 ms, worst frame 33 ms once each). So smoothness is
-**not a reason to pick either**; both draw every card as DOM (66 cards in the page), and 66 is nowhere near
-where that hurts. React Flow can paint only what is in view (an option, off here) and
-has a minimap and keyboard handling we would otherwise write. What we own is about the same amount
-either way, but with React Flow it is the *graph* (which is the part that is ours),
-and with the own canvas it is the *engine* (which is not).
-
-**Pick: React Flow.** It looks as good, it holds 60 fps with the same code size, and it
-spares us the engine: pointer and touch handling, zoom around the cursor, controls,
-edge routing, virtualisation if workflows ever get large. The rule that the text is
-the truth is kept by how we use it: nodes and edges are rebuilt from the text,
-dragging and connecting are switched off, only the viewport is kept. dagre is the layout. The own canvas stays in the branch until the owner has looked
-at both, then goes: `layout.ts`, `WorkflowCanvasOwn.tsx` and the switch are deleted
-together; nothing else depends on them. Cost to accept: a dependency to keep
-updated (MIT, widely used) and a larger chunk, loaded only when Workflows opens.
+The rule that the text is the truth is kept by how we use it: nodes and edges are
+rebuilt from the text, dragging and connecting are switched off, only the viewport
+is kept. dagre is the layout. React Flow can paint only what is in view (an option,
+off here, for the day workflows get large).
 
 ## 7. Runs: the record
 
@@ -710,7 +777,7 @@ runs, so the bound is **per run and per workflow**:
 - `max_visits` on a card (the loop bound, required on any loop).
 - `runs_per_hour`, `concurrent`: counted per workflow; over the limit the start is
   refused and logged. These are the hook engine’s hourly caps, kept as defaults.
-- `concurrency` key on the trigger: one run per key.
+- `concurrency` key on the when card: one run per key.
 - Workflow agents have `origin: workflow` and can be excluded with `where` (the
   review loop does). The hook flag `started_by_hook` becomes `origin: workflow`.
 - Defaults are conservative and a model **may only lower** them in text it writes;
@@ -727,7 +794,8 @@ are made changes. The generalisation:
   stable fields per kind (the `event.…` columns of the table in 4.4).
 - The agent payload gains `git` (branch, worktree, head, changed files) and
   `result` (from `submit_result`) because workflows need both.
-- New kinds: `time.elapsed`, `webhook.received`, `workflow.run_finished`. Others
+- New kinds: `time.elapsed`, `webhook.received`, `workflow.run_finished`, and the
+  open namespace `custom.<name>` (section 4.4). Others
   (a PR merged, a file changed) are added the same way: one entry in the catalog,
   and they appear in the schema, the checker and the card inspector.
 - `command.starting` is **not** a workflow event. It is synchronous (it answers
@@ -738,7 +806,7 @@ are made changes. The generalisation:
 
 ## 11. Hooks become workflows
 
-A hook is a one-step workflow: one event, one trigger, one action.
+A hook is a one-step workflow: one event, one when card, one action.
 
 | Hook today | Workflow after |
 |---|---|
@@ -755,37 +823,19 @@ A hook is a one-step workflow: one event, one trigger, one action.
 | the hook’s depth/hour guard | `limits` with the same defaults |
 | Settings → Build caches | **stays a setting** (the `clean_caches` action still reads it) |
 
-A migrated hook gets `migrated_from: hook:<id>`, a trigger with
+A hook written as a workflow has a when card with
 `concurrency: { key: "${event.agent.id}", on_conflict: queue }` to keep today’s
-"every event runs" meaning, and is listed with "was a hook" in the list.
-`workflow: hook-clean-old-worktrees
-name: Clean caches when an agent rests
-description: Was the hook “Clean caches after a day”.
-migrated_from: hook:3
-events:
-  rested:
-    type: agent.idle
-    after: 24h
-triggers:
-  rested_agent:
-    event: rested
-    concurrency: { key: "${event.agent.id}", on_conflict: skip }
-actions:
-  clean:
-    type: clean_caches
-    after: rested_agent
-`-style examples (the two fixtures in the prototype):
+"every event runs" meaning. The two hooks of the prototype, as plain workflows:
 
 ```yaml
 workflow: hook-clean-old-worktrees
 name: Clean caches when an agent rests
-description: Was the hook “Clean caches after a day”.
-migrated_from: hook:3
+description: Clean caches after a day.
 events:
   rested:
     type: agent.idle
     after: 24h
-triggers:
+when:
   rested_agent:
     event: rested
     concurrency: { key: "${event.agent.id}", on_conflict: skip }
@@ -795,22 +845,38 @@ actions:
     after: rested_agent
 ```
 
-**Runs.** `hook_runs` rows become `workflow_runs` with one `workflow_steps` row each
-(action, status, message → `note`, `bytes_freed` → `output_json.freed`, `millis`).
-The Runs log (newest 1000, status and hook filters) becomes the Runs tab; its
-filter by hook is the list’s filter by workflow. The agents’ `hook_depth`,
-`hook_chain`, `started_by_hook` columns map to `depth`, `chain`, `origin`.
+```yaml
+workflow: hook-tell-me-when-done
+name: Notify me when an agent finishes
+events:
+  finished_event:
+    type: agent.completed
+    project: xhaos
+when:
+  finished:
+    event: finished_event
+    concurrency: { key: "${event.agent.id}", on_conflict: queue }
+actions:
+  tell:
+    type: notify
+    after: finished
+    with:
+      message: "${start.agent.title} finished."
+      link: ${start.agent.id}
+```
 
-**Steps of the migration** (one release, reversible):
-1. Add the workflow tables and the Workflows tab; hooks still run, in the old engine.
-2. A one-time, idempotent migration (in a transaction, marked in `prefs`) writes a
-   workflow per hook and its runs. The old tables are kept read-only.
-3. The engine for workflows takes over the events; the hook engine is switched off.
-4. Settings → Hooks is replaced by a link "Hooks are workflows now → Workflows";
-   Build caches and Command environment keep their sections.
-5. One release later the old tables are dropped.
-Doing steps 2–3 without waits in the engine is possible: single-step workflows
-need none (section 12).
+**There is no migration.** No code converts hooks, and workflows carry no
+`migrated_from`. When the engine ships, **the owner re-enters each hook by hand**
+as a one-step workflow (writing the YAML above, or asking an agent to write the draft
+and enabling it). Then **Settings → Hooks is removed**; Build caches and Command
+environment keep their sections. Old `hook_runs` stay readable in the database until
+a release drops them; they are not copied into `workflow_runs`.
+
+A new workflow’s runs are `workflow_runs` rows with one `workflow_steps` row each
+(action, status, message → `note`, `bytes_freed` → `output_json.freed`, `millis`),
+and the Runs tab replaces the hook Runs log (newest 1000, status and workflow
+filters). The agents’ `hook_depth`, `hook_chain`, `started_by_hook` columns are
+replaced by `depth`, `chain`, `origin` for workflows.
 
 ## 12. What to build first
 
@@ -821,10 +887,10 @@ The order is chosen so each step ships something and the next one needs it.
    fixture set run by both (open question 1). Store `workflows` (text, hash,
    enabled, approval). MCP tools `workflow_list/get/save(draft)/check`: agents
    write drafts; only the owner enables.
-2. **Engine core and the hooks migration.** One-step workflows with `where`,
-   `concurrency`, `if`, `notify`, `command`, `clean_caches`; the run and step
-   tables; the Runs tab. Migrate hooks. *This ships the tab and removes Settings →
-   Hooks, with no new engine ideas.*
+2. **Engine core.** One-step workflows with `where`, `concurrency`, `if`,
+   `notify`, `command`, `clean_caches`; the run and step tables; the Runs tab. The
+   owner re-enters the hooks by hand as workflows, then Settings → Hooks is removed.
+   *This ships the tab with no new engine ideas.*
 3. **Waits.** `workflow_waits`, timers, `since_event_id` matching, restart recovery;
    `agent.idle` and `time.elapsed` first (no new event source).
 4. **Fresh agents and results.** `agent.start` with `origin: workflow`,
@@ -832,7 +898,8 @@ The order is chosen so each step ships something and the next one needs it.
    loop**.
 5. **Provider moves.** `model.switch`/`model.restore` and the moves ledger. This
    unlocks **limit failover**.
-6. **Outside.** `webhook.received` inbox links, `github.pull_request` with the
+6. **Outside.** `webhook.received` inbox links, `custom.<name>` with the MCP tool
+   `event_emit` and its HTTP endpoint, `github.pull_request` with the
    Questions approval. This unlocks the **fix pipeline**.
 7. **Canvas editing** against the real store (the prototype is already read/write
    on fixtures); run-on-canvas from stored steps.
@@ -868,8 +935,12 @@ text edits; `ajv` is a dev dependency used by tests only.
 8. **`queue` semantics** of `concurrency` (how deep, what when disabled).
 9. **Phones.** The canvas works (single column); editing text on a phone is poor.
    Perhaps a phone edits parameters only.
-10. **Several projects.** `project:` on events filters by name; a workflow that spans
-    projects (fix in A, test in B) is not designed.
+10. **Several projects.** Decided (owner, 23 Dec 2026): a workflow is not tied to a
+    project. Events filter by `project:` (absent: every project) and `agent.start`
+    takes any `project:` (section 4.9). Still open: whether the checker should warn
+    when a `project:` names no known project, and what the list shows for a workflow
+    that touches several (one badge per project?). Shared worktrees across
+    projects are out of scope.
 11. **Versioning.** Runs pin a hash, so editing is safe; do we keep old texts (for
     "why did this run do that")? Cheap: store a row per hash.
 12. **Agents writing workflows.** The MCP tool saves a draft only. Should a draft be
@@ -882,13 +953,12 @@ Agents and Draw; it shows on phones too). The tab opens the **Workflows panel** 
 right and the open workflow in the main panel.
 
 - **List** (right panel; the first screen on a phone): the five fixture workflows
-  (three real, two migrated hooks) and the large one (66 cards, only for the canvas
-  comparison), with run counts and the latest status, and recent runs.
+  (three real, two hooks written as workflows, one across two projects with a custom
+  event) and the large one (66 cards, to see how the canvas copes), with run counts and the latest status, and recent runs.
   *New workflow* makes a blank one (off). The **⋯ menu** on a row does everything in
   section 6.1; Duplicate, Rename, Delete and the enable switch change the texts held
   in memory (nothing is stored: a reload returns to the fixtures).
-- **Canvas** (main panel): the workflow drawn from its text, with React Flow; the
-  *React Flow / Own* switch shows the other canvas. Click a card.
+- **Canvas** (main panel): the workflow drawn from its text, with React Flow. Click a card.
 - **Card parameters**: type, help, one field per parameter (enums are selects), what
   later cards can read, the checker’s problems for the card; each change edits the
   text. *Delete this card* removes it from the text.
@@ -900,26 +970,27 @@ right and the open workflow in the main panel.
 
 Screenshots (light and dark × desktop 1280×900 and phone 390×844, named
 `{light,dark}-{desktop,mobile}-<n>-<name>.png`): `1-list`, `1b-actions-menu`,
-`2-canvas`, `2b-canvas-own`, `3-card-parameters`, `3b-trigger-parameters` (desktop),
+`2-canvas`, `3-card-parameters`, `3b-when-parameters` (desktop),
 `4-text`, `5-run-history`, `6-run-on-canvas`, `7-failed-run`, `8-limit-failover`,
-`9-fix-pipeline`, `10-problems`, `11-large-react-flow`, `11b-large-own`,
-`12-hook-as-workflow`, `13-delete-confirm`.
+`9-fix-pipeline`, `10-problems`, `11-large-react-flow`,
+`12-hook-as-workflow`, `13-delete-confirm`, `14-cross-project`.
 
 Verified by tests (`frontend/src/workflows.test.ts`): the schema file matches the
-catalog; the workflows and the two migrated hooks pass both the checker and the JSON
+catalog; the workflows, the two hooks and the cross-project one pass both the checker and the JSON
 Schema; every fixture run refers to real cards; the graph (a card below the cards it
 waits for, branches side by side, a loop as a back edge) and that the same text always
 gives the same graph; every type has a placeholder icon; the list actions (duplicate,
 rename, disable, delete) change the texts and a copy starts off; a canvas edit
-changes one value and keeps the text; the checker catches an unbounded loop, a wait
+changes one value and keeps the text; a custom event name is checked by pattern (and the JSON
+Schema agrees), an event card filters by project and `agent.start` takes another; the checker catches an unbounded loop, a wait
 without a timeout, a read of a card that may not have run, unknown types and fields,
 aliases, unknown keys and syntax errors. Verified in a browser (throwaway server):
 every screen in both themes on desktop and phone with no horizontal overflow outside
 the canvas; the ⋯ menu, duplicate and delete (with its confirm) work; a canvas edit
-appears in the text; the 66-card frame times above.
+appears in the text; the 66-card frame times in 6.3 (before the own canvas was deleted).
 
-**Not built or verified:** any engine, database table, Go code, the hooks migration,
-the MCP tools, `submit_result`, the expression *evaluator* (the checker only checks
+**Not built or verified:** any engine, database table, Go code, the MCP tools
+(including `event_emit`) and its HTTP endpoint (both are design only), `submit_result`, the expression *evaluator* (the checker only checks
 references), real runs (the run data is made up), the real icons (placeholders),
 keyboard-only use of the canvas, and a screen reader pass. Frame times are from
 headless Chromium on this machine, not a phone.
