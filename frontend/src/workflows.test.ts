@@ -98,16 +98,59 @@ test('an action nothing leads to is an error, an unneeded trigger filter is a wa
   assert.ok(noWhere.problems.some(p => p.level === 'warning' && /every agent.completed/.test(p.message)));
 });
 
-test('the canvas puts a card in the row after the cards it waits for, and a loop is a back edge', async () => {
-  const { layoutOf } = await import('./workflows/layout.ts');
-  const layout = layoutOf(parseWorkflow(reviewLoop).workflow!);
-  const rows = layout.rows.map(r => r.cells.map(c => c.card.id));
-  assert.deepEqual(rows, [['finished'], ['review'], ['review_back'], ['send_back', 'tell_owner'], ['fixed'], ['tell_stuck']]);
-  assert.equal(layout.rows.at(-1)!.failure, true);
-  assert.equal(layout.rows[2].cells[0].event?.id, 'reviewer_done');
-  assert.deepEqual(layout.edges.filter(e => e.back).map(e => `${e.from}>${e.to}`), ['fixed>review']);
-  const pipeline = layoutOf(parseWorkflow(fixPipeline).workflow!).rows.map(r => r.cells.map(c => c.card.id));
-  assert.deepEqual(pipeline, [['finished'], ['test'], ['open_pr', 'tell_failed'], ['ci'], ['tell_pr']]);
+test('the graph puts a card below the cards it waits for, branches side by side, and a loop is a back edge', async () => {
+  const { graphOf, NODE_W } = await import('./workflows/graph.ts');
+  const g = graphOf(parseWorkflow(reviewLoop).workflow!);
+  const at = (id: string) => g.nodes.find(n => n.id === id)!;
+  assert.ok(at('review').y > at('finished').y && at('review_back').y > at('review').y && at('send_back').y > at('review_back').y);
+  assert.equal(at('send_back').y, at('tell_owner').y, 'a branch is a second node on the same level, not a longer column');
+  assert.ok(Math.abs(at('send_back').x - at('tell_owner').x) >= NODE_W);
+  assert.deepEqual(g.edges.filter(e => e.back).map(e => `${e.from}>${e.to}`), ['fixed>review']);
+  assert.equal(at('tell_stuck').failure, true);
+  assert.ok(at('tell_stuck').y > Math.max(...g.nodes.filter(n => !n.failure).map(n => n.y)));
+  // An event is drawn once for each trigger that listens to it, so no edge has to cross the page.
+  assert.deepEqual(g.nodes.filter(n => n.card.id === 'worker_done').map(n => n.id).sort(), ['worker_done@finished', 'worker_done@fixed']);
+  assert.ok(g.edges.some(e => e.kind === 'event' && e.from === 'reviewer_done@review_back' && e.to === 'review_back'));
+  for (const n of g.nodes) assert.ok(n.x >= 0 && n.y >= 0 && n.x + NODE_W <= g.width, n.id);
+  const pipeline = graphOf(parseWorkflow(fixPipeline).workflow!);
+  const y = (id: string) => pipeline.nodes.find(n => n.id === id)!.y;
+  assert.ok(y('finished') < y('test') && y('test') < y('open_pr') && y('open_pr') < y('ci') && y('ci') < y('tell_pr'));
+  assert.equal(y('open_pr'), y('tell_failed'));
+});
+
+test('the graph is the same for the same text: nothing is stored on the canvas', async () => {
+  const { graphOf } = await import('./workflows/graph.ts');
+  const a = graphOf(parseWorkflow(reviewLoop).workflow!), b = graphOf(parseWorkflow(reviewLoop + '\n# a comment\n').workflow!);
+  assert.deepEqual(a, b);
+});
+
+test('every event and action type has a placeholder icon, and the kinds do', async () => {
+  const { typeIcons, kindIcons, iconFor } = await import('./workflows/icons.ts');
+  const { allTypes } = await import('./workflows/catalog.ts');
+  for (const t of allTypes) assert.ok(typeIcons[t.type], `no icon for ${t.type}`);
+  assert.deepEqual(Object.keys(kindIcons).sort(), ['action', 'event', 'trigger']);
+  assert.notEqual(iconFor('event'), iconFor('action'));
+});
+
+test('the list: duplicate, rename, disable and delete change the texts, and a copy starts off', async () => {
+  const { useWorkflows } = await import('./workflows/store.ts');
+  const st = () => useWorkflows.getState();
+  const copy = st().duplicate('fix-pipeline');
+  assert.equal(copy, 'fix-pipeline-copy');
+  const parsed = parseWorkflow(st().draft[copy]);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.workflow!.id, copy);
+  assert.equal(parsed.workflow!.name, 'Fix pipeline (copy)');
+  assert.equal(parsed.workflow!.enabled, false);
+  assert.equal(st().duplicate('fix-pipeline'), 'fix-pipeline-copy-2');
+  st().rename(copy, 'Mine');
+  assert.equal(parseWorkflow(st().saved[copy]).workflow!.name, 'Mine');
+  st().setEnabled(copy, true);
+  assert.equal(parseWorkflow(st().saved[copy]).workflow!.enabled, true);
+  const made = st().create();
+  assert.equal(parseWorkflow(st().draft[made]).ok, true, parseWorkflow(st().draft[made]).problems.map(p => p.message).join('; '));
+  for (const id of [copy, 'fix-pipeline-copy-2', made]) st().remove(id);
+  assert.deepEqual(st().order, fixtures.map(f => f.id));
 });
 
 test('an edit on the canvas changes one value in the text and keeps the rest', async () => {

@@ -361,10 +361,13 @@ const hookRuns = (id: string, rows: [string, string, string, string][]): Run[] =
   steps: [{ card: id === 'hook-tell-me-when-done' ? 'tell' : 'clean', visit: 1, status: 'done', at, ms: 20 + i, note }],
 }));
 
+import { largeWorkflow } from './large.ts';
+export const largeText = largeWorkflow();
 export const fixtures: WorkflowFixture[] = [
   { id: 'review-loop', text: reviewLoop, runs: reviewRuns },
   { id: 'limit-failover', text: limitFailover, runs: failoverRuns },
   { id: 'fix-pipeline', text: fixPipeline, runs: pipelineRuns },
   { id: 'hook-clean-old-worktrees', text: migratedClean, runs: hookRuns('hook-clean-old-worktrees', [['r-1041', '2026-12-21T10:00:00Z', 'Freed 1.3 GB in 2 worktrees.', 'Agent #188 has rested 24h'], ['r-1033', '2026-12-20T07:30:00Z', 'Freed 220 MB in 1 worktree.', 'Agent #201 has rested 24h']]) },
   { id: 'hook-tell-me-when-done', text: migratedNotify, runs: hookRuns('hook-tell-me-when-done', [['r-1046', '2026-12-21T13:50:00Z', 'Notified you.', 'Agent #352 completed'], ['r-1043', '2026-12-21T11:44:00Z', 'Notified you.', 'Agent #347 completed']]) },
+  { id: 'release-train', text: largeText, runs: [] },
 ];
