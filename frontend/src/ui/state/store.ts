@@ -17,7 +17,7 @@ enableMapSet();
 
 export type Layout = 'grid' | 'three' | 'list';
 export type Mode = 'message' | 'draw' | 'workflows';
-export type PanelKind = 'questions' | 'files' | 'memories' | 'channels' | 'boards' | 'providers' | 'history' | 'status' | 'help' | 'settings' | 'tools' | 'layout' | 'btw' | 'nodes' | 'supervisor' | 'artifacts';
+export type PanelKind = 'questions' | 'files' | 'memories' | 'channels' | 'boards' | 'providers' | 'history' | 'status' | 'help' | 'settings' | 'tools' | 'layout' | 'btw' | 'nodes' | 'workflows' | 'supervisor' | 'artifacts';
 export interface Panel { kind: PanelKind; section?: string; editId?: string; channelId?: string; agentId?: number; message?: string; testing?: string; loading?: boolean }
 export type Btw = { question: string; pending?: boolean; answer?: string; error?: string };
 export type SlashCommand = [name: string, description: string, usage: string];

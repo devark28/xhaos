@@ -18,7 +18,10 @@ export function showAgentsView() { update(s => { s.mobileView = 'agents'; }); }
 export function showMessageComposer() { update(s => { s.mode = 'message'; }); selectPanel('supervisor'); }
 // showAgents is the work column's Agents switch: back from Draw or Workflows.
 export function showAgents() { update(s => { s.mode = 'message'; }); }
-export function showWorkflows() { update(s => { s.mode = 'workflows'; }); }
+// Workflows: the list is the side panel, the open workflow takes the work column. A phone shows one at a time:
+// the list first; opening a workflow (showWorkflowPage) switches to its page.
+export function showWorkflows() { update(s => { s.mode = 'workflows'; s.panel = { kind: 'workflows' }; if (isNarrow()) s.mobileView = 'panel'; }); }
+export function showWorkflowPage() { update(s => { s.mode = 'workflows'; if (isNarrow()) s.mobileView = 'agents'; }); }
 export function showDraw() { update(s => { s.mode = 'draw'; if (s.boardId !== null) delete s.boardChanges[s.boardId]; }); }
 // selectPanel shows a tab's panel in the side panel (which is always open).
 // Settings also refreshes the MCP server count it shows.
@@ -29,6 +32,7 @@ export function selectPanel(kind: PanelKind) {
   else if (kind === 'files') showFiles();
   else if (kind === 'settings') { openPanel('settings'); if (connected()) refreshMcp(); }
   else if (kind === 'providers') showProviders();
+  else if (kind === 'workflows') showWorkflows();
   else if (kind === 'nodes') { openPanel('nodes'); void refreshNodes(); }
   else openPanel(kind);
 }

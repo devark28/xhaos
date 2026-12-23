@@ -1,102 +1,57 @@
-// The Workflows tab (PROTOTYPE, on fixtures: nothing here runs or is saved).
+// The Workflows page (main panel; PROTOTYPE, on fixtures: nothing here runs or
+// is saved). The list of workflows is in the side panel (WorkflowList.tsx).
 //
 // The text is the source of truth. This page reads it with the checker in
-// workflows/model.ts, draws it as a canvas of cards, and writes every edit
-// back into the text (workflows/edit.ts). The list, the card's parameters, the
-// text beside the canvas and a run's history all read the same parsed text.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+// workflows/model.ts, draws it as a graph (WorkflowCanvas.tsx), and writes
+// every edit back into the text (workflows/edit.ts). The canvas, the card's
+// parameters, the text beside the canvas and a run's history all read the
+// same parsed text.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { parse, stringify } from 'yaml';
 import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { useNarrow } from './narrow.ts';
+import { Canvas as CanvasFlow, type CardState } from './WorkflowCanvas.tsx';
+import { CanvasOwn } from './WorkflowCanvasOwn.tsx';
+import { Dot, WfIcon, runLength, runsOf, statusWord, took, when } from './WorkflowBits.tsx';
+import { openPanel } from './state/panels.ts';
 import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
-import { fixtures, type Run, type RunStatus, type StepRecord, type StepStatus } from '../workflows/fixtures.ts';
-import { layoutOf, type Edge } from '../workflows/layout.ts';
-import { badgesOf, kindLabel, parseWorkflow, summaryOf, toList, typeLabel, type Card, type Parsed } from '../workflows/model.ts';
-import { paramsOf, pathOf, removeCard, setField, setRoot } from '../workflows/edit.ts';
-import { edited, useWorkflows, type Tab } from '../workflows/store.ts';
+import type { Run, StepRecord } from '../workflows/fixtures.ts';
+import { kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
+import { paramsOf, pathOf, removeCard, setField } from '../workflows/edit.ts';
+import { edited, useWorkflows, type Engine, type Tab } from '../workflows/store.ts';
 
-// ---- small helpers ---------------------------------------------------------
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// Fixed (UTC) so the fixtures read the same everywhere; the real page would use the appearance setting.
-export function when(iso: string) { const d = new Date(iso); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; }
-export function took(ms: number) {
-  const s = Math.round(ms / 1000);
-  if (s < 1) return `${ms} ms`;
-  if (s < 90) return `${s} s`;
-  const m = Math.round(s / 60);
-  if (m < 90) return `${m} min`;
-  const h = Math.floor(m / 60);
-  return `${h} h ${m % 60} min`;
-}
-const runLength = (r: Run) => (r.endedAt ? took(Date.parse(r.endedAt) - Date.parse(r.startedAt)) : '');
-const allRuns = fixtures.flatMap(f => f.runs.map(r => ({ run: r, workflow: f.id }))).sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt));
-const runsOf = (id: string) => fixtures.find(f => f.id === id)?.runs ?? [];
-const statusWord: Record<RunStatus | StepStatus, string> = { running: 'running', waiting: 'waiting', succeeded: 'succeeded', failed: 'failed', stopped: 'stopped', done: 'done', skipped: 'skipped', pending: 'not yet' };
-
-function Dot({ status }: { status: RunStatus | StepStatus }) {
-  return <span role="img" aria-label={statusWord[status]} title={statusWord[status]} data-run-status={status} {...stylex.props(s.dot, dotColor[status])} />;
-}
-
-// ---- the tab ---------------------------------------------------------------
+// ---- the page ----------------------------------------------------------------
 export default function Workflows() {
   const narrow = useNarrow();
   const selected = useWorkflows(w => w.selected);
+  const order = useWorkflows(w => w.order);
   const open = useWorkflows(w => w.open);
-  useEffect(() => { if (!narrow && !selected) open(fixtures[0].id); }, [narrow, selected, open]);
+  useEffect(() => { if (!narrow && !selected && order.length) open(order[0]); }, [narrow, selected, order, open]);
   return (
     <div id="workflows" data-workflows {...stylex.props(s.root)}>
-      {(!narrow || !selected) && <WorkflowList />}
-      {(!narrow || selected) && selected && <Detail id={selected} />}
+      {selected && order.includes(selected)
+        ? <Detail id={selected} />
+        : <p data-workflows-none {...stylex.props(s.hint, s.none)}>{order.length ? 'Pick a workflow in the Workflows panel.' : 'No workflows. New workflow, in the Workflows panel, makes one.'}</p>}
     </div>
   );
 }
 
-// ---- the list --------------------------------------------------------------
-function WorkflowList() {
-  const selected = useWorkflows(w => w.selected);
-  const draft = useWorkflows(w => w.draft);
-  const open = useWorkflows(w => w.open);
-  const openRun = useWorkflows(w => w.openRun);
-  const names = useMemo(() => Object.fromEntries(fixtures.map(f => [f.id, parseWorkflow(draft[f.id]).workflow])), [draft]);
+// While the two canvases are compared, a switch in the tab bar picks the one that draws.
+type CanvasProps = Parameters<typeof CanvasFlow>[0];
+function Canvas(props: CanvasProps) {
+  const engine = useWorkflows(w => w.engine);
+  return engine === 'own' ? <CanvasOwn {...props} /> : <CanvasFlow {...props} />;
+}
+function EngineSwitch() {
+  const engine = useWorkflows(w => w.engine);
+  const setEngine = useWorkflows(w => w.setEngine);
   return (
-    <nav aria-label="Workflows" data-workflow-list {...stylex.props(s.list)}>
-      <h2 {...stylex.props(s.h2)}>Workflows <span {...stylex.props(s.faint)}>{fixtures.length}</span></h2>
-      <ul {...stylex.props(s.ul)}>
-        {fixtures.map(f => {
-          const w = names[f.id];
-          const latest = f.runs[0];
-          const live = f.runs.filter(r => r.status === 'running' || r.status === 'waiting').length;
-          return (
-            <li key={f.id}>
-              <button type="button" data-workflow-item={f.id} aria-current={selected === f.id || undefined} onClick={() => open(f.id)} {...stylex.props(s.item, selected === f.id && s.itemOn)}>
-                <span {...stylex.props(s.itemTop)}>
-                  {latest && <Dot status={live ? 'waiting' : latest.status} />}
-                  <span {...stylex.props(s.itemName)}>{w?.name ?? f.id}</span>
-                  {w && !w.enabled && <span {...stylex.props(s.tag)}>off</span>}
-                </span>
-                <span {...stylex.props(s.itemMeta)}>
-                  {f.runs.length} runs{live ? ` · ${live} active` : ''}{w?.migratedFrom ? ' · was a hook' : ''}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <h2 {...stylex.props(s.h2)}>Recent runs</h2>
-      <ul {...stylex.props(s.ul)}>
-        {allRuns.slice(0, 6).map(({ run, workflow }) => (
-          <li key={run.id}>
-            <button type="button" data-recent-run={run.id} onClick={() => openRun(workflow, run.id)} {...stylex.props(s.item)}>
-              <span {...stylex.props(s.itemTop)}><Dot status={run.status} /><span {...stylex.props(s.itemName)}>{names[workflow]?.name}</span></span>
-              <span {...stylex.props(s.itemMeta)}>{run.id} · {when(run.startedAt)} · {statusWord[run.status]}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </nav>
+    <span role="group" aria-label="Canvas engine (for the comparison)" data-engine-switch {...stylex.props(s.engine)}>
+      {([['flow', 'React Flow'], ['own', 'Own']] as [Engine, string][]).map(([e, label]) => <button key={e} type="button" data-engine={e} aria-pressed={engine === e} onClick={() => setEngine(e)} {...stylex.props(s.engineBtn, engine === e && s.engineOn)}>{label}</button>)}
+    </span>
   );
 }
 
@@ -109,137 +64,40 @@ function Detail({ id }: { id: string }) {
   const text = useWorkflows(w => w.draft[id]);
   const isEdited = useWorkflows(w => edited(w, id));
   const tab = useWorkflows(w => w.tab);
-  const { open, setTab, setDraft, save, revert } = useWorkflows.getState();
+  const { setTab, save, revert, setEnabled } = useWorkflows.getState();
   const parsed = useMemo(() => parseWorkflow(text), [text]);
   const w = parsed.workflow;
   const errors = parsed.problems.filter(p => p.level === 'error').length;
   const tabs = narrow ? phoneTabs : desktopTabs;
   const shown: Tab = !narrow && tab === 'card' ? 'canvas' : tab;
+  const card = useWorkflows(w => w.card);
+  const pick = useWorkflows(w => w.pick);
+  const pickCard = useMemo(() => (c: string | null) => pick(c, narrow), [pick, narrow]);
   return (
     <section aria-label={w?.name ?? id} data-workflow-detail={id} {...stylex.props(s.detail)}>
       <header {...stylex.props(s.head)}>
-        {narrow && <Button variant="icon" aria-label="All workflows" data-workflows-back onClick={() => open(null)}><span {...stylex.props(s.flip)}><Icon name="arrow" size={14} /></span></Button>}
+        {narrow && <Button variant="icon" aria-label="All workflows" data-workflows-back onClick={() => openPanel('workflows')}><span {...stylex.props(s.flip)}><Icon name="arrow" size={14} /></span></Button>}
         <div {...stylex.props(s.headText)}>
           <h1 {...stylex.props(s.h1)}>{w?.name ?? id}{isEdited && <span title="Edited, not saved" data-edited {...stylex.props(s.edited)}> ●</span>}</h1>
           <span {...stylex.props(s.mono)}>{w?.id ?? id}{w?.migratedFrom ? ` · from ${w.migratedFrom}` : ''}</span>
         </div>
-        {w && <Button data-workflow-enabled aria-pressed={w.enabled} chosen={w.enabled} onClick={() => setDraft(id, setRoot(text, 'enabled', !w.enabled))} sx={s.toggle}>{w.enabled ? 'Enabled' : 'Off'}</Button>}
+        {w && <Button data-workflow-enabled aria-pressed={w.enabled} chosen={w.enabled} onClick={() => setEnabled(id, !w.enabled)} sx={s.toggle}>{w.enabled ? 'Enabled' : 'Off'}</Button>}
       </header>
       {w?.description && <p data-workflow-description {...stylex.props(s.description)}>{w.description}</p>}
       <div role="tablist" aria-label="View" {...stylex.props(s.tabs)}>
         {tabs.map(([t, label]) => (
           <button key={t} type="button" role="tab" data-workflow-tab={t} aria-selected={shown === t} onClick={() => setTab(t)} {...stylex.props(s.tab, shown === t && s.tabOn)}>{label}</button>
         ))}
+        <EngineSwitch />
         {errors > 0 && <span data-problem-count {...stylex.props(s.problemChip)}>{errors} {errors === 1 ? 'problem' : 'problems'}</span>}
         {isEdited && !narrow && <span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span>}
       </div>
       {isEdited && narrow && <div {...stylex.props(s.saveBar)}><span {...stylex.props(s.faint)}>Edited, not saved</span><span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span></div>}
       {shown === 'runs' ? <RunsView id={id} parsed={parsed} />
-        : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} />}<TextView id={id} text={text} parsed={parsed} /></div>
+        : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />}<TextView id={id} text={text} parsed={parsed} /></div>
         : shown === 'card' ? <Inspector id={id} text={text} parsed={parsed} />
-        : <div {...stylex.props(s.split)}><Canvas id={id} parsed={parsed} />{!narrow && <Inspector id={id} text={text} parsed={parsed} />}</div>}
+        : <div {...stylex.props(s.split)}><Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />{!narrow && <Inspector id={id} text={text} parsed={parsed} />}</div>}
     </section>
-  );
-}
-
-// ---- the canvas ------------------------------------------------------------
-type CardState = { status: StepStatus; visits: number };
-interface Path { d: string; back: boolean; kind: Edge['kind']; key: string }
-
-function Canvas({ id, parsed, states, onPick }: { id?: string; parsed: Parsed; states?: Record<string, CardState>; onPick?: (card: string) => void }) {
-  const narrow = useNarrow();
-  const w = parsed.workflow;
-  const selected = useWorkflows(x => x.card);
-  const layout = useMemo(() => (w ? layoutOf(w) : null), [w]);
-  const box = useRef<HTMLDivElement>(null);
-  const els = useRef(new Map<string, HTMLElement>());
-  const [paths, setPaths] = useState<Path[]>([]);
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const problems = useMemo(() => {
-    const byCard = new Map<string, number>();
-    for (const p of parsed.problems) if (p.card && p.level === 'error') byCard.set(p.card, (byCard.get(p.card) ?? 0) + 1);
-    return byCard;
-  }, [parsed]);
-
-  useLayoutEffect(() => {
-    if (!layout || !box.current) return;
-    const measure = () => {
-      const b = box.current!.getBoundingClientRect();
-      const at = (key: string) => {
-        const el = els.current.get(key);
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        return { l: r.left - b.left, r: r.right - b.left, t: r.top - b.top, b: r.bottom - b.top };
-      };
-      let loop = 0;
-      const next: Path[] = [];
-      for (const e of layout.edges) {
-        const from = at(e.from), to = at(e.to);
-        if (!from || !to) continue;
-        const key = `${e.from}>${e.to}`;
-        const down = !e.back && to.t > from.b - 1;
-        if (down) {
-          const x1 = (from.l + from.r) / 2, y1 = from.b, x2 = (to.l + to.r) / 2, y2 = to.t, m = Math.max(10, (y2 - y1) / 2);
-          next.push({ key, kind: e.kind, back: false, d: `M${x1} ${y1} C${x1} ${y1 + m} ${x2} ${y2 - m} ${x2} ${y2 - 1}` });
-        } else {
-          const ym1 = (from.t + from.b) / 2, ym2 = (to.t + to.b) / 2, xo = Math.max(from.r, to.r) + 14 + loop++ * 8;
-          next.push({ key, kind: e.kind, back: true, d: `M${from.r} ${ym1} C${xo} ${ym1} ${xo} ${ym2} ${to.r + 1} ${ym2}` });
-        }
-      }
-      setPaths(next);
-      setSize({ w: box.current!.scrollWidth, h: box.current!.scrollHeight });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box.current);
-    return () => ro.disconnect();
-  }, [layout, states, narrow, selected]);
-
-  if (!w || !layout) return <div {...stylex.props(s.pane)}><p data-canvas-empty {...stylex.props(s.hint)}>The text can not be read, so there is nothing to draw. The Text tab says where it breaks.</p></div>;
-  const pick = (card: string) => { useWorkflows.getState().pick(card, narrow); onPick?.(card); };
-  const ref = (key: string) => (el: HTMLElement | null) => { if (el) els.current.set(key, el); else els.current.delete(key); };
-  return (
-    <div data-canvas={id} {...stylex.props(s.pane, s.canvasPane)}>
-      <div ref={box} data-canvas-box {...stylex.props(s.canvas)}>
-        <svg aria-hidden="true" width={size.w} height={size.h} {...stylex.props(s.edges)}>
-          <defs>
-            <marker id="wf-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9Z" fill="currentColor" /></marker>
-          </defs>
-          {paths.map(p => <path key={p.key} d={p.d} fill="none" stroke="currentColor" strokeWidth={p.kind === 'event' ? 1 : 1.4} strokeDasharray={p.back ? '4 3' : p.kind === 'event' ? '2 3' : undefined} markerEnd="url(#wf-arrow)" data-edge={p.key} data-back={p.back || undefined} />)}
-        </svg>
-        {layout.rows.map(row => (
-          <div key={row.layer} data-canvas-row={row.layer} {...stylex.props(s.row)}>
-            {row.failure && <span {...stylex.props(s.rowLabel)}>If the run fails or is stopped</span>}
-            {row.cells.map(cell => (
-              <div key={cell.card.id} {...stylex.props(s.cell)}>
-                {cell.event && <CardView card={cell.event} compact selected={selected === cell.event.id} problems={problems.get(cell.event.id)} onPick={pick} elRef={ref(cell.event.id)} />}
-                <CardView card={cell.card} selected={selected === cell.card.id} problems={problems.get(cell.card.id)} state={states?.[cell.card.id]} onPick={pick} elRef={ref(cell.card.id)} />
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function CardView({ card, compact, selected, problems, state, onPick, elRef }: { card: Card; compact?: boolean; selected: boolean; problems?: number; state?: CardState; onPick(id: string): void; elRef(el: HTMLElement | null): void }) {
-  const summary = summaryOf(card);
-  const badges = badgesOf(card);
-  return (
-    <button type="button" ref={elRef} data-card={card.id} data-kind={card.kind} data-card-status={state?.status} aria-pressed={selected} onClick={() => onPick(card.id)}
-      {...stylex.props(s.card, kindBar[card.kind], compact && s.cardCompact, selected && s.cardOn, problems ? s.cardBad : undefined, state && s.cardRun, state && cardState[state.status])}>
-      <span {...stylex.props(s.cardTop)}>
-        <span {...stylex.props(s.kind, kindText[card.kind])}>{kindLabel[card.kind]}</span>
-        <span {...stylex.props(s.cardId)}>{card.id}</span>
-        {state && <span data-card-visits {...stylex.props(s.visit)}>{statusWord[state.status]}{state.visits > 1 ? ` ×${state.visits}` : ''}</span>}
-        {problems ? <span title={`${problems} problem${problems > 1 ? 's' : ''}`} {...stylex.props(s.bang)}>!</span> : null}
-      </span>
-      <span {...stylex.props(s.cardTitle)}>{typeLabel(card)}</span>
-      {summary && !compact && <span {...stylex.props(s.cardSummary)}>{summary}</span>}
-      {compact && summary && <span {...stylex.props(s.cardSummary, s.oneLine)}>{summary}</span>}
-      {badges.length > 0 && !compact && <span {...stylex.props(s.badges)}>{badges.map(b => <span key={b} {...stylex.props(s.badge)}>{b}</span>)}</span>}
-    </button>
   );
 }
 
@@ -274,11 +132,11 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
   return (
     <aside data-inspector={card.id} aria-label={`Card ${card.id}`} {...stylex.props(s.pane, s.inspector)}>
       <div {...stylex.props(s.inspHead)}>
-        <span {...stylex.props(s.kind, kindText[card.kind])}>{kindLabel[card.kind]}</span>
+        <WfIcon kind={card.kind} size={13} /><span {...stylex.props(s.kind)}>{kindLabel[card.kind]}</span>
         <span {...stylex.props(s.cardId)}>{card.id}</span>
         <Button variant="icon" aria-label="Close" onClick={() => pick(null)} sx={s.inspClose}><Icon name="close" size={12} /></Button>
       </div>
-      <h3 {...stylex.props(s.h3)}>{typeLabel(card)}{card.kind !== 'trigger' && <span {...stylex.props(s.mono)}> {card.type}</span>}</h3>
+      <h3 {...stylex.props(s.h3)}><WfIcon kind={card.kind} type={card.kind === 'trigger' ? undefined : card.type} size={15} /> {typeLabel(card)}{card.kind !== 'trigger' && <span {...stylex.props(s.mono)}> {card.type}</span>}</h3>
       <p {...stylex.props(s.hint)}>{info?.help ?? (card.kind === 'trigger' ? 'Starts a run when the event matches. With `after`, it makes a run wait here for the event.' : '')}</p>
       {info?.approval && <p data-approval-note {...stylex.props(s.note)}>{info.approval === 'ask' ? 'Each run asks you first (Questions).' : 'The exact text is approved when you enable the workflow, and again after an edit.'}</p>}
       {problems.map(p => <p key={p.message} role="alert" data-card-problem {...stylex.props(s.problem)}>{p.message}</p>)}
@@ -400,7 +258,7 @@ function RunDetail({ run, parsed }: { run: Run; parsed: Parsed }) {
       </div>
       {view === 'history'
         ? <ol data-history {...stylex.props(s.history)}>{run.steps.map((st, i) => <Step key={i} step={st} />)}</ol>
-        : <Canvas parsed={parsed} states={stateOf(run)} />}
+        : <Canvas parsed={parsed} states={stateOf(run)} selected={null} onPick={() => {}} height={narrow ? 460 : 520} />}
     </div>
   );
 }
@@ -425,48 +283,14 @@ function Step({ step }: { step: StepRecord }) {
 }
 
 // ---- styles ----------------------------------------------------------------
-const kindColor = { event: colors.waiting, trigger: colors.brand, action: colors.complete };
-const kindBar = stylex.create({
-  event: { borderLeftColor: kindColor.event },
-  trigger: { borderLeftColor: kindColor.trigger },
-  action: { borderLeftColor: kindColor.action },
-});
-const kindText = stylex.create({
-  event: { color: kindColor.event },
-  trigger: { color: kindColor.trigger },
-  action: { color: kindColor.action },
-});
-const dotColor = stylex.create({
-  running: { backgroundColor: colors.running },
-  waiting: { backgroundColor: colors.waiting },
-  succeeded: { backgroundColor: colors.complete },
-  failed: { backgroundColor: colors.danger },
-  stopped: { backgroundColor: colors.idle },
-  done: { backgroundColor: colors.running },
-  skipped: { backgroundColor: 'transparent', borderWidth: 1, borderStyle: 'solid', borderColor: colors.textGhost },
-  pending: { backgroundColor: colors.lineStrong },
-});
-const cardState = stylex.create({
-  running: { borderColor: colors.running },
-  waiting: { borderColor: colors.waiting },
-  done: { borderColor: colors.running },
-  failed: { borderColor: colors.danger },
-  skipped: { opacity: 0.5 },
-  pending: { opacity: 0.45 },
-});
-
 const s = stylex.create({
   root: { flexGrow: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: { default: 'row', [breakpoints.narrow]: 'column' }, gap: { default: 14, [breakpoints.narrow]: 0 }, overflow: 'hidden', paddingTop: 4, color: colors.text, fontSize: 11 },
-  list: { width: { default: 206, [breakpoints.narrow]: '100%' }, flexShrink: 0, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, paddingBottom: 12 },
-  h2: { margin: 0, marginTop: 6, marginBottom: 2, paddingInline: 6, fontSize: 10, fontWeight: 500, color: colors.textFaint, textTransform: 'uppercase', letterSpacing: '0.06em' },
-  ul: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 },
   item: { display: 'flex', flexDirection: 'column', gap: 3, width: '100%', textAlign: 'left', paddingBlock: { default: 7, [breakpoints.narrow]: 11 }, paddingInline: 8, borderRadius: 4, borderWidth: 0, color: colors.text, backgroundColor: { default: 'transparent', ':hover': colors.hover }, cursor: 'pointer', fontFamily: 'inherit', fontSize: 11 },
   itemOn: { backgroundColor: colors.selected },
   itemTop: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 },
   itemName: { color: colors.textStrong, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 },
   itemMeta: { color: colors.textFaint, fontSize: 10, overflowWrap: 'anywhere' },
   clamp: { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
-  dot: { display: 'inline-block', width: 7, height: 7, borderRadius: '50%', flexShrink: 0, boxSizing: 'border-box' },
   tag: { fontSize: 9, color: colors.textMuted, backgroundColor: colors.chip, borderRadius: 3, paddingInline: 4, paddingBlock: 1, flexShrink: 0 },
   faint: { color: colors.textFaint, fontSize: 10 },
   mono: { fontFamily: fonts.mono, fontSize: 10, color: colors.textFaint },
@@ -476,7 +300,7 @@ const s = stylex.create({
   head: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 0 },
   headText: { display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1 },
   h1: { margin: 0, fontSize: 14, fontWeight: 600, color: colors.textStrong, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-  edited: { color: colors.waiting },
+  edited: { color: colors.brand },
   toggle: { paddingBlock: 4, paddingInline: 9, borderRadius: 3, borderWidth: 1, borderStyle: 'solid', borderColor: colors.line, fontSize: 10, flexShrink: 0 },
   description: { margin: 0, flexShrink: 0, color: colors.textDim, fontSize: 11, lineHeight: 1.45, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
   tabs: { display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineSoft, flexShrink: 0 },
@@ -490,36 +314,23 @@ const s = stylex.create({
   split: { flexGrow: 1, minHeight: 0, display: 'grid', gridTemplateColumns: { default: 'minmax(0, 1fr) minmax(0, 300px)', [breakpoints.narrow]: 'minmax(0, 1fr)' }, gap: 10 },
   splitText: { gridTemplateColumns: { default: 'minmax(0, 4fr) minmax(0, 5fr)', [breakpoints.narrow]: 'minmax(0, 1fr)' } },
   pane: { minWidth: 0, minHeight: 0, overflow: 'auto', paddingBottom: 12 },
-  canvasPane: { paddingInline: 2 },
+  engine: { marginLeft: 8, display: 'inline-flex', borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, borderRadius: 3, overflow: 'hidden' },
+  engineBtn: { paddingBlock: 2, paddingInline: 7, borderWidth: 0, backgroundColor: 'transparent', color: colors.textFaint, fontFamily: 'inherit', fontSize: 10, cursor: 'pointer' },
+  engineOn: { backgroundColor: colors.selected, color: colors.textStrong },
+  none: { padding: 8 },
   hint: { margin: 0, color: colors.textDim, fontSize: 11, lineHeight: 1.5 },
-  note: { margin: 0, color: colors.warn, fontSize: 10, lineHeight: 1.45 },
+  note: { margin: 0, color: colors.textMuted, fontSize: 10, lineHeight: 1.45 },
   problem: { margin: 0, padding: 7, borderRadius: 3, backgroundColor: colors.chip, color: colors.danger, fontSize: 10, lineHeight: 1.45 },
 
-  canvas: { position: 'relative', display: 'flex', flexDirection: 'column', gap: 30, paddingBlock: 6, paddingRight: 34, minWidth: 0 },
-  edges: { position: 'absolute', left: 0, top: 0, color: colors.lineBright, pointerEvents: 'none', overflow: 'visible' },
-  row: { position: 'relative', display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'flex-start', gap: { default: 22, [breakpoints.narrow]: 30 }, zIndex: 1 },
-  rowLabel: { width: '100%', textAlign: 'center', fontSize: 9, color: colors.textFaint, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: -14 },
-  cell: { display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'stretch', width: { default: 206, [breakpoints.narrow]: '100%' }, minWidth: 0 },
-  card: { position: 'relative', display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start', textAlign: 'left', width: '100%', boxSizing: 'border-box', paddingBlock: 8, paddingInline: 10, borderRadius: 5, borderWidth: 1, borderLeftWidth: 3, borderStyle: 'solid', borderColor: colors.line, backgroundColor: colors.card, color: colors.text, fontFamily: 'inherit', fontSize: 11, cursor: 'pointer', minWidth: 0 },
-  cardCompact: { paddingBlock: 5, backgroundColor: colors.sunken },
-  cardOn: { borderColor: colors.brandLine, backgroundColor: colors.raised, boxShadow: `0 0 0 1px ${colors.brandLine}` },
-  cardBad: { borderColor: colors.danger },
-  cardRun: { cursor: 'default' },
-  cardTop: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0 },
-  kind: { fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.07em', fontWeight: 600 },
+  kind: { color: colors.textFaint, fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.07em', fontWeight: 600 },
   cardId: { fontFamily: fonts.mono, fontSize: 10, color: colors.textFaint, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 },
-  visit: { marginLeft: 'auto', fontSize: 9, color: colors.textMuted, flexShrink: 0 },
-  bang: { marginLeft: 'auto', color: colors.danger, fontWeight: 700 },
-  cardTitle: { color: colors.textStrong, fontSize: 12, lineHeight: 1.3, overflowWrap: 'anywhere' },
-  cardSummary: { color: colors.textDim, fontSize: 10, lineHeight: 1.4, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
-  oneLine: { WebkitLineClamp: 1 },
   badges: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 },
   badge: { fontSize: 9, color: colors.textMuted, backgroundColor: colors.chip, borderRadius: 3, paddingInline: 5, paddingBlock: 1 },
 
   inspector: { display: 'flex', flexDirection: 'column', gap: 8, paddingInline: 2 },
-  inspHead: { display: 'flex', alignItems: 'center', gap: 7 },
+  inspHead: { display: 'flex', alignItems: 'center', gap: 6, color: colors.textFaint },
   inspClose: { marginLeft: 'auto' },
-  h3: { margin: 0, fontSize: 13, fontWeight: 600, color: colors.textStrong },
+  h3: { display: 'flex', alignItems: 'center', gap: 7, margin: 0, fontSize: 13, fontWeight: 600, color: colors.textStrong },
   fields: { display: 'flex', flexDirection: 'column', gap: 9 },
   field: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 },
   label: { fontSize: 10, color: colors.textMuted },
@@ -536,9 +347,9 @@ const s = stylex.create({
   editor: { flexGrow: 1, minHeight: { default: 0, [breakpoints.narrow]: 320 }, width: '100%', boxSizing: 'border-box', resize: 'none', backgroundColor: colors.input, color: colors.text, borderWidth: 1, borderStyle: 'solid', borderColor: { default: colors.lineFaint, ':focus': colors.brandLine }, outline: 'none', borderRadius: 4, padding: 8, fontFamily: fonts.mono, fontSize: { default: 10, [breakpoints.narrow]: 12 }, lineHeight: '16px', tabSize: 2, whiteSpace: 'pre', overflow: 'auto' },
   problems: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 110, overflowY: 'auto', flexShrink: 0 },
   problemRow: { width: '100%', textAlign: 'left', borderWidth: 0, backgroundColor: colors.chip, color: colors.danger, borderRadius: 3, padding: 5, fontFamily: 'inherit', fontSize: 10, lineHeight: 1.4, cursor: 'pointer' },
-  warnRow: { color: colors.warn },
+  warnRow: { color: colors.textMuted },
   problemLine: { fontFamily: fonts.mono, color: colors.textFaint },
-  okLine: { color: colors.effectRead, fontSize: 10, padding: 3 },
+  okLine: { color: colors.textMuted, fontSize: 10, padding: 3 },
 
   runs: { flexGrow: 1, minHeight: 0, display: 'grid', gridTemplateColumns: { default: '178px minmax(0, 1fr)', [breakpoints.narrow]: 'minmax(0, 1fr)' }, gap: 12 },
   runList: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2, overflowY: 'auto', minHeight: 0 },
@@ -548,7 +359,7 @@ const s = stylex.create({
   runTitle: { display: 'flex', alignItems: 'center', gap: 7, color: colors.textStrong, fontSize: 13 },
   runCause: { color: colors.text, fontSize: 11, lineHeight: 1.4 },
   why: { margin: 0, padding: 8, borderRadius: 4, backgroundColor: colors.chip, color: colors.danger, fontSize: 11, lineHeight: 1.45 },
-  waitingAt: { margin: 0, color: colors.waiting, fontSize: 11 },
+  waitingAt: { margin: 0, color: colors.textStrong, fontSize: 11 },
   history: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column' },
   step: { display: 'flex', gap: 9, paddingBlock: 7, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: colors.lineFaint },
   stepRail: { paddingTop: 4 },

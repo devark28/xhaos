@@ -54,5 +54,7 @@ export const iconPaths = {
   bot: '<path d="M5.75 7L18.25 7A1.75 1.75 0 0 1 20 8.75L20 18.25A1.75 1.75 0 0 1 18.25 20L5.75 20A1.75 1.75 0 0 1 4 18.25L4 8.75A1.75 1.75 0 0 1 5.75 7ZM12 2L12 7"/><rect x="8" y="11" width="2" height="2" rx="0.5" fill="currentColor" stroke="none"/><rect x="14" y="11" width="2" height="2" rx="0.5" fill="currentColor" stroke="none"/>',
   // More actions (agent and chat menus). more.svg
   more: '<rect x="3" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="17" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/>',
+  // Workflows: two cards joined by a line (a placeholder; see workflows/icons.ts).
+  workflow: '<path d="M3 3h7v7H3Z M14 14h7v7h-7Z M6.5 10v7.5H14"/>',
 };
 export type IconName = keyof typeof iconPaths;

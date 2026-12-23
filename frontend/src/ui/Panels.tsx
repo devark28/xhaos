@@ -1,6 +1,6 @@
 // The side panel's contents. Every panel uses Shell, so they share the
 // heading and scrolling.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { markdown } from '../markdown.ts';
 import { flatten } from '../model.ts';
@@ -45,9 +45,11 @@ import {
   openPanel, showTools, closeChannel, publishChannel, unpublishChannel, saveMemory, deleteMemory, shareMemory, unshareMemory, applySuggestion, saveProvider, testProvider, removeProvider, setModelImages, resetModelImages, type ProviderForm,
 } from './state/panels.ts';
 
+const WorkflowsPanel = lazy(() => import('./WorkflowList.tsx'));
+
 const html = (value: string) => ({ __html: value });
 
-function Shell({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+export function Shell({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return <>
     <div data-panel-heading {...stylex.props(shell.heading)}>
       <h2 {...stylex.props(shell.title)}>{title}</h2>
@@ -739,6 +741,7 @@ export function Panel() {
   else if (panel.kind === 'channels') body = <Channels channelId={panel.channelId} />;
   else if (panel.kind === 'boards') body = <Shell title="Boards" action={<Button id="new-board" onClick={() => void newBoard()}>New board</Button>}><BoardList /></Shell>;
   else if (panel.kind === 'artifacts') body = <Shell title={panel.agentId === undefined ? 'Artifacts' : `Artifacts · #${panel.agentId}`} action={panel.agentId === undefined ? undefined : <ShowAll />}><ArtifactList agentId={panel.agentId} /></Shell>;
+  else if (panel.kind === 'workflows') body = <Suspense fallback={<Shell title="Workflows"><P muted>Loading workflows…</P></Shell>}><WorkflowsPanel /></Suspense>;
   else if (panel.kind === 'nodes') body = <Shell title="Nodes" action={<AddNodeButton />}><Nodes adding={panel.editId === 'new'} /></Shell>;
   else if (panel.kind === 'providers') body = <Settings focus="models" message={panel.message} testing={panel.testing} />;
   else if (panel.kind === 'history') body = <History />;
