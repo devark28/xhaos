@@ -558,31 +558,83 @@ Things the first draft of the language did not have, found by writing these thre
 
 The canvas is a view of the text. Two directions only:
 
-- **Text → canvas.** Cards are placed in rows: a card’s row is one below the last
-  row of the cards in its `after`; a trigger sits below its event card; the
-  `on_fail` card is last, labelled. An edge that returns to a card still being
-  walked is a **dashed back edge** (a loop). There is no stored layout, so there
-  is nothing to drift from the text and nothing for a model to maintain.
+- **Text → canvas.** Nodes and edges are rebuilt from the text on every change
+  (`workflows/graph.ts`): a card is below the cards in its `after`, a trigger below
+  its event card, branches are side by side, the `on_fail` card is last and labelled.
+  An edge that returns to a card still being walked is a **dashed back edge** (a
+  loop). There is no stored layout, so there is nothing to drift from the text and
+  nothing for a model to maintain. Nothing can be dragged. The only thing the canvas
+  remembers is the viewport (pan and zoom), which is not part of the workflow.
 - **Canvas → text.** Picking a card shows its parameters from the catalog. A change
   edits **one value in the text** through the YAML document model (comments and
   everything else are kept). The text is checked again at once; a problem shows as
-  a red mark on the card and a line in the Text view that jumps to the line.
+  a mark on the card and a line in the Text view that jumps to the line.
   Saving is disabled while the text has errors.
 
 Why not Excalidraw: Draw boards are free-form shapes saved as their own document.
 A workflow canvas must never hold a fact the text does not (a moved box, a drawn
-arrow). The prototype’s canvas is DOM cards and an SVG for the edges; it shares the
-tab chrome and theme, not the drawing engine. If free-form notes on a workflow are
-wanted, that is a Draw board linked from the workflow, not part of it.
+arrow). If free-form notes on a workflow are wanted, that is a Draw board linked from
+the workflow, not part of it.
 
-A **run** is drawn on the same canvas: each card is tinted by what it did in that
-run, with its visit count (`×2`).
+A **run** is drawn on the same canvas: each card shows what it did in that run (a
+word and a mark, red only for *failed*), with its visit count (`×2`).
 
-**Phones.** Draw has no tab on a phone, but Workflows does: the list, the canvas,
-a card’s parameters, the text and the runs are **one at a time** (tabs: Canvas,
-Card, Text, Runs). On a phone the canvas is a single column and a tap opens the
-card. Editing the text on a phone is possible but cramped; that is the least
-polished part (open question 9).
+### 6.1 Where things are
+
+- **The list of workflows is in the right side panel** (the Workflows tab of the panel
+  column), the way Files or Boards are. It holds *New workflow*, one row per workflow
+  (name, on/off, run count, latest status, "was a hook") and the latest runs.
+- **The main panel is only the open workflow**: its name and *Enabled* button, then
+  Canvas, Canvas + text, Runs.
+- **A ⋯ menu on every row**: Disable/Enable, Open, Edit as text, View runs, Rename,
+  Duplicate (the copy is off), Copy YAML, Export YAML (a `.yaml` file), Delete…
+  (asks first). It is the same `<details>` menu agents have.
+- **Phones** show one at a time: the list first; opening a workflow shows its page, and
+  the back arrow returns to the list.
+
+### 6.2 Colour and icons
+
+The cards use the accent (violet; it follows Settings) and greys, and nothing else.
+Kinds and types are told apart by **shape**: a small icon per kind (event, trigger,
+action) and per type (`agent.start`, `command`, `notify`…), plus the kind word in
+small capitals. Colour is kept only where it means something: *failed* is red, used
+on the status word and mark, not on whole cards. The icons in the prototype are
+**placeholders** (`workflows/icons.ts`, one function `iconFor(kind, type)`); the real
+set (almost sharp, the bare minimum of rounding) replaces that one file.
+
+### 6.3 React Flow or our own canvas
+
+Both were built behind one switch (the *React Flow / Own* control above the canvas,
+for this comparison only), drawing the same card face from the same text.
+
+| | React Flow (`@xyflow/react` + dagre) | Own (rows + SVG) |
+|---|---|---|
+| Our code | `graph.ts` 82 + `WorkflowCanvas.tsx` 121 = **203 lines** | `layout.ts` 61 + `WorkflowCanvasOwn.tsx` 152 = **213 lines** |
+| Pan, zoom, controls | built in | ours (wheel, pinch, buttons, fit) |
+| Layout | dagre: any shape, branches side by side, back edges | rows: one column of rows, branches side by side |
+| Edges | routed around cards, arrowheads, dashed loops | curved SVG, drawn by us |
+| Size | about 950 KB unpacked; the Workflows chunk is about 300 KB with it (loaded only when the tab opens) | none |
+| Smooth on 66 cards | 16.7 ms median, p95 16.7 ms while panning and zooming | the same |
+| Looks | close; its edges are tidier at joins and loops | close; softer curves |
+| Ongoing cost | upgrades, its CSS variables, its quirks | every browser, touch and wheel quirk is ours |
+
+Measured in headless Chromium on a 66-card workflow (16 rounds of three checks and a
+join): both stay at **60 frames a second** while dragging and zooming (median frame
+16.7 ms, 95th percentile 16.7 ms, worst frame 33 ms once each). So smoothness is
+**not a reason to pick either**; both draw every card as DOM (66 cards in the page), and 66 is nowhere near
+where that hurts. React Flow can paint only what is in view (an option, off here) and
+has a minimap and keyboard handling we would otherwise write. What we own is about the same amount
+either way, but with React Flow it is the *graph* (which is the part that is ours),
+and with the own canvas it is the *engine* (which is not).
+
+**Pick: React Flow.** It looks as good, it holds 60 fps with the same code size, and it
+spares us the engine: pointer and touch handling, zoom around the cursor, controls,
+edge routing, virtualisation if workflows ever get large. The rule that the text is
+the truth is kept by how we use it: nodes and edges are rebuilt from the text,
+dragging and connecting are switched off, only the viewport is kept. dagre is the layout. The own canvas stays in the branch until the owner has looked
+at both, then goes: `layout.ts`, `WorkflowCanvasOwn.tsx` and the switch are deleted
+together; nothing else depends on them. Cost to accept: a dependency to keep
+updated (MIT, widely used) and a larger chunk, loaded only when Workflows opens.
 
 ## 7. Runs: the record
 
@@ -826,33 +878,48 @@ text edits; `ajv` is a dev dependency used by tests only.
 ## 14. The prototype and its screenshots
 
 Run Xhaos with the frontend from this branch and open the **Workflows** tab (next to
-Agents and Draw; it shows on phones too).
+Agents and Draw; it shows on phones too). The tab opens the **Workflows panel** on the
+right and the open workflow in the main panel.
 
-- **List** (left; the first screen on a phone): the five fixture workflows (three
-  real, two migrated hooks), with run counts and the latest status, and recent runs
-  across workflows.
-- **Canvas**: the workflow drawn from its text. Click a card.
+- **List** (right panel; the first screen on a phone): the five fixture workflows
+  (three real, two migrated hooks) and the large one (66 cards, only for the canvas
+  comparison), with run counts and the latest status, and recent runs.
+  *New workflow* makes a blank one (off). The **⋯ menu** on a row does everything in
+  section 6.1; Duplicate, Rename, Delete and the enable switch change the texts held
+  in memory (nothing is stored: a reload returns to the fixtures).
+- **Canvas** (main panel): the workflow drawn from its text, with React Flow; the
+  *React Flow / Own* switch shows the other canvas. Click a card.
 - **Card parameters**: type, help, one field per parameter (enums are selects), what
   later cards can read, the checker’s problems for the card; each change edits the
   text. *Delete this card* removes it from the text.
 - **Canvas + text**: the text beside the canvas; picking a card selects its lines.
   Edit the text: the canvas follows; a mistake shows as a problem with a line and
-  a hint. *Save* is disabled while there are errors (nothing is stored: a
-  page reload returns to the fixtures).
+  a hint. *Save* is disabled while there are errors.
 - **Runs**: the run list and a run’s **history**, *why it stopped*, and *on the
   canvas*.
 
+Screenshots (light and dark × desktop 1280×900 and phone 390×844, named
+`{light,dark}-{desktop,mobile}-<n>-<name>.png`): `1-list`, `1b-actions-menu`,
+`2-canvas`, `2b-canvas-own`, `3-card-parameters`, `3b-trigger-parameters` (desktop),
+`4-text`, `5-run-history`, `6-run-on-canvas`, `7-failed-run`, `8-limit-failover`,
+`9-fix-pipeline`, `10-problems`, `11-large-react-flow`, `11b-large-own`,
+`12-hook-as-workflow`, `13-delete-confirm`.
+
 Verified by tests (`frontend/src/workflows.test.ts`): the schema file matches the
-catalog; the three workflows and the two migrated hooks pass both the checker and
-the JSON Schema; every fixture run refers to real cards; layout of the review loop
-(rows and back edge) and of the fix pipeline; a canvas edit changes one value and
-keeps the text; the checker catches an unbounded loop, a wait without a timeout, a
-read of a card that may not have run, unknown types and fields, aliases, unknown
-keys and syntax errors. Verified in a browser (throwaway server): every screen in
-light and dark, on desktop (1280×900) and a phone (390×844), with no horizontal
-overflow; a canvas edit appears in the text.
+catalog; the workflows and the two migrated hooks pass both the checker and the JSON
+Schema; every fixture run refers to real cards; the graph (a card below the cards it
+waits for, branches side by side, a loop as a back edge) and that the same text always
+gives the same graph; every type has a placeholder icon; the list actions (duplicate,
+rename, disable, delete) change the texts and a copy starts off; a canvas edit
+changes one value and keeps the text; the checker catches an unbounded loop, a wait
+without a timeout, a read of a card that may not have run, unknown types and fields,
+aliases, unknown keys and syntax errors. Verified in a browser (throwaway server):
+every screen in both themes on desktop and phone with no horizontal overflow outside
+the canvas; the ⋯ menu, duplicate and delete (with its confirm) work; a canvas edit
+appears in the text; the 66-card frame times above.
 
 **Not built or verified:** any engine, database table, Go code, the hooks migration,
 the MCP tools, `submit_result`, the expression *evaluator* (the checker only checks
-references), real runs (the run data is made up), keyboard-only use of the canvas,
-and a screen reader pass.
+references), real runs (the run data is made up), the real icons (placeholders),
+keyboard-only use of the canvas, and a screen reader pass. Frame times are from
+headless Chromium on this machine, not a phone.
