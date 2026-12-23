@@ -19,7 +19,7 @@ import {
 } from './state/composer.ts';
 import { detachRecipient } from './state/agents.ts';
 import { detachProject } from './state/projects.ts';
-import { showAgents, showDraw } from './state/panels.ts';
+import { showAgents, showDraw, showWorkflows } from './state/panels.ts';
 import { toggleDictation } from './state/dictation.ts';
 import { DICTATION_OFF } from '../dictation-format.ts';
 import { Waveform } from './Waveform.tsx';
@@ -211,9 +211,17 @@ export function ComposerForm() {
 
 // Excalidraw is large, so the Draw tab loads it on first use.
 const Draw = lazy(() => import('./Draw.tsx'));
+const Workflows = lazy(() => import('./Workflows.tsx'));
 function DrawingPane() {
-  const drawing = useApp(s => s.mode === 'draw');
-  if (!drawing) return null;
+  const mode = useApp(s => s.mode);
+  if (mode === 'workflows') {
+    return (
+      <section id="workflows-pane" {...stylex.props(area.drawing)}>
+        <Suspense fallback={<p {...stylex.props(aside.muted)}>Loading workflows…</p>}><Workflows /></Suspense>
+      </section>
+    );
+  }
+  if (mode !== 'draw') return null;
   return (
     <section id="drawing-pane" {...stylex.props(area.drawing)}>
       <Suspense fallback={<p {...stylex.props(aside.muted)}>Loading the drawing board…</p>}><Draw /></Suspense>
@@ -225,7 +233,7 @@ function DrawingPane() {
 // Draw gives the sketch pad this whole column.
 export function WorkHeader() {
   const narrow = useNarrow(); // a phone has no Draw tab: the canvas needs room and a pointer
-  const mode = useApp(s => (narrow ? 'message' : s.mode));
+  const mode = useApp(s => (narrow && s.mode === 'draw' ? 'message' : s.mode));
   return (
     <div id="composer-area" {...stylex.props(area.root)}>
       <div {...stylex.props(area.switches)}>
@@ -234,6 +242,7 @@ export function WorkHeader() {
         <a href="/" id="leave-workspace" aria-label="Leave this workspace (lock it in this browser)" title="Leave this workspace: lock it in this browser and pick another" onClick={leaveWorkspace} {...stylex.props(area.brand)}>x<span {...stylex.props(area.brandTail)}>h</span></a>
         <Button id="show-message" onClick={showAgents} sx={[area.switch, mode === 'message' && area.switchChosen]}>Agents</Button>
         {!narrow && <Button id="show-drawing" onClick={showDraw} sx={[area.switch, mode === 'draw' && area.switchChosen]}>Draw</Button>}
+        <Button id="show-workflows" onClick={showWorkflows} sx={[area.switch, mode === 'workflows' && area.switchChosen]}>Workflows</Button>
       </div>
       <DrawingPane />
     </div>

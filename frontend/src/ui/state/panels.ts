@@ -16,8 +16,9 @@ export function openPanel(kind: PanelKind, args: Omit<Panel, 'kind'> = {}) { upd
 export function showAgentsView() { update(s => { s.mobileView = 'agents'; }); }
 // Ctrl/Cmd+K: back to the chat's text box, with the agents showing.
 export function showMessageComposer() { update(s => { s.mode = 'message'; }); selectPanel('supervisor'); }
-// showAgents is the work column's Agents switch: back from Draw.
+// showAgents is the work column's Agents switch: back from Draw or Workflows.
 export function showAgents() { update(s => { s.mode = 'message'; }); }
+export function showWorkflows() { update(s => { s.mode = 'workflows'; }); }
 export function showDraw() { update(s => { s.mode = 'draw'; if (s.boardId !== null) delete s.boardChanges[s.boardId]; }); }
 // selectPanel shows a tab's panel in the side panel (which is always open).
 // Settings also refreshes the MCP server count it shows.

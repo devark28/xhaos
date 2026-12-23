@@ -4,7 +4,7 @@
 
 export const reviewLoop = `workflow: review-loop
 name: Review loop
-description: >-
+description: |-
   A finished agent is reviewed by a fresh agent on another model. Problems go
   back to the first agent; when the reviewer passes it, you are told.
 vars:
@@ -80,7 +80,7 @@ on_fail: tell_stuck
 
 export const limitFailover = `workflow: limit-failover
 name: Limit failover
-description: >-
+description: |-
   When Claude’s limit is reached, move its agents to another provider. When the
   limit resets, move them back and tell you.
 vars:
@@ -140,7 +140,7 @@ on_fail: say_stopped
 
 export const fixPipeline = `workflow: fix-pipeline
 name: Fix pipeline
-description: >-
+description: |-
   A fix agent finishes: build and test its branch; if that passes, open a pull
   request (after you say yes), wait for CI, and tell you. It never installs.
 limits:

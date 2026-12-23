@@ -97,3 +97,30 @@ test('an action nothing leads to is an error, an unneeded trigger filter is a wa
   const noWhere = parseWorkflow(withText(fixPipeline, "    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n", ''));
   assert.ok(noWhere.problems.some(p => p.level === 'warning' && /every agent.completed/.test(p.message)));
 });
+
+test('the canvas puts a card in the row after the cards it waits for, and a loop is a back edge', async () => {
+  const { layoutOf } = await import('./workflows/layout.ts');
+  const layout = layoutOf(parseWorkflow(reviewLoop).workflow!);
+  const rows = layout.rows.map(r => r.cells.map(c => c.card.id));
+  assert.deepEqual(rows, [['finished'], ['review'], ['review_back'], ['send_back', 'tell_owner'], ['fixed'], ['tell_stuck']]);
+  assert.equal(layout.rows.at(-1)!.failure, true);
+  assert.equal(layout.rows[2].cells[0].event?.id, 'reviewer_done');
+  assert.deepEqual(layout.edges.filter(e => e.back).map(e => `${e.from}>${e.to}`), ['fixed>review']);
+  const pipeline = layoutOf(parseWorkflow(fixPipeline).workflow!).rows.map(r => r.cells.map(c => c.card.id));
+  assert.deepEqual(pipeline, [['finished'], ['test'], ['open_pr', 'tell_failed'], ['ci'], ['tell_pr']]);
+});
+
+test('an edit on the canvas changes one value in the text and keeps the rest', async () => {
+  const { setField, setRoot, removeCard } = await import('./workflows/edit.ts');
+  const w = parseWorkflow(fixPipeline).workflow!;
+  const card = (id: string) => w.cards.find(c => c.id === id)!;
+  const timeout = setField(fixPipeline, card('ci'), 'timeout', '45m');
+  assert.equal(timeout, fixPipeline.replace('timeout: 30m', 'timeout: 45m'));
+  assert.ok(setField(fixPipeline, card('open_pr'), 'base', 'develop').includes('      base: develop\n'));
+  assert.ok(!setField(fixPipeline, card('ci'), 'on_timeout', '').includes('on_timeout'));
+  assert.ok(parseWorkflow(setField(fixPipeline, card('test'), 'run', 'make test')).ok);
+  assert.ok(setRoot(fixPipeline, 'enabled', false).includes('enabled: false'));
+  const without = parseWorkflow(removeCard(fixPipeline, card('tell_failed')));
+  assert.equal(without.ok, true); // nothing read it
+  assert.ok(parseWorkflow(removeCard(fixPipeline, card('test'))).problems.some(p => /not a trigger or action|nothing ever runs it/.test(p.message)));
+});

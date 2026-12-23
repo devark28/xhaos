@@ -47,7 +47,7 @@ function AgentsSection() {
   const search = useApp(s => s.search);
   const narrow = useNarrow();
   const layout = useApp(s => (narrow ? 'list' : s.layout));
-  const drawing = useApp(s => s.mode === 'draw');
+  const drawing = useApp(s => s.mode !== 'message');
   const query = search.toLowerCase();
   const agents = workers(useApp(s => workspaceOf(s).agents)).filter(a => !a.archivedAt && activeAgents([a]).some(x => `${x.title} ${x.id}`.toLowerCase().includes(query)));
   const columns = layout === 'list' ? 1 : layout === 'three' ? 3 : 2;
@@ -92,7 +92,7 @@ function Toast() {
 
 export function App() {
   const ready = useApp(s => s.ready);
-  const drawing = useApp(s => s.mode === 'draw');
+  const drawing = useApp(s => s.mode !== 'message');
   const commits = useApp(s => s.commits);
   const agents = useApp(s => workspaceOf(s).agents);
   useLayoutEffect(() => { flushAfterCommit(); }, [commits]);
@@ -105,7 +105,7 @@ export function App() {
   if (!ready) return <><Loading name={workspaceName || 'the workspace'} /><Toast /></>;
   return (
     <main data-mobile-view={narrow ? view : undefined} data-agents-only={only || undefined} {...stylex.props(page.main, narrow && page.phone, only && page.only)}>
-      <div {...stylex.props(page.left, drawing && !narrow && page.drawing, narrow && page.phoneLeft, narrow && view === 'panel' && page.gone, only && page.onlyLeft)}>
+      <div {...stylex.props(page.left, narrow && page.phoneLeft, drawing && page.drawing, narrow && view === 'panel' && page.gone, only && page.onlyLeft)}>
         <section id="command-center" aria-label="Command center" {...stylex.props(page.command, drawing && page.clip)}>
           <WorkHeader />
         </section>
