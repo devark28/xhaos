@@ -703,6 +703,53 @@ rebuilt from the text, dragging and connecting are switched off, only the viewpo
 is kept. dagre is the layout. React Flow can paint only what is in view (an option,
 off here, for the day workflows get large).
 
+### 6.4 Suggestions while typing
+
+Typing in the Text view, or in a card's parameter field, offers **suggestions**:
+a short list under the cursor that the owner may take or ignore. They never write
+anything on their own, and a value that is not in the list is still allowed where
+the schema allows it (the checker decides, as it does today).
+
+Two kinds of source:
+
+**Known from the catalog** (static, the same for every user):
+
+| Where the cursor is | Suggested |
+|---|---|
+| `type:` on an event card | every event type (`agent.completed`, `agent.idle`, `provider.limit`, `webhook.received`, …) with its one-line description |
+| `do:` on an action | every action type (`agent.start`, `notify`, `command`, …) with its description |
+| a key inside a card | only the keys valid there (`where`, `after`, `timeout`, `until`, `concurrency`…), with their type and default |
+| a fixed value (`on_timeout`, `on_conflict`, `outcome`…) | the allowed values |
+| `event.…` in a `where` | the fields of *that* event type (`agent.id`, `agent.project`, `git.branch`, `outcome`…) |
+| `start.…` anywhere | the fields of the event that starts this workflow |
+| `steps.…` | the card ids in this workflow, then that card's outputs (`.event`, `.result`, `.agent`…) |
+| `vars.…` | the names under `vars:` |
+
+**Known from this Xhaos** (live values, read when the editor opens and refreshed on
+focus; these are the "unknown" fields the catalog cannot list):
+
+| Field | Suggested from |
+|---|---|
+| `project:` | the workspace's projects, by name |
+| `agent:` / an agent number | current agents (`#N` and title), newest first |
+| `provider:` and `model:` | the configured providers and their models (`list_models`) |
+| `channel:` | open channels |
+| `node:` | connected nodes |
+| `custom.<name>` | custom event names already emitted, or used in other workflows; a new name is still allowed |
+| `secret:` | secret **names** only, never values |
+
+A live value that no longer exists (a deleted project, a removed model) is not
+an error while typing. The checker flags it as a warning on save, with the known
+values as the fix.
+
+Where it lives: the static half comes from the same catalog that generates the JSON
+Schema and drives the checker, so suggestions, schema and checker can never disagree.
+The live half is one read-only endpoint (`GET /xhaos/workflows/suggest`) returning
+the lists above. In the Text view, the code editor's completion reads both; in a card
+field, the same lists feed a pick-list (a combo box, so free text still works).
+Agents get the same help through the `workflow_check` MCP tool, which lists the
+valid values with each problem.
+
 ## 7. Runs: the record
 
 Every execution is a row, and every step is a row, written before and after it
@@ -882,11 +929,12 @@ replaced by `depth`, `chain`, `origin` for workflows.
 
 The order is chosen so each step ships something and the next one needs it.
 
-1. **Server-side checker and schema.** A Go validator against
+1. **Server-side checker, schema and suggestions.** A Go validator against
    `workflows.schema.json` plus the semantic rules of `model.ts`, one shared
    fixture set run by both (open question 1). Store `workflows` (text, hash,
    enabled, approval). MCP tools `workflow_list/get/save(draft)/check`: agents
-   write drafts; only the owner enables.
+   write drafts; only the owner enables. The suggestions endpoint (§6.4) and
+   editor completion ship here, since they use the same catalog.
 2. **Engine core.** One-step workflows with `where`, `concurrency`, `if`,
    `notify`, `command`, `clean_caches`; the run and step tables; the Runs tab. The
    owner re-enters the hooks by hand as workflows, then Settings → Hooks is removed.
