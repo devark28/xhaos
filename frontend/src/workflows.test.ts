@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { parse } from 'yaml';
-import { fixtures, fixPipeline, limitFailover, reviewLoop } from './workflows/fixtures.ts';
+import { crossProject, fixtures, fixPipeline, limitFailover, reviewLoop } from './workflows/fixtures.ts';
 import { badgesOf, parseWorkflow, summaryOf } from './workflows/model.ts';
 import { buildSchema, schemaText } from './workflows/schema.ts';
 
@@ -45,7 +45,7 @@ test('cards know the lines they sit on, so the canvas can write back', () => {
     assert.match(lines[c.line - 1], new RegExp(`^  ${c.id}:`), c.id);
     assert.ok(c.endLine >= c.line);
   }
-  assert.deepEqual(w.cards.filter(c => c.kind === 'trigger').map(c => c.id), ['finished', 'review_back', 'fixed']);
+  assert.deepEqual(w.cards.filter(c => c.kind === 'when').map(c => c.id), ['finished', 'review_back', 'fixed']);
 });
 
 test('summaries and badges say what a card does', () => {
@@ -71,7 +71,7 @@ test('a step may only read cards that come before it', () => {
   const errors = errorsOf(withText(limitFailover, 'moved: ${steps.failover.moved}', 'moved: ${steps.say_restored.count}'));
   assert.ok(errors.some(e => /may not have run/.test(e)), errors.join('\n'));
   assert.ok(errorsOf(withText(fixPipeline, 'steps.test.ok', 'steps.test.okay')).some(e => /has no “okay”/.test(e)));
-  assert.ok(errorsOf(withText(fixPipeline, 'steps.test.ok', 'steps.nope.ok')).some(e => /not a trigger or action/.test(e)));
+  assert.ok(errorsOf(withText(fixPipeline, 'steps.test.ok', 'steps.nope.ok')).some(e => /not a when or action/.test(e)));
 });
 
 test('types, fields and values are checked, with a message that names the fix', () => {
@@ -81,7 +81,7 @@ test('types, fields and values are checked, with a message that names the fix', 
   assert.ok(errorsOf(withText(reviewLoop, 'model: ${vars.reviewer_model}', 'model: gpt')).some(e => /provider\/model/.test(e)));
   assert.ok(errorsOf(withText(reviewLoop, 'event: worker_done\n    where', 'event: nothing\n    where')).some(e => /not an event card/.test(e)));
   assert.ok(errorsOf(withText(reviewLoop, 'event.agent.origin', 'event.colour')).some(e => /no “colour”/.test(e)));
-  assert.ok(errorsOf(withText(reviewLoop, 'event.agent.origin', 'trigger.agent.origin')).some(e => /no `trigger.` yet/.test(e)));
+  assert.ok(errorsOf(withText(reviewLoop, 'event.agent.origin', 'start.agent.origin')).some(e => /no `start.` yet/.test(e)));
 });
 
 test('anchors, unknown keys and syntax errors are refused', () => {
@@ -92,7 +92,7 @@ test('anchors, unknown keys and syntax errors are refused', () => {
   assert.ok(bad.problems[0].line);
 });
 
-test('an action nothing leads to is an error, an unneeded trigger filter is a warning', () => {
+test('an action nothing leads to is an error, an unneeded when filter is a warning', () => {
   assert.ok(errorsOf(withText(fixPipeline, '    after: test\n    if: steps.test.ok', '    if: steps.test.ok')).some(e => /nothing ever runs it/.test(e)));
   const noWhere = parseWorkflow(withText(fixPipeline, "    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n", ''));
   assert.ok(noWhere.problems.some(p => p.level === 'warning' && /every agent.completed/.test(p.message)));
@@ -108,7 +108,7 @@ test('the graph puts a card below the cards it waits for, branches side by side,
   assert.deepEqual(g.edges.filter(e => e.back).map(e => `${e.from}>${e.to}`), ['fixed>review']);
   assert.equal(at('tell_stuck').failure, true);
   assert.ok(at('tell_stuck').y > Math.max(...g.nodes.filter(n => !n.failure).map(n => n.y)));
-  // An event is drawn once for each trigger that listens to it, so no edge has to cross the page.
+  // An event is drawn once for each when card that listens to it, so no edge has to cross the page.
   assert.deepEqual(g.nodes.filter(n => n.card.id === 'worker_done').map(n => n.id).sort(), ['worker_done@finished', 'worker_done@fixed']);
   assert.ok(g.edges.some(e => e.kind === 'event' && e.from === 'reviewer_done@review_back' && e.to === 'review_back'));
   for (const n of g.nodes) assert.ok(n.x >= 0 && n.y >= 0 && n.x + NODE_W <= g.width, n.id);
@@ -128,7 +128,7 @@ test('every event and action type has a placeholder icon, and the kinds do', asy
   const { typeIcons, kindIcons, iconFor } = await import('./workflows/icons.ts');
   const { allTypes } = await import('./workflows/catalog.ts');
   for (const t of allTypes) assert.ok(typeIcons[t.type], `no icon for ${t.type}`);
-  assert.deepEqual(Object.keys(kindIcons).sort(), ['action', 'event', 'trigger']);
+  assert.deepEqual(Object.keys(kindIcons).sort(), ['action', 'event', 'when']);
   assert.notEqual(iconFor('event'), iconFor('action'));
 });
 
@@ -165,5 +165,76 @@ test('an edit on the canvas changes one value in the text and keeps the rest', a
   assert.ok(setRoot(fixPipeline, 'enabled', false).includes('enabled: false'));
   const without = parseWorkflow(removeCard(fixPipeline, card('tell_failed')));
   assert.equal(without.ok, true); // nothing read it
-  assert.ok(parseWorkflow(removeCard(fixPipeline, card('test'))).problems.some(p => /not a trigger or action|nothing ever runs it/.test(p.message)));
+  assert.ok(parseWorkflow(removeCard(fixPipeline, card('test'))).problems.some(p => /not a when or action|nothing ever runs it/.test(p.message)));
+});
+
+test('custom events: custom.<name> is an event type with a free payload, and a bad name says what is allowed', () => {
+  const text = `workflow: deploys
+name: After a deploy
+events:
+  deployed:
+    type: custom.deploy_done
+    project: web
+when:
+  go:
+    event: deployed
+    where: event.data.env == 'prod'
+    concurrency: { key: "\${event.data.env}", on_conflict: skip }
+actions:
+  tell:
+    type: notify
+    after: go
+    with:
+      message: "Deployed \${start.data.version} to \${start.data.env}."
+`;
+  const ok = parseWorkflow(text);
+  assert.deepEqual(ok.problems.filter(p => p.level === 'error').map(p => p.message), []);
+  assert.ok(new Ajv({ allErrors: true, strict: false }).compile(buildSchema())(parse(text)), 'valid for the JSON Schema');
+  const bad = parseWorkflow(text.replace('custom.deploy_done', 'custom.Deploy-Done'));
+  assert.ok(bad.problems.some(p => /unknown type “custom.Deploy-Done”.*custom\.<name>: lowercase/.test(p.message)));
+  assert.equal(new Ajv({ allErrors: true, strict: false }).compile(buildSchema())(parse(text.replace('custom.deploy_done', 'custom.Deploy-Done'))), false);
+  assert.deepEqual(errorsOf(withText(text, 'event.data.env ==', 'event.data.a.b.c ==')), [], 'the payload is free: any event.data.… path');
+  assert.deepEqual(errorsOf(withText(text, 'event.data.env ==', 'event.emitted_by ==')), [], 'and the fields of the event card');
+  assert.ok(errorsOf(withText(text, 'event.data.env ==', 'event.nope ==')).some(m => /no “nope”/.test(m)), 'but not a field it does not have');
+});
+
+test('several projects: an event card filters by project, and agent.start takes any project', () => {
+  const text = `workflow: cross
+name: React in A, review in B
+events:
+  done:
+    type: agent.completed
+    project: app-a
+when:
+  go:
+    event: done
+    where: event.agent.origin != 'workflow'
+    concurrency: { key: "\${event.agent.id}", on_conflict: skip }
+actions:
+  review:
+    type: agent.start
+    after: go
+    with:
+      model: openai/gpt-6
+      project: app-b
+      task: "Review app-a’s change #\${start.agent.id}."
+`;
+  assert.deepEqual(parseWorkflow(text).problems.filter(p => p.level === 'error'), []);
+  assert.ok(new Ajv({ allErrors: true, strict: false }).compile(buildSchema())(parse(text)));
+});
+
+test('the cross-project fixture (two events, two projects, one custom) is valid', () => {
+  const r = parseWorkflow(crossProject);
+  assert.deepEqual(r.problems.filter(p => p.level === 'error').map(p => p.message), []);
+});
+
+test('every whole workflow written in the design doc passes the checker and the JSON Schema', () => {
+  const doc = readFileSync(new URL('../../docs/workflows-design.md', import.meta.url), 'utf8');
+  const blocks = [...doc.matchAll(/```yaml\n([\s\S]*?)```/g)].map(m => m[1]).filter(b => b.startsWith('workflow:') && !b.includes('<id>')); // the skeleton in 4.2 has placeholders
+  assert.ok(blocks.length >= 4, `found ${blocks.length} whole workflows`);
+  const validate = new Ajv({ allErrors: true, strict: false }).compile(buildSchema());
+  for (const b of blocks) {
+    assert.deepEqual(errorsOf(b), [], b.split('\n')[0]);
+    assert.ok(validate(parse(b)), b.split('\n')[0]);
+  }
 });
