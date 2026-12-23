@@ -26,7 +26,7 @@ export function CardFace({ card, selected, problems, state, onPick }: { card: Ca
         {state && <span data-card-visits {...stylex.props(c.visit)}>{statusWord[state.status]}{state.visits > 1 ? ` ×${state.visits}` : ''}</span>}
         {problems ? <span title={`${problems} problem${problems > 1 ? 's' : ''}`} {...stylex.props(c.bang)}>!</span> : null}
       </span>
-      <span {...stylex.props(c.title)}><WfIcon kind={card.kind} type={card.kind === 'trigger' ? undefined : card.type} size={14} /><span {...stylex.props(c.titleText)}>{typeLabel(card)}</span></span>
+      <span {...stylex.props(c.title)}><WfIcon kind={card.kind} type={card.kind === 'when' ? undefined : card.type} size={14} /><span {...stylex.props(c.titleText)}>{typeLabel(card)}</span></span>
       {summary && <span {...stylex.props(c.summary, compact && c.one)}>{summary}</span>}
       {badges.length > 0 && !compact && <span {...stylex.props(c.badges)}>{badges.map(b => <span key={b} {...stylex.props(c.badge)}>{b}</span>)}</span>}
     </button>

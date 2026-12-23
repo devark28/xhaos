@@ -1,5 +1,5 @@
 // Fixtures for the Workflows prototype: three real workflows written in the
-// language, two migrated hooks, and runs with their step history. Nothing here
+// language, two hooks written as workflows, and runs with their step history. Nothing here
 // is read from a server; the real engine would store the same shapes.
 
 export const reviewLoop = `workflow: review-loop
@@ -20,7 +20,7 @@ events:
   reviewer_done:
     type: agent.completed
 
-triggers:
+when:
   finished:
     event: worker_done
     where: event.agent.origin != 'workflow'
@@ -33,7 +33,7 @@ triggers:
   fixed:
     event: worker_done
     after: send_back
-    where: event.agent.id == trigger.agent.id
+    where: event.agent.id == start.agent.id
     timeout: 24h
 
 actions:
@@ -43,12 +43,12 @@ actions:
     join: any
     max_visits: 3
     with:
-      title: "Review of #\${trigger.agent.id}"
+      title: "Review of #\${start.agent.id}"
       model: \${vars.reviewer_model}
-      project: \${trigger.agent.project}
+      project: \${start.agent.project}
       policy: { access: ro, review: manual, commit: blocked }
       task: |
-        Review the work of agent #\${trigger.agent.id} on branch \${trigger.git.branch}.
+        Review the work of agent #\${start.agent.id} on branch \${start.git.branch}.
         Read the diff only; change nothing. Finish by submitting a verdict.
       result:
         verdict: { enum: [pass, problems] }
@@ -58,7 +58,7 @@ actions:
     after: review_back
     if: steps.review_back.event.result.verdict == 'problems'
     with:
-      to: \${trigger.agent.id}
+      to: \${start.agent.id}
       text: |
         The reviewer found problems. Fix them, then finish again:
         \${steps.review_back.event.result.problems}
@@ -67,13 +67,13 @@ actions:
     after: review_back
     if: steps.review_back.event.result.verdict == 'pass'
     with:
-      message: "#\${trigger.agent.id} passed review."
-      link: \${trigger.agent.id}
+      message: "#\${start.agent.id} passed review."
+      link: \${start.agent.id}
   tell_stuck:
     type: notify
     with:
-      message: "Review of #\${trigger.agent.id} stopped: \${run.stopped_because}"
-      link: \${trigger.agent.id}
+      message: "Review of #\${start.agent.id} stopped: \${run.stopped_because}"
+      link: \${start.agent.id}
 
 on_fail: tell_stuck
 `;
@@ -96,14 +96,14 @@ events:
     type: provider.limit_reset
     provider: claude
 
-triggers:
+when:
   limit:
     event: limit_hit
     concurrency: { key: "\${event.provider}", on_conflict: skip }
   reset:
     event: limit_reset
     after: failover
-    where: event.provider == trigger.provider
+    where: event.provider == start.provider
     timeout: 8d
 
 actions:
@@ -118,7 +118,7 @@ actions:
     after: failover
     if: steps.failover.count > 0
     with:
-      message: "\${trigger.provider} limit reached: \${steps.failover.count} agents moved to \${vars.fallback}."
+      message: "\${start.provider} limit reached: \${steps.failover.count} agents moved to \${vars.fallback}."
   restore:
     type: model.restore
     after: reset
@@ -128,7 +128,7 @@ actions:
     type: notify
     after: restore
     with:
-      message: "\${trigger.provider} is back: \${steps.restore.count} agents moved home, \${steps.restore.kept} left alone."
+      message: "\${start.provider} is back: \${steps.restore.count} agents moved home, \${steps.restore.kept} left alone."
 
   say_stopped:
     type: notify
@@ -153,7 +153,7 @@ events:
     type: webhook.received
     name: ci
 
-triggers:
+when:
   finished:
     event: fix_done
     where: startsWith(event.git.branch, 'fix/')
@@ -172,7 +172,7 @@ actions:
     on_error: continue
     timeout: 25m
     with:
-      in: \${trigger.git.worktree}
+      in: \${start.git.worktree}
       run: |
         go build ./... && go vet ./... && go test ./...
   open_pr:
@@ -181,35 +181,34 @@ actions:
     if: steps.test.ok
     approval: ask
     with:
-      head: \${trigger.git.branch}
-      title: "Fix: \${trigger.agent.title}"
-      body: "Opened by agent #\${trigger.agent.id}. Tests passed."
+      head: \${start.git.branch}
+      title: "Fix: \${start.agent.title}"
+      body: "Opened by agent #\${start.agent.id}. Tests passed."
       secret: github-token
   tell_failed:
     type: notify
     after: test
     if: "!steps.test.ok"
     with:
-      message: "Tests failed on \${trigger.git.branch}: no PR was opened."
-      link: \${trigger.agent.id}
+      message: "Tests failed on \${start.git.branch}: no PR was opened."
+      link: \${start.agent.id}
   tell_pr:
     type: notify
     after: ci
     with:
       message: "PR \${steps.open_pr.url} is open. CI said: \${steps.ci.event.body.status}."
-      link: \${trigger.agent.id}
+      link: \${start.agent.id}
 `;
 
-// Two hooks, as the migration turns them: one trigger, one action.
-export const migratedClean = `workflow: hook-clean-old-worktrees
+// Two hooks, written as workflows: one when card, one action.
+export const hookClean = `workflow: hook-clean-old-worktrees
 name: Clean caches when an agent rests
 description: Was the hook “Clean caches after a day”.
-migrated_from: hook:3
 events:
   rested:
     type: agent.idle
     after: 24h
-triggers:
+when:
   rested_agent:
     event: rested
     concurrency: { key: "\${event.agent.id}", on_conflict: skip }
@@ -219,15 +218,14 @@ actions:
     after: rested_agent
 `;
 
-export const migratedNotify = `workflow: hook-tell-me-when-done
+export const hookNotify = `workflow: hook-tell-me-when-done
 name: Notify me when an agent finishes
 description: Was the hook “Tell me when xhaos agents finish”.
-migrated_from: hook:7
 events:
   finished_event:
     type: agent.completed
     project: xhaos
-triggers:
+when:
   finished:
     event: finished_event
     concurrency: { key: "\${event.agent.id}", on_conflict: queue }
@@ -236,8 +234,37 @@ actions:
     type: notify
     after: finished
     with:
-      message: "\${trigger.agent.title} finished."
-      link: \${trigger.agent.id}
+      message: "\${start.agent.title} finished."
+      link: \${start.agent.id}
+`;
+
+// Two projects, and an event you name: react in project app-a, start a reviewer in project app-b.
+export const crossProject = `workflow: cross-review
+name: Review app-a changes in app-b
+description: Reacts to a finished agent in app-a, and to a custom event an agent or script emits, and starts a reviewer in app-b.
+events:
+  done:
+    type: agent.completed
+    project: app-a
+  shipped:
+    type: custom.change_ready
+when:
+  on_done:
+    event: done
+    where: event.agent.origin != 'workflow'
+    concurrency: { key: "\${event.agent.id}", on_conflict: skip }
+  on_shipped:
+    event: shipped
+    where: event.data.project == 'app-a'
+    concurrency: { key: "\${event.data.change}", on_conflict: skip }
+actions:
+  review:
+    type: agent.start
+    after: [on_done, on_shipped]
+    with:
+      model: openai/gpt-6
+      project: app-b
+      task: "Review app-a’s change \${start.data.change}."
 `;
 
 export type StepStatus = 'done' | 'running' | 'waiting' | 'skipped' | 'failed' | 'pending';
@@ -367,7 +394,8 @@ export const fixtures: WorkflowFixture[] = [
   { id: 'review-loop', text: reviewLoop, runs: reviewRuns },
   { id: 'limit-failover', text: limitFailover, runs: failoverRuns },
   { id: 'fix-pipeline', text: fixPipeline, runs: pipelineRuns },
-  { id: 'hook-clean-old-worktrees', text: migratedClean, runs: hookRuns('hook-clean-old-worktrees', [['r-1041', '2026-12-21T10:00:00Z', 'Freed 1.3 GB in 2 worktrees.', 'Agent #188 has rested 24h'], ['r-1033', '2026-12-20T07:30:00Z', 'Freed 220 MB in 1 worktree.', 'Agent #201 has rested 24h']]) },
-  { id: 'hook-tell-me-when-done', text: migratedNotify, runs: hookRuns('hook-tell-me-when-done', [['r-1046', '2026-12-21T13:50:00Z', 'Notified you.', 'Agent #352 completed'], ['r-1043', '2026-12-21T11:44:00Z', 'Notified you.', 'Agent #347 completed']]) },
+  { id: 'hook-clean-old-worktrees', text: hookClean, runs: hookRuns('hook-clean-old-worktrees', [['r-1041', '2026-12-21T10:00:00Z', 'Freed 1.3 GB in 2 worktrees.', 'Agent #188 has rested 24h'], ['r-1033', '2026-12-20T07:30:00Z', 'Freed 220 MB in 1 worktree.', 'Agent #201 has rested 24h']]) },
+  { id: 'hook-tell-me-when-done', text: hookNotify, runs: hookRuns('hook-tell-me-when-done', [['r-1046', '2026-12-21T13:50:00Z', 'Notified you.', 'Agent #352 completed'], ['r-1043', '2026-12-21T11:44:00Z', 'Notified you.', 'Agent #347 completed']]) },
+  { id: 'cross-review', text: crossProject, runs: [] },
   { id: 'release-train', text: largeText, runs: [] },
 ];

@@ -2,10 +2,10 @@
 // truth: an edit changes one value in it (comments and the rest are kept),
 // and the canvas is drawn again from the result.
 import { parseDocument } from 'yaml';
-import { actionCommon, actionInfo, eventInfo, triggerParams, type Param } from './catalog.ts';
+import { actionCommon, actionInfo, eventInfo, whenParams, type Param } from './catalog.ts';
 import type { Card } from './model.ts';
 
-const section = { event: 'events', trigger: 'triggers', action: 'actions' } as const;
+const section = { event: 'events', when: 'when', action: 'actions' } as const;
 
 // Where a parameter lives in its card: an action's own fields are under `with`.
 export function pathOf(card: Card, name: string): string[] {
@@ -14,7 +14,7 @@ export function pathOf(card: Card, name: string): string[] {
 }
 
 export function paramsOf(card: Card): Param[] {
-  if (card.kind === 'trigger') return triggerParams;
+  if (card.kind === 'when') return whenParams;
   if (card.kind === 'event') return eventInfo(card.type)?.params ?? [];
   return [...(actionInfo(card.type)?.params ?? []), ...actionCommon];
 }

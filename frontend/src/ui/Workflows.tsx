@@ -13,15 +13,14 @@ import { colors, fonts, breakpoints } from './theme/tokens.stylex.ts';
 import { Button } from './kit.tsx';
 import { Icon } from './Icon.tsx';
 import { useNarrow } from './narrow.ts';
-import { Canvas as CanvasFlow, type CardState } from './WorkflowCanvas.tsx';
-import { CanvasOwn } from './WorkflowCanvasOwn.tsx';
+import { Canvas, type CardState } from './WorkflowCanvas.tsx';
 import { Dot, WfIcon, runLength, runsOf, statusWord, took, when } from './WorkflowBits.tsx';
 import { openPanel } from './state/panels.ts';
 import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
 import type { Run, StepRecord } from '../workflows/fixtures.ts';
 import { kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
 import { paramsOf, pathOf, removeCard, setField } from '../workflows/edit.ts';
-import { edited, useWorkflows, type Engine, type Tab } from '../workflows/store.ts';
+import { edited, useWorkflows, type Tab } from '../workflows/store.ts';
 
 // ---- the page ----------------------------------------------------------------
 export default function Workflows() {
@@ -36,22 +35,6 @@ export default function Workflows() {
         ? <Detail id={selected} />
         : <p data-workflows-none {...stylex.props(s.hint, s.none)}>{order.length ? 'Pick a workflow in the Workflows panel.' : 'No workflows. New workflow, in the Workflows panel, makes one.'}</p>}
     </div>
-  );
-}
-
-// While the two canvases are compared, a switch in the tab bar picks the one that draws.
-type CanvasProps = Parameters<typeof CanvasFlow>[0];
-function Canvas(props: CanvasProps) {
-  const engine = useWorkflows(w => w.engine);
-  return engine === 'own' ? <CanvasOwn {...props} /> : <CanvasFlow {...props} />;
-}
-function EngineSwitch() {
-  const engine = useWorkflows(w => w.engine);
-  const setEngine = useWorkflows(w => w.setEngine);
-  return (
-    <span role="group" aria-label="Canvas engine (for the comparison)" data-engine-switch {...stylex.props(s.engine)}>
-      {([['flow', 'React Flow'], ['own', 'Own']] as [Engine, string][]).map(([e, label]) => <button key={e} type="button" data-engine={e} aria-pressed={engine === e} onClick={() => setEngine(e)} {...stylex.props(s.engineBtn, engine === e && s.engineOn)}>{label}</button>)}
-    </span>
   );
 }
 
@@ -79,7 +62,7 @@ function Detail({ id }: { id: string }) {
         {narrow && <Button variant="icon" aria-label="All workflows" data-workflows-back onClick={() => openPanel('workflows')}><span {...stylex.props(s.flip)}><Icon name="arrow" size={14} /></span></Button>}
         <div {...stylex.props(s.headText)}>
           <h1 {...stylex.props(s.h1)}>{w?.name ?? id}{isEdited && <span title="Edited, not saved" data-edited {...stylex.props(s.edited)}> ●</span>}</h1>
-          <span {...stylex.props(s.mono)}>{w?.id ?? id}{w?.migratedFrom ? ` · from ${w.migratedFrom}` : ''}</span>
+          <span {...stylex.props(s.mono)}>{w?.id ?? id}</span>
         </div>
         {w && <Button data-workflow-enabled aria-pressed={w.enabled} chosen={w.enabled} onClick={() => setEnabled(id, !w.enabled)} sx={s.toggle}>{w.enabled ? 'Enabled' : 'Off'}</Button>}
       </header>
@@ -88,7 +71,6 @@ function Detail({ id }: { id: string }) {
         {tabs.map(([t, label]) => (
           <button key={t} type="button" role="tab" data-workflow-tab={t} aria-selected={shown === t} onClick={() => setTab(t)} {...stylex.props(s.tab, shown === t && s.tabOn)}>{label}</button>
         ))}
-        <EngineSwitch />
         {errors > 0 && <span data-problem-count {...stylex.props(s.problemChip)}>{errors} {errors === 1 ? 'problem' : 'problems'}</span>}
         {isEdited && !narrow && <span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span>}
       </div>
@@ -118,7 +100,7 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
   const params = paramsOf(card);
   const problems = parsed.problems.filter(p => p.card === card.id);
   const get = (p: Param) => { const path = pathOf(card, p.name); return path.length === 2 ? card.data.with?.[path[1]] : card.data[p.name]; };
-  const fields = card.kind === 'trigger' ? [{ name: 'event', help: 'the event that matched (its payload)' }, { name: 'matched', help: 'how many events matched' }] : info?.fields ?? [];
+  const fields = card.kind === 'when' ? [{ name: 'event', help: 'the event that matched (its payload)' }, { name: 'matched', help: 'how many events matched' }] : info?.fields ?? [];
   const prefix = card.kind === 'event' ? 'event' : `steps.${card.id}`;
   const commit = (p: Param, raw: string) => {
     let value: unknown = raw.trim();
@@ -136,8 +118,8 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
         <span {...stylex.props(s.cardId)}>{card.id}</span>
         <Button variant="icon" aria-label="Close" onClick={() => pick(null)} sx={s.inspClose}><Icon name="close" size={12} /></Button>
       </div>
-      <h3 {...stylex.props(s.h3)}><WfIcon kind={card.kind} type={card.kind === 'trigger' ? undefined : card.type} size={15} /> {typeLabel(card)}{card.kind !== 'trigger' && <span {...stylex.props(s.mono)}> {card.type}</span>}</h3>
-      <p {...stylex.props(s.hint)}>{info?.help ?? (card.kind === 'trigger' ? 'Starts a run when the event matches. With `after`, it makes a run wait here for the event.' : '')}</p>
+      <h3 {...stylex.props(s.h3)}><WfIcon kind={card.kind} type={card.kind === 'when' ? undefined : card.type} size={15} /> {typeLabel(card)}{card.kind !== 'when' && <span {...stylex.props(s.mono)}> {card.type}</span>}</h3>
+      <p {...stylex.props(s.hint)}>{info?.help ?? (card.kind === 'when' ? 'Starts a run when the event matches. With `after`, it makes a run wait here for the event.' : '')}</p>
       {info?.approval && <p data-approval-note {...stylex.props(s.note)}>{info.approval === 'ask' ? 'Each run asks you first (Questions).' : 'The exact text is approved when you enable the workflow, and again after an edit.'}</p>}
       {problems.map(p => <p key={p.message} role="alert" data-card-problem {...stylex.props(s.problem)}>{p.message}</p>)}
       <div {...stylex.props(s.fields)}>
@@ -209,7 +191,7 @@ function RunsView({ id, parsed }: { id: string; parsed: Parsed }) {
   const runId = useWorkflows(w => w.runId);
   const run = runs.find(r => r.id === runId) ?? (narrow ? undefined : runs[0]);
   const { openRun } = useWorkflows.getState();
-  if (!runs.length) return <div {...stylex.props(s.pane)}><p {...stylex.props(s.hint)}>No runs yet. A run starts when a trigger of this workflow matches an event.</p></div>;
+  if (!runs.length) return <div {...stylex.props(s.pane)}><p {...stylex.props(s.hint)}>No runs yet. A run starts when a When card of this workflow matches an event.</p></div>;
   return (
     <div data-runs {...stylex.props(s.runs)}>
       {(!narrow || !run) && (
@@ -314,9 +296,6 @@ const s = stylex.create({
   split: { flexGrow: 1, minHeight: 0, display: 'grid', gridTemplateColumns: { default: 'minmax(0, 1fr) minmax(0, 300px)', [breakpoints.narrow]: 'minmax(0, 1fr)' }, gap: 10 },
   splitText: { gridTemplateColumns: { default: 'minmax(0, 4fr) minmax(0, 5fr)', [breakpoints.narrow]: 'minmax(0, 1fr)' } },
   pane: { minWidth: 0, minHeight: 0, overflow: 'auto', paddingBottom: 12 },
-  engine: { marginLeft: 8, display: 'inline-flex', borderWidth: 1, borderStyle: 'solid', borderColor: colors.lineFaint, borderRadius: 3, overflow: 'hidden' },
-  engineBtn: { paddingBlock: 2, paddingInline: 7, borderWidth: 0, backgroundColor: 'transparent', color: colors.textFaint, fontFamily: 'inherit', fontSize: 10, cursor: 'pointer' },
-  engineOn: { backgroundColor: colors.selected, color: colors.textStrong },
   none: { padding: 8 },
   hint: { margin: 0, color: colors.textDim, fontSize: 11, lineHeight: 1.5 },
   note: { margin: 0, color: colors.textMuted, fontSize: 10, lineHeight: 1.45 },

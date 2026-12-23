@@ -1,15 +1,15 @@
 // Where each card goes on the canvas. The text says what follows what
-// (`after`, a trigger's `event`); this derives the graph from it and lets
+// (`after`, a when card's `event`); this derives the graph from it and lets
 // dagre place the nodes. There is no layout to store and nothing to drift
 // from the text: edit the text and the same call draws the new graph.
 import dagre from '@dagrejs/dagre';
 import { toList, type Card, type Workflow } from './model.ts';
 
 export const NODE_W = 236;
-export const NODE_H = { event: 66, trigger: 100, action: 100 } as const;
+export const NODE_H = { event: 66, when: 100, action: 100 } as const;
 
 export interface GNode {
-  id: string; // a card's id; an event drawn again for another trigger is `event@trigger`
+  id: string; // a card's id; an event drawn again for another when card is `event@when`
   card: Card;
   x: number; // top-left corner
   y: number;
@@ -37,16 +37,16 @@ export function graphOf(w: Workflow): Graph {
     }
     state.set(id, 'done');
   };
-  flow.filter(c => c.kind === 'trigger' && !toList(c.data.after).length).forEach(c => { if (!state.has(c.id)) walk(c.id); });
+  flow.filter(c => c.kind === 'when' && !toList(c.data.after).length).forEach(c => { if (!state.has(c.id)) walk(c.id); });
   flow.forEach(c => { if (!state.has(c.id) && c.id !== onFail) walk(c.id); });
 
-  // An event is drawn once for each trigger that listens to it, so no edge has to cross the page.
+  // An event is drawn once for each when card that listens to it, so no edge has to cross the page.
   const nodes: { id: string; card: Card }[] = [];
   const edges: GEdge[] = [];
   const seenEvents = new Set<string>();
   for (const c of flow) {
     if (c.id === onFail) continue;
-    if (c.kind === 'trigger') {
+    if (c.kind === 'when') {
       const ev = byId.get(String(c.data.event));
       if (ev?.kind === 'event') {
         const id = `${ev.id}@${c.id}`;
@@ -58,7 +58,7 @@ export function graphOf(w: Workflow): Graph {
     nodes.push({ id: c.id, card: c });
     for (const p of preds.get(c.id) ?? []) edges.push({ id: `${p}>${c.id}`, from: p, to: c.id, kind: 'after', back: back.has(`${p}>${c.id}`) });
   }
-  for (const c of w.cards) if (c.kind === 'event' && !seenEvents.has(c.id)) nodes.push({ id: c.id, card: c }); // an event no trigger uses yet
+  for (const c of w.cards) if (c.kind === 'event' && !seenEvents.has(c.id)) nodes.push({ id: c.id, card: c }); // an event no when card uses yet
 
   const g = new dagre.graphlib.Graph();
   g.setGraph({ rankdir: 'TB', nodesep: 34, ranksep: 46, marginx: 8, marginy: 8, ranker: 'network-simplex' });

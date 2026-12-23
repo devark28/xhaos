@@ -2,7 +2,7 @@
 // can not drift apart. The committed copy is docs/workflows.schema.json
 // (`npm run workflows:schema` rewrites it; a test fails when it is stale).
 // An editor, a supervisor or a model can load it to complete and check the text.
-import { actionCommon, actionTypes, eventTypes, limitDefaults, triggerParams, type Param, type TypeInfo } from './catalog.ts';
+import { CUSTOM_NAME, CUSTOM_TYPE, actionCommon, actionTypes, eventTypes, limitDefaults, whenParams, type Param, type TypeInfo } from './catalog.ts';
 
 type Json = Record<string, unknown>;
 const TEMPLATE = '\\$\\{';
@@ -33,9 +33,9 @@ function typeBranch(t: TypeInfo, nested: boolean): Json {
   };
 }
 
-function triggerSchema(): Json {
+function whenSchema(): Json {
   const props: Json = {};
-  for (const p of triggerParams) props[p.name] = p.name === 'after' ? listOrOne(p.help) : schemaOf(p);
+  for (const p of whenParams) props[p.name] = p.name === 'after' ? listOrOne(p.help) : schemaOf(p);
   props.until = { description: 'count: N waits for N matching events (a join).', type: 'object', properties: { count: { type: 'integer', minimum: 2 } }, required: ['count'], additionalProperties: false };
   props.concurrency = { description: 'key: one run per key; on_conflict: skip or queue.', type: 'object', properties: { key: { type: 'string' }, on_conflict: { enum: ['skip', 'queue'] } }, required: ['key'], additionalProperties: false };
   return {
@@ -56,8 +56,11 @@ function actionSchema(): Json {
 
 function eventSchema(): Json {
   return {
-    type: 'object', properties: { type: { enum: eventTypes.map(t => t.type) } }, required: ['type'],
-    allOf: eventTypes.map(t => typeBranch(t, false)),
+    // custom.<name> is any name that fits the pattern: one branch for all of them.
+    type: 'object', properties: { type: { anyOf: [{ enum: eventTypes.map(t => t.type).filter(t => t !== CUSTOM_TYPE) }, { type: 'string', pattern: CUSTOM_NAME.source }] } }, required: ['type'],
+    allOf: eventTypes.map(t => (t.type === CUSTOM_TYPE
+      ? { if: { properties: { type: { type: 'string', pattern: CUSTOM_NAME.source } }, required: ['type'] }, then: { properties: { type: { type: 'string', pattern: CUSTOM_NAME.source }, ...Object.fromEntries(t.params.map(p => [p.name, schemaOf(p)])) }, required: ['type', ...t.params.filter(p => p.required).map(p => p.name)], additionalProperties: false } }
+      : typeBranch(t, false))),
   };
 }
 
@@ -67,16 +70,15 @@ export function buildSchema(): Json {
     $schema: 'http://json-schema.org/draft-07/schema#',
     $id: 'https://xhaos.dev/schemas/workflow.schema.json',
     title: 'Xhaos workflow',
-    description: 'One workflow: events (what happened), triggers (an event plus conditions) and actions (what to do). Generated from frontend/src/workflows/catalog.ts: do not edit by hand.',
+    description: 'One workflow: events (what happened), when cards (an event plus conditions) and actions (what to do). Generated from frontend/src/workflows/catalog.ts: do not edit by hand.',
     type: 'object',
-    required: ['workflow', 'name', 'events', 'triggers', 'actions'],
+    required: ['workflow', 'name', 'events', 'when', 'actions'],
     additionalProperties: false,
     properties: {
       workflow: { description: 'The id: lower-case words joined by “-”.', type: 'string', pattern: '^[a-z][a-z0-9-]*$' },
       name: { description: 'A short title.', type: 'string', minLength: 1 },
       description: { type: 'string' },
       enabled: { description: 'Default true. A workflow that was never approved stays off.', type: 'boolean' },
-      migrated_from: { description: 'Set by the migration: the hook this came from.', type: 'string' },
       vars: { description: 'Names for values used in several cards: ${vars.name}.', type: 'object', propertyNames: { pattern: idPattern } },
       limits: {
         description: 'What one run (or this workflow) may use at most. Defaults in brackets.',
@@ -84,7 +86,7 @@ export function buildSchema(): Json {
         properties: Object.fromEntries(Object.entries(limitDefaults).map(([k, v]) => [k, { description: `${v.help} (${v.value})`, ...(typeof v.value === 'number' ? { type: 'integer', minimum: 1 } : { type: 'string', pattern: '^(\\d+[smhd])+$' }) }])),
       },
       events: idMap(eventSchema()),
-      triggers: idMap(triggerSchema()),
+      when: idMap(whenSchema()),
       actions: idMap(actionSchema()),
       on_fail: { description: 'An action card that runs when a run fails or is stopped.', type: 'string', pattern: idPattern },
     },

@@ -4,14 +4,14 @@
 // separate icon set is being designed; it replaces the strings below and
 // nothing else changes: the canvas asks iconFor(kind, type) and never looks
 // at a type name itself. A type with no icon here gets `fallback`.
-import type { CardKind } from './catalog.ts';
+import { CUSTOM_TYPE, isCustom, type CardKind } from './catalog.ts';
 
 const agent = 'M3 4h11v11H3Z M6.5 9h1.5 M10 9h1.5'; // a square head: the small mark sits at its bottom right
 const meter = 'M3 8h18v8H3Z';
 
 export const kindIcons: Record<CardKind, string> = {
   event: 'M3 12h4l3-7 4 14 3-7h4', // a pulse: something happened
-  trigger: 'M4 5h16l-6 8v6l-4-2v-4Z', // a funnel: only these events start or resume a run
+  when: 'M4 5h16l-6 8v6l-4-2v-4Z', // a funnel: only these events start or resume a run
   action: 'M7 4l12 8-12 8Z', // play: do this
 };
 
@@ -29,6 +29,7 @@ export const typeIcons: Record<string, string> = {
   'provider.limit_reset': `${meter} M6 12h3`,
   'memory.saved': 'M6 3h9l4 4v14H6Z M9 12h7 M9 16h5',
   'time.elapsed': 'M4 4h16v16H4Z M12 8v5h4',
+  'custom.<name>': 'M5 5h14v14H5Z M9 12h6 M12 9v6',
   'webhook.received': 'M4 14v6h16v-6 M12 3v12 M8 11l4 4 4-4',
   'workflow.run_finished': 'M5 3v18 M5 4h13l-3 4 3 4H5',
 
@@ -46,4 +47,7 @@ export const typeIcons: Record<string, string> = {
 
 export const fallback = 'M5 5h14v14H5Z';
 
-export const iconFor = (kind: CardKind, type?: string): string => (type ? typeIcons[type] : undefined) ?? (type ? fallback : kindIcons[kind]);
+export const iconFor = (kind: CardKind, type?: string): string => {
+  const t = type && isCustom(type) ? CUSTOM_TYPE : type; // every custom.<name> shares one icon
+  return (t ? typeIcons[t] : undefined) ?? (t ? fallback : kindIcons[kind]);
+};

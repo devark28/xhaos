@@ -2,13 +2,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://xhaos.dev/schemas/workflow.schema.json",
   "title": "Xhaos workflow",
-  "description": "One workflow: events (what happened), triggers (an event plus conditions) and actions (what to do). Generated from frontend/src/workflows/catalog.ts: do not edit by hand.",
+  "description": "One workflow: events (what happened), when cards (an event plus conditions) and actions (what to do). Generated from frontend/src/workflows/catalog.ts: do not edit by hand.",
   "type": "object",
   "required": [
     "workflow",
     "name",
     "events",
-    "triggers",
+    "when",
     "actions"
   ],
   "additionalProperties": false,
@@ -29,10 +29,6 @@
     "enabled": {
       "description": "Default true. A workflow that was never approved stays off.",
       "type": "boolean"
-    },
-    "migrated_from": {
-      "description": "Set by the migration: the hook this came from.",
-      "type": "string"
     },
     "vars": {
       "description": "Names for values used in several cards: ${vars.name}.",
@@ -87,22 +83,30 @@
         "type": "object",
         "properties": {
           "type": {
-            "enum": [
-              "agent.created",
-              "agent.started",
-              "agent.turn_ended",
-              "agent.completed",
-              "agent.waiting",
-              "agent.terminated",
-              "agent.idle",
-              "worktree.created",
-              "provider.limit_warning",
-              "provider.limit_reached",
-              "provider.limit_reset",
-              "memory.saved",
-              "time.elapsed",
-              "webhook.received",
-              "workflow.run_finished"
+            "anyOf": [
+              {
+                "enum": [
+                  "agent.created",
+                  "agent.started",
+                  "agent.turn_ended",
+                  "agent.completed",
+                  "agent.waiting",
+                  "agent.terminated",
+                  "agent.idle",
+                  "worktree.created",
+                  "provider.limit_warning",
+                  "provider.limit_reached",
+                  "provider.limit_reset",
+                  "memory.saved",
+                  "time.elapsed",
+                  "webhook.received",
+                  "workflow.run_finished"
+                ]
+              },
+              {
+                "type": "string",
+                "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+              }
             ]
           }
         },
@@ -518,6 +522,35 @@
             "if": {
               "properties": {
                 "type": {
+                  "type": "string",
+                  "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+                },
+                "project": {
+                  "description": "Only events emitted for this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
                   "const": "workflow.run_finished"
                 }
               },
@@ -552,7 +585,7 @@
         ]
       }
     },
-    "triggers": {
+    "when": {
       "type": "object",
       "propertyNames": {
         "pattern": "^[a-z][a-z0-9_]*$"
@@ -565,7 +598,7 @@
             "type": "string"
           },
           "after": {
-            "description": "Without it the trigger starts a run. With it, the run waits here once that card is done.",
+            "description": "Without it the when card starts a run. With it, the run waits here once that card is done.",
             "oneOf": [
               {
                 "type": "string"
@@ -760,7 +793,7 @@
                       "pattern": "^[\\w.-]+/[\\w.:-]+$|\\$\\{"
                     },
                     "project": {
-                      "description": "Where it works. Empty: the trigger’s project.",
+                      "description": "Where it works: any project, not only the one the run started in (a name). Empty: the project of the event that started the run.",
                       "type": "string"
                     },
                     "policy": {
@@ -809,7 +842,7 @@
                   "type": "object",
                   "properties": {
                     "to": {
-                      "description": "The agent’s number, e.g. ${trigger.agent.id}.",
+                      "description": "The agent’s number, e.g. ${start.agent.id}.",
                       "type": "string"
                     },
                     "text": {
@@ -956,7 +989,7 @@
                       "type": "string"
                     },
                     "in": {
-                      "description": "Folder. Empty: the trigger’s project.",
+                      "description": "Folder. Empty: the project of the event that started the run.",
                       "type": "string"
                     },
                     "access": {

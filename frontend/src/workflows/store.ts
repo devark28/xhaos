@@ -7,14 +7,11 @@ import { fixtures } from './fixtures.ts';
 import { parseWorkflow } from './model.ts';
 import { setRoot } from './edit.ts';
 
-export type Engine = 'flow' | 'own';
 export type Tab = 'canvas' | 'card' | 'text' | 'runs';
 interface Wf {
   order: string[]; // the workflows' ids, as listed
   saved: Record<string, string>;
   draft: Record<string, string>;
-  engine: Engine; // which canvas draws the graph (only while the two are compared)
-  setEngine(e: Engine): void;
   selected: string | null; // the open workflow; null: none
   card: string | null;
   tab: Tab;
@@ -38,7 +35,7 @@ const nameOf = (text: string) => parseWorkflow(text).workflow?.name ?? '';
 // Both copies change together: switching a workflow on or off is not an edit waiting to be saved.
 const both = (s: Wf, id: string, change: (text: string) => string) => ({ saved: { ...s.saved, [id]: change(s.saved[id]) }, draft: { ...s.draft, [id]: change(s.draft[id]) } });
 
-// A new workflow starts switched off, with one event, one trigger and one action to change.
+// A new workflow starts switched off, with one event, one when card and one action to change.
 const blank = (id: string) => `workflow: ${id}
 name: New workflow
 description: Tells you when an agent completes a turn. Change the cards, then switch it on.
@@ -46,7 +43,7 @@ enabled: false
 events:
   done:
     type: agent.completed
-triggers:
+when:
   start:
     event: done
 actions:
@@ -54,15 +51,13 @@ actions:
     type: notify
     after: start
     with:
-      message: "\${trigger.agent.title} finished."
+      message: "\${start.agent.title} finished."
 `;
 
 export const useWorkflows = create<Wf>((set, get) => ({
   order: fixtures.map(f => f.id),
   saved: texts,
   draft: texts,
-  engine: typeof location !== 'undefined' && new URLSearchParams(location.search).get('canvas') === 'own' ? 'own' : 'flow',
-  setEngine: engine => set({ engine }),
   selected: null,
   card: null,
   tab: 'canvas',

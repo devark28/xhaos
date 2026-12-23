@@ -1,6 +1,6 @@
 // A big workflow for trying the canvas: `stages` rounds, each three checks
 // side by side and a join that waits for all three, so 4 cards per round
-// (16 rounds: 66 cards with the event and the trigger). Generated, so the text
+// (16 rounds: 66 cards with the event and the when card). Generated, so the text
 // is checked like any other; real workflows are far smaller, but a canvas that
 // copes with this will not stutter on the ones people write.
 export function largeWorkflow(stages = 16): string {
@@ -15,7 +15,7 @@ export function largeWorkflow(stages = 16): string {
     'events:',
     '  merged:',
     '    type: agent.completed',
-    'triggers:',
+    'when:',
     '  start:',
     '    event: merged',
     "    where: startsWith(event.git.branch, 'release/')",

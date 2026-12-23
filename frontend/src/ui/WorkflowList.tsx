@@ -94,7 +94,7 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
                   </details>
                 </div>
               )}
-              <span {...stylex.props(s.meta)}>{runs.length} runs{live ? ` · ${live} active` : ''}{w?.migratedFrom ? ' · was a hook' : ''}</span>
+              <span {...stylex.props(s.meta)}>{runs.length} runs{live ? ` · ${live} active` : ''}</span>
             </li>
           );
         })}
