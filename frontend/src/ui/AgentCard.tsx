@@ -165,7 +165,7 @@ function AgentMenu({ agent, attached }: { agent: Agent; attached: boolean }) {
   return (
     <details data-agent-menu={agent.id} onToggle={event => { if (!event.currentTarget.open) setPicking(false); }} {...stylex.props(menu.root)}>
       <summary aria-label={`Actions for agent ${agent.id}`} title="Agent actions" {...stylex.props(menu.summary)}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+        <Icon name="more" size={16} />
       </summary>
       <div {...stylex.props(menu.items)}>
         {picking ? <ModelPicker agent={agent} back={() => setPicking(false)} close={close} /> : <>

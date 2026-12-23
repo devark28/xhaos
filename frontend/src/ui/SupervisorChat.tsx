@@ -47,7 +47,7 @@ function ChatMenu({ chat }: { chat: Agent | null }) {
   return (
     <details data-agent-menu="supervisor" {...stylex.props(st.menu)}>
       <summary aria-label="Chat actions" title="Chat actions" {...stylex.props(st.dots)}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+        <Icon name="more" size={16} />
       </summary>
       <div {...stylex.props(st.items)}>
         {chat && backend && <>
