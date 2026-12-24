@@ -1,6 +1,6 @@
 // The Workflows panel (right side): the workflows, each with a ⋯ menu, and the
 // latest runs. The page for the open one (canvas, text, runs) is in the main
-// panel (Workflows.tsx), which needs the room. PROTOTYPE: fixtures, nothing is saved.
+// panel (Workflows.tsx), which needs the room. On a server these are its workflows; without one, the prototype's fixtures.
 import { useMemo, useState, type FormEvent } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
@@ -11,7 +11,8 @@ import { Dot, allRuns, runsOf, statusWord, when } from './WorkflowBits.tsx';
 import { toast } from './state/store.ts';
 import { showWorkflowPage } from './state/panels.ts';
 import { parseWorkflow } from '../workflows/model.ts';
-import { useWorkflows, type Tab } from '../workflows/store.ts';
+import { isOn, useWorkflows, type Tab } from '../workflows/store.ts';
+import { useWorkflowsLive } from './WorkflowsLive.ts';
 
 const closeMenu = (event: { currentTarget: HTMLElement }) => { const m = event.currentTarget.closest('details'); if (m) m.open = false; };
 
@@ -24,12 +25,13 @@ function download(name: string, text: string) {
 
 export default function WorkflowsPanel() {
   const { order, draft, selected, open, openRun, create } = useWorkflows();
+  useWorkflowsLive();
   return (
     <Shell title="Workflows" action={<Button id="new-workflow" onClick={() => { create(); showWorkflowPage(); }}>New workflow</Button>}>
       <List order={order} draft={draft} selected={selected} open={id => { open(id); showWorkflowPage(); }} />
       <h3 {...stylex.props(s.h3)}>Recent runs</h3>
       <ul data-recent-runs {...stylex.props(s.ul)}>
-        {allRuns.filter(r => order.includes(r.workflow)).slice(0, 6).map(({ run, workflow }) => (
+        {allRuns().filter(r => order.includes(r.workflow)).slice(0, 6).map(({ run, workflow }) => (
           <li key={run.id}>
             <button type="button" data-recent-run={run.id} onClick={() => { openRun(workflow, run.id); showWorkflowPage(); }} {...stylex.props(s.run)}>
               <span {...stylex.props(s.line)}><Dot status={run.status} /><span {...stylex.props(s.runName)}>{parseWorkflow(draft[workflow] ?? '').workflow?.name ?? workflow}</span></span>
@@ -48,6 +50,9 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
   const [name, setName] = useState('');
   const [deleting, setDeleting] = useState<string | null>(null);
   const { setEnabled, rename, duplicate, remove, openRun } = useWorkflows.getState();
+  const live = useWorkflows(w => w.live), switched = useWorkflows(w => w.on);
+  useWorkflows(w => w.runs);
+  const isOnNow = (id: string, w: { enabled: boolean }) => isOn({ live, on: switched }, id, w.enabled);
   const asked = deleting && order.includes(deleting) ? deleting : null;
   if (!order.length) return <p {...stylex.props(s.muted)}>No workflows yet. New workflow makes one you can change.</p>;
   const save = (id: string, event: FormEvent) => { event.preventDefault(); setRenaming(null); if (name.trim()) rename(id, name); else toast('A workflow needs a name.'); };
@@ -57,7 +62,7 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
         {order.map(id => {
           const w = names[id];
           const runs = runsOf(id);
-          const live = runs.filter(r => r.status === 'running' || r.status === 'waiting').length;
+          const running = runs.filter(r => r.status === 'running' || r.status === 'waiting').length;
           const latest = runs[0];
           const on = selected === id;
           return (
@@ -70,15 +75,15 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
                 </form>
               ) : (
                 <div {...stylex.props(s.line)}>
-                  {latest && <Dot status={live ? 'waiting' : latest.status} />}
+                  {latest && <Dot status={running ? 'waiting' : latest.status} />}
                   <button type="button" data-open-workflow={id} onClick={() => open(id)} title="Open" {...stylex.props(s.name)}>{w?.name ?? id}</button>
-                  {w && !w.enabled && <span {...stylex.props(s.tag)}>off</span>}
+                  {w && !isOnNow(id, w) && <span {...stylex.props(s.tag)}>off</span>}
                   <details data-agent-menu={`workflow-${id}`} {...stylex.props(s.menu)}>
                     <summary aria-label={`Actions for ${w?.name ?? id}`} title="Workflow actions" data-workflow-menu={id} {...stylex.props(s.summary)}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
                     </summary>
                     <div {...stylex.props(s.items)}>
-                      {w && <Button variant="menu" data-menu-toggle={id} onClick={e => { closeMenu(e); setEnabled(id, !w.enabled); toast(w.enabled ? `${w.name} is off. It starts no new runs.` : `${w.name} is on.`); }}>{w.enabled ? 'Disable' : 'Enable'}</Button>}
+                      {w && <Button variant="menu" data-menu-toggle={id} onClick={e => { closeMenu(e); setEnabled(id, !isOnNow(id, w)); if (!live) toast(isOnNow(id, w) ? `${w.name} is off. It starts no new runs.` : `${w.name} is on.`); }}>{isOnNow(id, w) ? 'Disable' : 'Enable'}</Button>}
                       <Button variant="menu" data-menu-open={id} onClick={e => { closeMenu(e); open(id); }}>Open</Button>
                       <Button variant="menu" data-menu-text={id} onClick={e => { closeMenu(e); open(id, 'text'); showWorkflowPage(); }}>Edit as text</Button>
                       <Button variant="menu" data-menu-runs={id} onClick={e => { closeMenu(e); openRun(id, null); showWorkflowPage(); }}>View runs{runs.length ? ` (${runs.length})` : ''}</Button>
@@ -94,7 +99,7 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
                   </details>
                 </div>
               )}
-              <span {...stylex.props(s.meta)}>{runs.length} runs{live ? ` · ${live} active` : ''}</span>
+              <span {...stylex.props(s.meta)}>{runs.length} runs{running ? ` · ${running} active` : ''}</span>
             </li>
           );
         })}

@@ -64,7 +64,7 @@ const pulse = stylex.keyframes({ '0%': { opacity: 1 }, '50%': { opacity: 0.55 },
 const s = stylex.create({
   dialog: { maxWidth: 400, width: 'calc(100% - 32px)', padding: 18, borderRadius: 8, borderWidth: 1, borderStyle: 'solid', borderColor: '#c0392b', backgroundColor: colors.menu, color: colors.text, fontSize: 12, '::backdrop': { backgroundColor: 'rgba(0,0,0,0.55)' } },
   title: { margin: 0, marginBottom: 10, fontSize: 14, color: colors.textStrong },
-  text: { margin: 0, lineHeight: 1.5, color: colors.textStrong, overflowWrap: 'anywhere' },
+  text: { margin: 0, lineHeight: 1.5, color: colors.textStrong, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' },
   actions: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 },
   danger: { color: '#fff', backgroundColor: { default: '#c0392b', ':hover': '#a93226' }, borderWidth: 0, paddingInline: 10, paddingBlock: 5, borderRadius: 4, fontFamily: 'inherit', fontSize: 'inherit', cursor: { default: 'pointer', ':disabled': 'default' } },
   busy: { animationName: { default: pulse, [breakpoints.reducedMotion]: 'none' }, animationDuration: '1s', animationIterationCount: 'infinite' },

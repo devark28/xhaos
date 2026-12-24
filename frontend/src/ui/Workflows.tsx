@@ -1,5 +1,5 @@
-// The Workflows page (main panel; PROTOTYPE, on fixtures: nothing here runs or
-// is saved). The list of workflows is in the side panel (WorkflowList.tsx).
+// The Workflows page (main panel). On a server it shows its workflows and runs
+// (workflows/store.ts); without one it is the prototype, on fixtures. The list of workflows is in the side panel (WorkflowList.tsx).
 //
 // The text is the source of truth. This page reads it with the checker in
 // workflows/model.ts, draws it as a graph (WorkflowCanvas.tsx), and writes
@@ -20,10 +20,13 @@ import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
 import type { Run, StepRecord } from '../workflows/fixtures.ts';
 import { kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
 import { paramsOf, pathOf, removeCard, setField } from '../workflows/edit.ts';
-import { edited, useWorkflows, type Tab } from '../workflows/store.ts';
+import { edited, isOn, useWorkflows, type Tab } from '../workflows/store.ts';
+import { ConfirmDialog } from './Confirm.tsx';
+import { useWorkflowsLive } from './WorkflowsLive.ts';
 
 // ---- the page ----------------------------------------------------------------
 export default function Workflows() {
+  useWorkflowsLive();
   const narrow = useNarrow();
   const selected = useWorkflows(w => w.selected);
   const order = useWorkflows(w => w.order);
@@ -50,6 +53,9 @@ function Detail({ id }: { id: string }) {
   const { setTab, save, revert, setEnabled } = useWorkflows.getState();
   const parsed = useMemo(() => parseWorkflow(text), [text]);
   const w = parsed.workflow;
+  const live = useWorkflows(x => x.live), switched = useWorkflows(x => x.on);
+  const on = isOn({ live, on: switched }, id, w?.enabled ?? false);
+  const approving = useWorkflows(x => x.approving);
   const errors = parsed.problems.filter(p => p.level === 'error').length;
   const tabs = narrow ? phoneTabs : desktopTabs;
   const shown: Tab = !narrow && tab === 'card' ? 'canvas' : tab;
@@ -64,7 +70,7 @@ function Detail({ id }: { id: string }) {
           <h1 {...stylex.props(s.h1)}>{w?.name ?? id}{isEdited && <span title="Edited, not saved" data-edited {...stylex.props(s.edited)}> ●</span>}</h1>
           <span {...stylex.props(s.mono)}>{w?.id ?? id}</span>
         </div>
-        {w && <Button data-workflow-enabled aria-pressed={w.enabled} chosen={w.enabled} onClick={() => setEnabled(id, !w.enabled)} sx={s.toggle}>{w.enabled ? 'Enabled' : 'Off'}</Button>}
+        {w && <Button data-workflow-enabled aria-pressed={on} chosen={on} onClick={() => setEnabled(id, !on)} sx={s.toggle}>{on ? 'Enabled' : 'Off'}</Button>}
       </header>
       {w?.description && <p data-workflow-description {...stylex.props(s.description)}>{w.description}</p>}
       <div role="tablist" aria-label="View" {...stylex.props(s.tabs)}>
@@ -79,6 +85,9 @@ function Detail({ id }: { id: string }) {
         : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />}<TextView id={id} text={text} parsed={parsed} /></div>
         : shown === 'card' ? <Inspector id={id} text={text} parsed={parsed} />
         : <div {...stylex.props(s.split)}><Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />{!narrow && <Inspector id={id} text={text} parsed={parsed} />}</div>}
+      <ConfirmDialog open={approving?.id === id} title="Approve these commands" action="Approve and switch on" focusCancel
+        text={`This workflow runs the commands below, in the sandbox, with the event only in environment variables. Any change to a command, or to a script it names, asks again.\n\n${approving?.text ?? ''}`}
+        onConfirm={() => void useWorkflows.getState().approve(true)} onCancel={() => void useWorkflows.getState().approve(false)} />
     </section>
   );
 }
@@ -187,6 +196,7 @@ const LINE = 16;
 // ---- runs and a run's history ----------------------------------------------
 function RunsView({ id, parsed }: { id: string; parsed: Parsed }) {
   const narrow = useNarrow();
+  useWorkflows(w => w.runs);
   const runs = runsOf(id);
   const runId = useWorkflows(w => w.runId);
   const run = runs.find(r => r.id === runId) ?? (narrow ? undefined : runs[0]);
@@ -223,6 +233,7 @@ function RunDetail({ run, parsed }: { run: Run; parsed: Parsed }) {
   const [view, setView] = useState<'history' | 'canvas'>('history');
   const { openRun } = useWorkflows.getState();
   const wf = run.workflow;
+  const live = useWorkflows(w => w.live);
   return (
     <div data-run-detail={run.id} {...stylex.props(s.runDetail)}>
       {narrow && <Button data-runs-back onClick={() => openRun(wf, null)} sx={s.backLink}>← All runs</Button>}
@@ -230,6 +241,7 @@ function RunDetail({ run, parsed }: { run: Run; parsed: Parsed }) {
         <span {...stylex.props(s.runTitle)}><Dot status={run.status} /> {run.id} <span {...stylex.props(s.faint)}>{statusWord[run.status]}</span></span>
         <span {...stylex.props(s.itemMeta)}>Started {when(run.startedAt)}{run.endedAt ? ` · ended ${when(run.endedAt)} (${runLength(run)})` : ''}</span>
         <span {...stylex.props(s.runCause)}>{run.cause}</span>
+        {live && (run.status === 'running' || run.status === 'waiting') && <Button data-run-stop onClick={() => void useWorkflows.getState().stopRun(wf, run.id)}>Stop this run</Button>}
         {run.agents.length > 0 && <span {...stylex.props(s.itemMeta)}>Agents: {run.agents.map(a => `#${a}`).join(', ')}</span>}
       </div>
       {run.why && <p role="note" data-run-why {...stylex.props(s.why)}><strong>Why it stopped.</strong> {run.why}</p>}

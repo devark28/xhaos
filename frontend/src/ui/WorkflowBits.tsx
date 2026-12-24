@@ -4,6 +4,7 @@ import { colors } from './theme/tokens.stylex.ts';
 import { iconFor } from '../workflows/icons.ts';
 import type { CardKind } from '../workflows/catalog.ts';
 import { fixtures, type Run, type RunStatus, type StepStatus } from '../workflows/fixtures.ts';
+import { useWorkflows } from '../workflows/store.ts';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 // Fixed (UTC) so the fixtures read the same everywhere; the real page would use the appearance setting.
@@ -18,8 +19,16 @@ export function took(ms: number) {
   return `${h} h ${m % 60} min`;
 }
 export const runLength = (r: Run) => (r.endedAt ? took(Date.parse(r.endedAt) - Date.parse(r.startedAt)) : '');
-export const allRuns = fixtures.flatMap(f => f.runs.map(r => ({ run: r, workflow: f.id }))).sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt));
-export const runsOf = (id: string) => fixtures.find(f => f.id === id)?.runs ?? [];
+const fixtureRuns = fixtures.flatMap(f => f.runs.map(r => ({ run: r, workflow: f.id }))).sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt));
+// Where the page runs on a server, the runs are its own; otherwise the prototype's fixtures.
+export const allRuns = () => {
+  const s = useWorkflows.getState();
+  return s.live ? Object.entries(s.runs).flatMap(([workflow, runs]) => runs.map(run => ({ run, workflow }))).sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt)) : fixtureRuns;
+};
+export const runsOf = (id: string) => {
+  const s = useWorkflows.getState();
+  return s.live ? s.runs[id] ?? [] : fixtures.find(f => f.id === id)?.runs ?? [];
+};
 export const statusWord: Record<RunStatus | StepStatus, string> = { running: 'running', waiting: 'waiting', succeeded: 'succeeded', failed: 'failed', stopped: 'stopped', done: 'done', skipped: 'skipped', pending: 'not yet' };
 
 // A status is a shape first: filled, a ring, a dash. Only a failure and what is live take a colour.
