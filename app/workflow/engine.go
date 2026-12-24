@@ -1,0 +1,402 @@
+package workflow
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/devark28/xhaos/app/hook"
+	"github.com/devark28/xhaos/app/sqlitedb"
+)
+
+// Engine starts runs on events and walks them. It listens to the hook
+// engine (hook.Engine.Subscribe): an event is copied onto a queue and the
+// listener returns, so a workflow never slows an agent's turn.
+type Engine struct {
+	db    *sql.DB
+	hooks *hook.Engine
+	Lookup
+	// Now is the clock (tests).
+	Now func() time.Time
+	// Roots lists the project folders of a workspace: where a command may run
+	// (set by the backend; nil: the event's project only).
+	Roots func(ws string) []string
+
+	mu     sync.Mutex
+	queue  []hook.Event
+	wake   chan struct{}
+	busy   int // events not yet handled, runs not yet finished
+	ctx    context.Context
+	active map[int64]*activeRun
+	parsed map[string]*Workflow // by text hash
+
+	// startMu serializes deciding whether a run may start with a run's end
+	// releasing the next one waiting on its key.
+	startMu sync.Mutex
+	slots   chan struct{}
+	idle    *sync.Cond
+	runs    sync.WaitGroup // runs in flight, for a clean stop
+}
+
+type activeRun struct {
+	cancel context.CancelFunc
+	reason string // why it was stopped from outside ("" while it runs)
+}
+
+// NewEngine returns an engine that runs its steps with hooks' runners and
+// listens to its events. Start it with Run.
+func NewEngine(db *sql.DB, hooks *hook.Engine, l Lookup) *Engine {
+	e := &Engine{db: db, hooks: hooks, Lookup: l, Now: time.Now, wake: make(chan struct{}, 1),
+		active: map[int64]*activeRun{}, parsed: map[string]*Workflow{}, slots: make(chan struct{}, MaxActiveRuns), ctx: context.Background()}
+	e.idle = sync.NewCond(&e.mu)
+	if hooks != nil {
+		hooks.Subscribe(e.Handle)
+	}
+	return e
+}
+
+// Handle is the hook engine's listener: it must not block.
+func (e *Engine) Handle(ev hook.Event) {
+	if !Startable(ev.Kind) {
+		return
+	}
+	e.mu.Lock()
+	e.queue = append(e.queue, ev)
+	e.busy++
+	e.mu.Unlock()
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run recovers the runs a restart left, then handles events until ctx ends.
+// Runs that are still going when ctx ends stay `running` in the database and
+// are picked up by the next Run.
+func (e *Engine) Run(ctx context.Context) {
+	e.mu.Lock()
+	e.ctx = ctx
+	e.mu.Unlock()
+	e.recover()
+	for {
+		for {
+			e.mu.Lock()
+			if len(e.queue) == 0 {
+				e.mu.Unlock()
+				break
+			}
+			ev := e.queue[0]
+			e.queue = e.queue[1:]
+			e.mu.Unlock()
+			e.dispatch(ev)
+			e.done()
+		}
+		select {
+		case <-ctx.Done():
+			e.runs.Wait()
+			return
+		case <-e.wake:
+		}
+	}
+}
+
+func (e *Engine) done() {
+	e.mu.Lock()
+	e.busy--
+	e.idle.Broadcast()
+	e.mu.Unlock()
+}
+
+// Flush waits until every event is handled and every run has ended, for tests
+// and shutdown. It reports whether that happened within timeout.
+func (e *Engine) Flush(timeout time.Duration) bool {
+	t := time.AfterFunc(timeout, func() { e.mu.Lock(); e.idle.Broadcast(); e.mu.Unlock() })
+	defer t.Stop()
+	deadline := time.Now().Add(timeout)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for e.busy > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		e.idle.Wait()
+	}
+	return true
+}
+
+func (e *Engine) context() context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ctx
+}
+
+// Changed is told that a workflow was saved, switched or deleted.
+func (e *Engine) Changed(ws string) {
+	// A run that waits on a key may be free to go now.
+	e.releaseQueued()
+}
+
+// workflowOf parses a stored text once per hash.
+func (e *Engine) workflowOf(hash, text string) *Workflow {
+	e.mu.Lock()
+	w, ok := e.parsed[hash]
+	e.mu.Unlock()
+	if ok {
+		return w
+	}
+	p := Parse(text)
+	if !p.OK {
+		w = nil
+	} else {
+		w = p.Workflow
+	}
+	e.mu.Lock()
+	if len(e.parsed) > 200 {
+		e.parsed = map[string]*Workflow{}
+	}
+	e.parsed[hash] = w
+	e.mu.Unlock()
+	return w
+}
+
+// dispatch finds the workflows an event starts a run in.
+func (e *Engine) dispatch(ev hook.Event) {
+	rows, err := listRows(e.db, `workspace_id = ? AND enabled = 1`, ev.WorkspaceID)
+	if err != nil {
+		slog.Warn("workflow: list", "err", err)
+		return
+	}
+	if len(rows) == 0 {
+		return
+	}
+	view, depth, chain := e.Lookup.view(ev)
+	for _, row := range rows {
+		w := e.workflowOf(row.Hash, row.Text)
+		if w == nil || !w.Enabled || unsupported(w) != "" {
+			continue
+		}
+		for _, c := range w.Cards {
+			if c.Kind != "when" || c.Data["after"] != nil {
+				continue
+			}
+			evCard := w.Card(strString(c.Data["event"]))
+			if evCard == nil || evCard.Type != ev.Kind || !paramsMatch(evCard, view, ev) {
+				continue
+			}
+			roots := map[string]any{"event": view, "start": view, "vars": w.Vars, "steps": map[string]any{}, "run": map[string]any{}}
+			if where := strString(c.Data["where"]); where != "" {
+				ok, err := Condition(where, roots)
+				if err != nil {
+					e.refuse(row, ev, c.ID, view, depth, chain, "", fmt.Sprintf("the `where` of “%s” could not be read: %v", c.ID, err))
+					continue
+				}
+				if !ok {
+					continue
+				}
+			}
+			e.start(row, w, c, ev, view, depth+1, chain)
+		}
+	}
+}
+
+// paramsMatch checks the event card's own filters (project, outcome, provider, window).
+func paramsMatch(card *Card, view map[string]any, ev hook.Event) bool {
+	for _, k := range []string{"project", "outcome", "provider", "window"} {
+		want, _ := card.Data[k].(string)
+		if want == "" {
+			continue
+		}
+		var got string
+		switch k {
+		case "project":
+			if a, ok := view["agent"].(map[string]any); ok {
+				got, _ = a["project"].(string)
+			}
+		default:
+			got, _ = view[k].(string)
+		}
+		if got != want {
+			return false
+		}
+	}
+	return true
+}
+
+// limit is a workflow's limit: the text's, which may only lower the default.
+func limit(w *Workflow, name string) int {
+	def := 0
+	if info := limitInfo(name); info != nil {
+		def, _ = info.Default.(int)
+	}
+	if n, ok := number(w.Limits[name]); ok && int(n) >= 1 && int(n) < def {
+		return int(n)
+	}
+	return def
+}
+
+// runtimeLimit is the run's lifetime: the text's, or the default, when shorter.
+func runtimeLimit(w *Workflow) time.Duration {
+	def, _ := ParseDuration("24h")
+	if s, ok := w.Limits["runtime"].(string); ok {
+		if d, err := ParseDuration(s); err == nil && d > 0 && d < def {
+			return d
+		}
+	}
+	return def
+}
+
+// start decides whether a run may begin and writes it down. A refusal is
+// written as a run too, so the owner sees it (docs section 9).
+func (e *Engine) start(row Row, w *Workflow, c Card, ev hook.Event, view map[string]any, depth int, chain []string) {
+	e.startMu.Lock()
+	defer e.startMu.Unlock()
+	now := e.Now()
+	key := ""
+	if cc, ok := c.Data["concurrency"].(map[string]any); ok {
+		roots := map[string]any{"event": view, "start": view, "vars": w.Vars, "steps": map[string]any{}, "run": map[string]any{}}
+		k, err := ExpandText(strString(cc["key"]), roots)
+		if err != nil {
+			e.refuse(row, ev, c.ID, view, depth, chain, "", fmt.Sprintf("the concurrency key of “%s” could not be read: %v", c.ID, err))
+			return
+		}
+		key = k
+	}
+	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Card: c.ID, Start: view, Event: &ev}, Depth: depth, Chain: append(append([]string{}, chain...), w.ID), Key: key}
+	info.Deadline = now.Add(runtimeLimit(w))
+	refuse := func(why string) { e.refuseInfo(row, info, why) }
+
+	if depth > limit(w, "depth") {
+		refuse(fmt.Sprintf("limit depth (%d) reached: %s", limit(w, "depth"), strings.Join(info.Chain, " → ")))
+		return
+	}
+	runs, err := listRuns(e.db, `workflow_id = ? AND (status IN ('queued','running','waiting') OR started_at >= ?)`, row.ID, sqlitedb.Stamp(now.Add(-time.Hour-time.Minute)))
+	if err != nil {
+		slog.Warn("workflow: count runs", "err", err)
+		return
+	}
+	hour, live := 0, 0
+	status := RunRunning
+	for _, r := range runs {
+		if r.Status != RunRefused && !r.StartedAt.Before(now.Add(-time.Hour)) {
+			hour++
+		}
+		if r.Status == RunRunning || r.Status == RunWaiting {
+			live++
+		}
+		if key != "" && r.Info.Key == key && (r.Status == RunQueued || r.Status == RunRunning || r.Status == RunWaiting) {
+			if cc, _ := c.Data["concurrency"].(map[string]any); cc["on_conflict"] == "queue" {
+				status = RunQueued
+			} else {
+				refuse(fmt.Sprintf("concurrency key “%s” is busy (run %d); skipped", key, r.ID))
+				return
+			}
+		}
+	}
+	if hour >= limit(w, "runs_per_hour") {
+		refuse(fmt.Sprintf("limit runs_per_hour (%d) reached", limit(w, "runs_per_hour")))
+		return
+	}
+	if live >= limit(w, "concurrent") && status != RunQueued {
+		refuse(fmt.Sprintf("limit concurrent (%d) reached", limit(w, "concurrent")))
+		return
+	}
+	run := Run{WorkspaceID: row.WorkspaceID, WorkflowID: row.ID, Slug: row.Slug, TextHash: row.Hash, Status: status, StartedAt: now, Info: info}
+	id, err := e.insert(row, run)
+	if err != nil {
+		slog.Warn("workflow: start run", "err", err)
+		return
+	}
+	run.ID = id
+	if status == RunRunning {
+		e.launch(run)
+	}
+}
+
+// refuse writes a run that never started because the event could not be read.
+func (e *Engine) refuse(row Row, ev hook.Event, card string, view map[string]any, depth int, chain []string, key, why string) {
+	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Card: card, Start: view, Event: &ev}, Depth: depth, Chain: chain, Key: key}
+	e.refuseInfo(row, info, why)
+}
+
+func (e *Engine) refuseInfo(row Row, info RunInfo, why string) {
+	now := e.Now()
+	info.StoppedBecause = why
+	run := Run{WorkspaceID: row.WorkspaceID, WorkflowID: row.ID, Slug: row.Slug, TextHash: row.Hash, Status: RunRefused, StartedAt: now, EndedAt: now, Info: info}
+	if _, err := e.insert(row, run); err != nil {
+		slog.Warn("workflow: log refused run", "err", err)
+	}
+}
+
+func (e *Engine) insert(row Row, run Run) (int64, error) {
+	tx, err := e.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := keepText(tx, row.Hash, row.Text); err != nil {
+		return 0, err
+	}
+	id, err := insertRun(tx, run)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// releaseQueued starts the oldest queued run of each key that is free.
+func (e *Engine) releaseQueued() {
+	e.startMu.Lock()
+	defer e.startMu.Unlock()
+	queued, err := listRuns(e.db, `status = 'queued' ORDER BY id`)
+	if err != nil {
+		slog.Warn("workflow: list queued", "err", err)
+		return
+	}
+	for _, q := range queued {
+		busy, _ := listRuns(e.db, `workflow_id = ? AND status IN ('running','waiting')`, q.WorkflowID)
+		taken := false
+		for _, r := range busy {
+			if r.Info.Key == q.Info.Key {
+				taken = true
+			}
+		}
+		if taken {
+			continue
+		}
+		q.Status = RunRunning
+		if err := updateRun(e.db, q); err != nil {
+			slog.Warn("workflow: release", "err", err)
+			continue
+		}
+		e.launch(q)
+	}
+}
+
+// Stop ends a run from outside: queued ones at once, running ones at their
+// next card (a command in flight is killed).
+func (e *Engine) Stop(r Run) error {
+	reason := "stopped by you at " + e.Now().Format("15:04")
+	e.mu.Lock()
+	a := e.active[r.ID]
+	if a != nil {
+		a.reason = reason
+		a.cancel()
+	}
+	e.mu.Unlock()
+	if a != nil {
+		return nil
+	}
+	cur, err := getRun(e.db, r.WorkspaceID, r.ID)
+	if err != nil {
+		return err
+	}
+	if cur.Status != RunQueued && cur.Status != RunRunning && cur.Status != RunWaiting {
+		return nil
+	}
+	cur.Status, cur.EndedAt, cur.Info.StoppedBecause = RunStopped, e.Now(), reason
+	return updateRun(e.db, cur)
+}
