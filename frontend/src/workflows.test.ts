@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { parse } from 'yaml';
+import { casesText } from './workflows/cases.ts';
 import { crossProject, fixtures, fixPipeline, limitFailover, reviewLoop } from './workflows/fixtures.ts';
 import { badgesOf, parseWorkflow, summaryOf } from './workflows/model.ts';
 import { buildSchema, schemaText } from './workflows/schema.ts';
@@ -13,6 +14,11 @@ const withText = (base: string, from: string, to: string) => { assert.ok(base.in
 test('the committed JSON Schema is the one the catalog generates', () => {
   const committed = readFileSync(new URL('../../docs/workflows.schema.json', import.meta.url), 'utf8');
   assert.equal(committed, schemaText(), 'run: npm run workflows:schema');
+});
+
+test('the shared cases of the two checkers are the ones model.ts gives', () => {
+  const committed = readFileSync(new URL('../../app/workflow/testdata/cases.json', import.meta.url), 'utf8');
+  assert.equal(committed, casesText(), 'run: npm run workflows:cases');
 });
 
 test('every fixture workflow is valid for the checker and for the JSON Schema', () => {

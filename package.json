@@ -15,7 +15,8 @@
     "check": "npm run typecheck && node scripts/build.mjs && node --check scripts/dev.mjs",
     "test": "node --test frontend/src/*.test.ts",
     "typecheck": "tsc -p .",
-    "workflows:schema": "node frontend/src/workflows/write-schema.ts"
+    "workflows:schema": "node frontend/src/workflows/write-schema.ts",
+    "workflows:cases": "node frontend/src/workflows/write-cases.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",
