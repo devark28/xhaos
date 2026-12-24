@@ -7,11 +7,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-
-	"github.com/devark28/xhaos/app/llm"
-	"github.com/devark28/xhaos/app/policy"
-	"github.com/devark28/xhaos/app/sandbox"
-	"github.com/devark28/xhaos/app/tool"
 )
 
 // command runs a command hook: the command the owner approved, in the
@@ -47,23 +42,8 @@ func (e *Engine) command(ctx context.Context, h Hook, ev Event) (status, msg str
 	if err != nil {
 		return RunFailed, err.Error()
 	}
-	raw, _ := json.Marshal(map[string]string{"command": h.Command})
-	call, err := tool.Prepare(ev.ProjectRoot, llm.ToolCall{ID: "hook-" + ev.ID, Name: "bash", Input: raw})
-	if err != nil {
-		return RunFailed, err.Error()
-	}
-	if verdict, why := a.Policy.Gate(call.Effect, call.Commit); verdict == policy.Deny {
-		return RunSkipped, "Not run: " + why + "."
-	}
-	env := Env(h, ev)
-	if ev.ProjectRoot != "" {
-		env = append(env, "XHAOS_PROJECT_CACHE="+e.Sandbox.ProjectCache(ev.ProjectRoot))
-	}
-	out, err := tool.ExecuteWith(ctx, ev.ProjectRoot, e.Sandbox, sandbox.Extra{Env: env}, call)
-	if err != nil {
-		return RunFailed, err.Error()
-	}
-	return RunOK, out
+	status, out := e.RunCommand(ctx, CommandRun{Event: ev, Command: h.Command, Policy: a.Policy, Hook: h, ID: "hook-" + ev.ID})
+	return status, out
 }
 
 // revoke switches a command hook off and takes its approval away, so that

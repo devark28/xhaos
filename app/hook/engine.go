@@ -585,7 +585,7 @@ func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
 	status, msg, freed := RunFailed, "", int64(0)
 	switch h.Action {
 	case ActionCleanCaches:
-		status, msg, freed = e.cleanCaches(ctx, h, ev)
+		status, msg, freed = e.cleanCaches(ctx, h.WorkspaceID, ev)
 	case ActionCommand:
 		status, msg = e.command(ctx, h, ev)
 	case ActionNotify:
@@ -611,11 +611,11 @@ func (e *Engine) runHook(ctx context.Context, h Hook, ev Event) {
 	}
 }
 
-func (e *Engine) cleanCaches(ctx context.Context, h Hook, ev Event) (status, msg string, freed int64) {
+func (e *Engine) cleanCaches(ctx context.Context, ws string, ev Event) (status, msg string, freed int64) {
 	if ev.ProjectRoot == "" {
 		return RunSkipped, "The agent has no project folder.", 0
 	}
-	set, err := settingsOf(e.db, h.WorkspaceID)
+	set, err := settingsOf(e.db, ws)
 	if err != nil {
 		return RunFailed, err.Error(), 0
 	}

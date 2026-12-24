@@ -293,19 +293,7 @@ func (e *Engine) notify(ctx context.Context, h Hook, ev Event) (status, msg stri
 	if text == "" {
 		return RunSkipped, "The message came out empty."
 	}
-	if e.Live != nil {
-		e.Live(Notice{WorkspaceID: h.WorkspaceID, Kind: NoticeNotify, Text: clipRunes(text, 300), AgentID: ev.AgentID})
-	}
-	msg = "Shown on the page: " + text
-	if h.Options.WebhookURL != "" {
-		host := hostOf(h.Options.WebhookURL)
-		code, err := e.postWebhook(ctx, h, ev, text)
-		if err != nil {
-			return RunFailed, msg + "\nWebhook " + host + ": " + err.Error()
-		}
-		msg += fmt.Sprintf("\nWebhook %s: sent (%d).", host, code)
-	}
-	return RunOK, msg
+	return e.Notify(ctx, ev, text, h.Options.WebhookURL)
 }
 
 func hostOf(raw string) string {
@@ -330,7 +318,7 @@ type webhookBody struct {
 	Link       string    `json:"link,omitempty"`
 }
 
-func (e *Engine) postWebhook(ctx context.Context, h Hook, ev Event, text string) (int, error) {
+func (e *Engine) postWebhook(ctx context.Context, target string, ev Event, text string) (int, error) {
 	if e.Webhook == nil {
 		return 0, fmt.Errorf("webhooks are not available here")
 	}
@@ -338,7 +326,7 @@ func (e *Engine) postWebhook(ctx context.Context, h Hook, ev Event, text string)
 		Agent: ev.AgentID, AgentTitle: ev.AgentTitle, Project: ev.ProjectID, Link: e.agentLink(ev.AgentID)})
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.Options.WebhookURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return 0, fmt.Errorf("not a usable address")
 	}
