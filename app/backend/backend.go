@@ -56,6 +56,7 @@ import (
 	"github.com/devark28/xhaos/app/sqlitedb"
 	"github.com/devark28/xhaos/app/supervisor"
 	"github.com/devark28/xhaos/app/web"
+	"github.com/devark28/xhaos/app/workflow"
 	"github.com/devark28/xhaos/app/workspace"
 )
 
@@ -147,6 +148,10 @@ type Services struct {
 	// HookEngine turns events into hook runs; the workflows feature
 	// subscribes to it (hook.Engine.Subscribe).
 	HookEngine *hook.Engine
+	// Workflows is the page's API for workflows and their runs; the engine
+	// starts runs on the hook engine's events.
+	Workflows      *workflow.Service
+	WorkflowEngine *workflow.Engine
 	// Artifacts is the page's view of the agents' trays; ArtifactFiles
 	// streams downloads (artifact.Path, behind the session check).
 	Artifacts     *artifact.Service
@@ -209,6 +214,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		{"cmdenv", cmdenv.Migrate},
 		{"hook", hook.Migrate},
 		{"limit", limit.Migrate},
+		{"workflow", workflow.Migrate},
 	}
 	for _, step := range steps {
 		if err := step.migrate(db); err != nil {
@@ -425,6 +431,23 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	hooks.Live = opts.HookLive
 	hooks.Actions = agents
 	hooks.Models = hookModels{providers: providers, limits: limits}
+	flows := workflow.NewEngine(db, hooks, workflow.Lookup{
+		Agent: store.Get,
+		ProjectName: func(ws string, id int64) string {
+			if p, err := project.Get(db, ws, id); err == nil {
+				return p.Name
+			}
+			return ""
+		},
+	})
+	flows.Roots = func(ws string) []string {
+		list, _ := project.NewService(db).Projects(ws)
+		out := make([]string, 0, len(list))
+		for _, p := range list {
+			out = append(out, p.Path)
+		}
+		return out
+	}
 	hooks.BaseURL = opts.NodeURL
 	if hooks.Webhook = opts.HookWebhook; hooks.Webhook == nil {
 		hooks.Webhook = web.Client(false)
@@ -487,9 +510,11 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		schedules.Unlocked = func(ws string) bool { return !box.Box(ws).IsLocked() }
 	}
 	mcpTokens := mcpserver.NewService(db)
+	flowService := workflow.NewService(db, flows)
 	mcpDeps := mcpserver.Deps{
 		Schedules: schedules, Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
 		Artifacts: trays, Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
+		Workflows: flowService,
 	}
 	if vault != nil {
 		mcpTokens.Verify = vault.Verify
@@ -522,45 +547,47 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		}
 	}
 	services := &Services{
-		Schedules:     schedules,
-		MCPTokens:     mcpTokens,
-		MCPEndpoint:   mcpEndpoint,
-		db:            db,
-		runner:        runner,
-		Workspaces:    workspace.NewService(db),
-		Agents:        agents,
-		Events:        eventlog.NewService(db),
-		Providers:     provider.NewService(providers),
-		Btw:           side,
-		Tools:         catalog,
-		Projects:      project.NewService(db),
-		MCP:           mcp.NewService(tools),
-		Channels:      channels,
-		Files:         attachment.NewService(files),
-		Memories:      memories,
-		Boards:        boards,
-		Usage:         spend,
-		Limits:        limits,
-		Prefs:         prefs.NewService(db),
-		Secrets:       secrets,
-		Danger:        risky,
-		Skills:        skills,
-		Web:           webs,
-		Dictation:     dictation.NewService(db, opts.Dictation),
-		Nodes:         nodes,
-		Hooks:         hook.NewService(db, hooks),
-		CommandEnv:    commandEnv,
-		HookEngine:    hooks,
-		Timers:        timers,
-		NodeHub:       nodeHub,
-		Classifier:    runner.Classifier,
-		mcp:           tools,
-		egress:        out,
-		Vault:         vault,
-		Artifacts:     artifact.NewService(trays),
-		ArtifactFiles: trays,
-		Recall:        recaller,
-		recallStore:   recallStore,
+		Schedules:      schedules,
+		MCPTokens:      mcpTokens,
+		MCPEndpoint:    mcpEndpoint,
+		db:             db,
+		runner:         runner,
+		Workspaces:     workspace.NewService(db),
+		Agents:         agents,
+		Events:         eventlog.NewService(db),
+		Providers:      provider.NewService(providers),
+		Btw:            side,
+		Tools:          catalog,
+		Projects:       project.NewService(db),
+		MCP:            mcp.NewService(tools),
+		Channels:       channels,
+		Files:          attachment.NewService(files),
+		Memories:       memories,
+		Boards:         boards,
+		Usage:          spend,
+		Limits:         limits,
+		Prefs:          prefs.NewService(db),
+		Secrets:        secrets,
+		Danger:         risky,
+		Skills:         skills,
+		Web:            webs,
+		Dictation:      dictation.NewService(db, opts.Dictation),
+		Nodes:          nodes,
+		Hooks:          hook.NewService(db, hooks),
+		CommandEnv:     commandEnv,
+		HookEngine:     hooks,
+		Workflows:      flowService,
+		WorkflowEngine: flows,
+		Timers:         timers,
+		NodeHub:        nodeHub,
+		Classifier:     runner.Classifier,
+		mcp:            tools,
+		egress:         out,
+		Vault:          vault,
+		Artifacts:      artifact.NewService(trays),
+		ArtifactFiles:  trays,
+		Recall:         recaller,
+		recallStore:    recallStore,
 	}
 	if !opts.DisableRuns {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -573,8 +600,9 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 		services.scheduleCancel = cancel
 		services.scheduleWG.Add(1)
 		go func() { defer services.scheduleWG.Done(); schedules.Run(ctx) }()
-		services.scheduleWG.Add(2)
+		services.scheduleWG.Add(3)
 		go func() { defer services.scheduleWG.Done(); hooks.Run(ctx) }()
+		go func() { defer services.scheduleWG.Done(); flows.Run(ctx) }()
 		go func() { defer services.scheduleWG.Done(); timers.Run(ctx) }()
 	}
 	return services, nil

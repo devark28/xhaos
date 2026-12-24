@@ -340,6 +340,7 @@ func bindings(s *backend.Services) []application.Service {
 		application.NewService(s.Dictation),
 		application.NewService(s.Nodes),
 		application.NewService(s.Hooks),
+		application.NewService(s.Workflows),
 		application.NewService(s.CommandEnv),
 		application.NewService(s.Classifier.Owner()),
 		application.NewService(s.MCPTokens),
