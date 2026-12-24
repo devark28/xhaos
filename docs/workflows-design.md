@@ -957,6 +957,135 @@ Prototype → production notes: the catalog moves to Go (the tables are plain da
 or generated from the same JSON; `yaml` stays in the frontend for the canvas’s
 text edits; `ajv` is a dev dependency used by tests only.
 
+### 12.1 Engine plan
+
+What the Go side looks like, so steps 1 and 2 can be reviewed before they are
+built. **[guess]** marks a choice nobody has confirmed; the rest follows from the
+sections above or from code that exists.
+
+**Package.** One feature package, `app/workflow`: `catalog.go` (the tables of 4.4
+and 4.5 as Go data), `check.go` (parse and check, a port of `model.ts`), `expr.go`
+(the expression language and `${…}` templates), `store.go`, `service.go` (what the
+page and the MCP tools call), `engine.go` (runs). YAML is `go.yaml.in/yaml/v4`
+(already in `go.sum` through another module; it becomes a direct dependency).
+The MCP tools live in `app/mcpserver/workflow.go` and call an interface of the
+service. No new process, no new port.
+
+**Tables** (step 1 and 2). The text is the source of truth; a column exists only
+where the engine must query by it. Anything else is a JSON blob, so a new field in
+the language is a change to the checker, not a migration.
+
+```
+workflows      (id, workspace_id, slug, text, hash, enabled, approved_json, created_at, updated_at)   unique (workspace_id, slug)
+workflow_texts (hash, text)                      -- every text a run has read, so a run can be explained later (open question 11)
+workflow_runs  (id, workspace_id, workflow_id, text_hash, status, started_at, ended_at, info_json)
+workflow_steps (run_id, card, visit, attempt, status, started_at, ended_at, data_json)
+```
+
+`slug` is the `workflow:` id, copied from the text on save: it is how a run, a
+`workflow.run_finished` event and the MCP tools name a workflow. Name, description,
+limits, cards: parsed from `text` when read. `approved_json` holds the approved
+command texts (hashes) and their script fingerprints. `info_json` of a run holds the
+event that started it (`cause`), `depth`, `chain`, counters (`steps`, `agents`),
+`stopped_because` and `at_card`. `data_json` of a step holds `input`, `output`,
+`note`, `error`. `workflow_waits` and `workflow_moves` arrive with steps 3 and 5.
+Retention: the newest 1000 runs of a workspace, never a `running` or `waiting` one.
+Both new tables are created by `workflow.Migrate`, after `hook.Migrate`.
+
+**Events in.** `hook.Engine` already turns the event log, timers and the
+`provider.*` / `memory.*` emits into `hook.Event`s and has `Subscribe`: listeners
+see every event, in order, on the engine's goroutine, and must not block. The
+workflow engine is one such listener. It copies the event onto its own queue and
+returns; its own goroutine matches and runs, so a workflow never slows an agent's
+turn (section 10). Nothing about how events are made changes. The `Event` is
+turned into the `event.…` shape of 4.4 (`event.agent.id`, `event.outcome`, …) by
+one function, `view(ev)`, so the checker's field lists and the runtime agree
+(tested). `git` and `result` fields of the agent payload are step 4; until then
+`event.git` is empty **[guess: empty, not an error]**.
+
+**Starting a run.** For each enabled workflow of the event's workspace, for each
+when card without `after` whose event card has the event's kind and passes its
+parameters (`project`, `outcome`, `provider`, `window`): evaluate `where`, then
+`concurrency` (skip: no run, a logged "skipped" row; queue: the run waits in
+`running`-not-started order **[guess: a per-key FIFO in memory, rebuilt from the
+rows on restart]**), then the limits (below), then insert the run row and the
+text row in one transaction and hand the run to the executor. A refused start is
+written as a run with status `stopped` and a `stopped_because`, so the owner sees
+it (section 9).
+
+**Running.** One goroutine per run, at most `concurrent` per workflow and 8 in
+total **[guess]**. It walks the cards: a card is ready when its `after` cards are
+done or skipped (`join`), its `if` is true, and it is below `max_visits`. Each
+visit writes its step row `running` before, and `done` / `failed` / `skipped` after,
+with input and output. `on_error` and `retries` apply; `on_fail` runs when the run
+fails or is stopped. Step 2 runs `notify`, `command` and `clean_caches`; they call
+the hook package's own code (an exported `Notify`, `RunCommand`, `CleanCaches` on
+`hook.Engine`, split out of the hook runners and used by both), so the sandbox, the
+policy gate, the webhook rules and the cache settings are the same ones, not copies.
+A workflow that uses a card the engine can not run yet (a wait, `agent.*`,
+`model.*`, `github.pull_request`, `owner.ask`) saves and checks fine but **can not be
+enabled** until its step ships: `SetEnabled` says which card.
+
+**Waits, timers and restarts** (step 3, designed now so step 2 does not close it).
+A when card with `after` writes a `workflow_waits` row: run, card, event type,
+filter, `since_event_id`, `deadline`, `needed`, `matched`. The deadline is also an
+`app/timer` timer (kind `workflow.wake`, key `run/card/visit`); timer handlers are
+at-least-once and must not block, so the handler queues a job that re-reads the row
+and does nothing when it is already resolved. A start event is matched in memory;
+a wait is matched from the same listener against the open waits of the workspace,
+and on start-up the event log is searched from `since_event_id` for what came while
+Xhaos was down (4.7). `agent.idle` and `time.elapsed` start events use their own
+timers (`workflow.idle`, `workflow.time`), set when the event that begins the rest
+arrives and when a workflow is enabled (as `hook.Engine.CatchUp` does for hooks),
+and cancelled when the agent works again. On start the engine loads every `running`
+and `waiting` run: a running step with a retry-safe action is resumed, one without
+(`command`) is marked `failed` with the note "interrupted by a restart" and
+`on_error` applies (section 8).
+
+**Agents** (step 4). `agent.start` calls `agent.Service.Create` (the same call the
+hook's `start_agent` and the MCP `create_agent` use), with the agent's origin set to
+`{kind: workflow, workflow, run, card, visit, depth, chain}` **[guess: one `origin`
+JSON column replaces `started_by_hook`, `hook_depth`, `hook_chain`; hook-started
+agents are shown as before until the hooks are gone]**. The step is idempotent by
+(run, card, visit): after a restart it looks for an agent with that origin before
+making another. **Continue** is `agent.message` (it wakes the agent, and brings a
+terminated one back, as the MCP `start_agent` does). **Fork** has no action in the
+language yet **[guess: `agent.start` gains `fork: { from: ${…}, at: last }`, using
+`agent.Service.Fork` and its source-worktree rule; ask before building]**. The
+guard of section 9 is one place, `workflow/guard.go`: it reads `depth` and `chain`
+off the agent that caused the run, so a workflow-started agent's events start runs
+at `depth + 1`.
+
+**Approvals.** Two, as in 4.5. *Saved:* enabling a workflow with `command` cards
+stores the hash of each command text and the fingerprints of the scripts it names
+(the hook package's `scriptSet`, exported), per project folder. Editing a command
+text, or a script, makes the workflow `needs approval`: it is switched off and the
+run says why. A model's `workflow_save` can never enable or approve: it writes
+`enabled: false`. *Ask* (step 6): a Questions entry of a new kind with the run and
+card, answered like an approval; the step is `waiting` until then.
+
+**Limits.** `runs_per_hour` and `concurrent` are checked when a run would start,
+`depth` from the causing agent, `steps` and `agents` when a card is about to run,
+`runtime` by a deadline (a timer in step 3; a check between cards in step 2). The
+defaults are `limitDefaults` in the catalog. A workflow may lower a limit and not
+raise it above the default without the owner's approval of the text. Constants for
+the later steps stay in one file, `workflow/config.go`: `MaxEmitBytes = 16 KB` and
+`MaxEmitsPerMinute = 60` per name for `custom.<name>` **[guess: not confirmed]**,
+`MaxRunsKept = 1000`, `MaxActiveRuns = 8`.
+
+**What replaces Settings → Hooks.** The Workflows tab (already in the app) is the
+list, editor, runs and status; the hook-run log and the *Hooks* form go. In step 2
+both exist side by side, so the owner can re-enter a hook as a workflow, watch it
+run, and delete the hook. When the last hook is gone Settings → Hooks is removed;
+*Build caches*, *Command environment* and the *event log* switch keep their own
+sections. The hook package stays as the event source, the cache cleaner and the
+command-environment hook; its hook rows and runner are removed in a later change,
+not by this one **[guess]**. No migration code, as in section 11.
+
+**Not in steps 1–2** (so nobody looks for it): waits and timers (3), agents and
+`submit_result` (4), model moves (5), webhooks, `custom.<name>` emit, `github.pull_request`
+and Questions approvals (6), editing the canvas on the real store (7).
+
 ## 13. Open questions
 
 1. **One checker or two?** The frontend needs one to give instant feedback; the
