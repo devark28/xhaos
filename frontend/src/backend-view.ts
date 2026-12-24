@@ -33,6 +33,7 @@ function node(agent: BackendAgent): Agent & { children: Agent[]; activity: Entry
 const toolVerbs: Record<string, string> = {
   // the supervisor chat's tools (the MCP tools, app/supervisor)
   schedule_create: 'Create schedule', schedule_list: 'List schedules', schedule_delete: 'Delete schedule',
+  workflow_list: 'List workflows', workflow_get: 'Read workflow', workflow_check: 'Check workflow', workflow_save: 'Draft workflow',
   list_agents: 'List agents', get_agent: 'Look at', list_questions: 'List questions', wait_for_events: 'Wait for events', list_projects: 'List projects', list_models: 'List models',
   list_channels: 'List channels', read_channel: 'Read channel', list_artifacts: 'List artifacts', read_artifact: 'Read artifact', create_agent: 'Start', start_agent: 'Resume', stop_agent: 'Stop', set_model: 'Switch model of', send_message: 'Message', answer_question: 'Answer',
   post_channel: 'Post to channel', open_channel: 'Open channel with', list_dir: 'List', read_file: 'Read', search: 'Search', write_file: 'Write', edit_file: 'Edit', bash: 'Run', channel_create: 'Open channel', channel_send: 'Send to', spawn_agent: 'Spawn',

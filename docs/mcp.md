@@ -23,8 +23,8 @@ A token reaches only the workspace it was created in. **Revoke** (same section) 
 
 | Scope | What the client may do | Tools |
 |---|---|---|
-| `read` | List agents and their status, read their messages and tool calls, list pending questions and approvals, read channels, wait for events | `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel`, `list_artifacts`, `read_artifact` |
-| `drive` | Create top-level agents, send them messages and tasks, start (or bring back) and stop (or terminate) them, open a channel with an agent, post to channels | `create_agent`, `send_message`, `set_model`, `start_agent`, `stop_agent`, `open_channel`, `post_channel` |
+| `read` | List agents and their status, read their messages and tool calls, list pending questions and approvals, read channels, wait for events | `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel`, `list_artifacts`, `read_artifact`, `workflow_list`, `workflow_get`, `workflow_check` |
+| `drive` | Create top-level agents, send them messages and tasks, start (or bring back) and stop (or terminate) them, open a channel with an agent, post to channels | `create_agent`, `send_message`, `set_model`, `start_agent`, `stop_agent`, `open_channel`, `post_channel`, `workflow_save` |
 | `answer` | Answer agents' questions (`ask_user`) for you, or dismiss them | `answer_question` |
 | `approve-feature-branch` | Allow or deny an agent's git commit or push, only when it stays on branches that are not protected | `answer_question` |
 
@@ -49,7 +49,7 @@ A client sees only the tools its token's scopes allow. Give each token the least
 Every tool belongs to one registry entry that says who calls it (`Audience`: the `tool.Info` of an agent's tool, the `toolDef` of the endpoint's), and a test keeps the two registries and this list in step. The Tools section of the page (Settings) shows the same, with a badge on each tool.
 
 - **Internal** (an agent's own tools; the owner's policy gates every call, and a token never calls them): `list_dir`, `read_file`, `search`, `write_file`, `edit_file`, `bash`, `ask_user`, `read_attachment`, `propose_title`, `secrets_list`, `skill_read`, `web_search`, `web_fetch`, `nodes_list`, `node_run`, `node_job`, `node_copy`, `agents_list`, `channel_create`, `channel_send`, `channel_list`, `channel_read`, `models_list`, `subagent_terminate`, `spawn_agent`, `memory_list`, `memory_read`, `memory_save`, `board_list`, `board_read`, `board_create`, `board_add_note`, `board_add_image`, `board_add_shapes`, `board_edit`, `artifact_write`, `history_search`, `history_read`.
-- **External** (this endpoint's, for your tokens and the supervisor chat; a token's scopes decide which it sees; agents never call them): `schedule_create`, `schedule_list`, `schedule_delete`, `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel`, `list_artifacts`, `read_artifact`, `create_agent`, `send_message`, `start_agent`, `stop_agent`, `post_channel`, `open_channel`, `answer_question`.
+- **External** (this endpoint's, for your tokens and the supervisor chat; a token's scopes decide which it sees; agents never call them): `schedule_create`, `schedule_list`, `schedule_delete`, `list_agents`, `get_agent`, `list_questions`, `wait_for_events`, `list_projects`, `list_models`, `list_channels`, `read_channel`, `list_artifacts`, `read_artifact`, `workflow_list`, `workflow_get`, `workflow_check`, `workflow_save`, `create_agent`, `send_message`, `start_agent`, `stop_agent`, `post_channel`, `open_channel`, `answer_question`.
 - **Both** (the same name and meaning in both registries): `set_model`.
 
 Tools of MCP servers you connect (named `mcp__<server>__<tool>`) are agent tools, gated like the rest, and are listed per server.

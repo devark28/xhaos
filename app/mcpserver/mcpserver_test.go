@@ -270,12 +270,12 @@ func TestScopesDecideTheTools(t *testing.T) {
 	e := setup(t, false, false)
 	readOnly := e.connect(t, e.token(t, "reader", mcpserver.ScopeRead))
 	names := strings.Join(toolNames(t, readOnly), " ")
-	for _, want := range []string{"list_agents", "get_agent", "list_questions", "wait_for_events", "list_channels", "read_channel", "list_artifacts", "read_artifact"} {
+	for _, want := range []string{"list_agents", "get_agent", "list_questions", "wait_for_events", "list_channels", "read_channel", "list_artifacts", "read_artifact", "workflow_list", "workflow_get", "workflow_check"} {
 		if !strings.Contains(names, want) {
 			t.Errorf("read scope lacks %s: %s", want, names)
 		}
 	}
-	for _, not := range []string{"create_agent", "send_message", "set_model", "answer_question", "post_channel"} {
+	for _, not := range []string{"create_agent", "send_message", "set_model", "answer_question", "post_channel", "workflow_save"} {
 		if strings.Contains(names, not) {
 			t.Errorf("read scope has %s", not)
 		}
@@ -284,7 +284,7 @@ func TestScopesDecideTheTools(t *testing.T) {
 		t.Error("read scope sent a message")
 	}
 	all := e.connect(t, e.token(t, "all", mcpserver.Scopes...))
-	if n := len(toolNames(t, all)); n != 18 {
+	if n := len(toolNames(t, all)); n != 22 {
 		t.Errorf("all scopes: %d tools", n)
 	}
 	answerOnly := e.connect(t, e.token(t, "answers", mcpserver.ScopeAnswer))

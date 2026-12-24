@@ -31,6 +31,8 @@ type Deps struct {
 	Store     *agent.Store
 	Channels  *channel.Service
 	Projects  *project.Service
+	// Workflows: the tools read workflows and save drafts (never switch on).
+	Workflows Workflows
 	Events    *eventlog.Service
 	// Providers lists a workspace's model providers (no secrets).
 	// Artifacts are the agents' output trays (read here, never written).
