@@ -114,3 +114,27 @@ func (s *Server) workflowSave(_ context.Context, id identity, in workflowSaveIn)
 	return map[string]any{"id": it.Slug, "enabled": it.Enabled, "needs_approval": it.NeedsApproval,
 		"note": "Saved as a draft: it is off. Only the owner switches it on, on the Workflows page, and approves any command in it."}, nil
 }
+
+type eventEmitIn struct {
+	// Name is the event's name: custom.<name>, or just <name> (lowercase letters, digits and _, at most 40 characters).
+	Name string `json:"name"`
+	// Data is any JSON, at most 16 KB: workflows read it as event.data.
+	Data any `json:"data,omitempty"`
+	// Project is a project's name the event is about (optional).
+	Project string `json:"project,omitempty"`
+}
+
+// eventEmit emits custom.<name>. Through the supervisor chat it is emitted by
+// that agent (event.emitted_by: agent, with its number); through a token, by
+// the token (mcp, with its name). The emitter is told the event's id and the
+// runs it started (docs/workflows-design.md section 4.4).
+func (s *Server) eventEmit(_ context.Context, id identity, in eventEmitIn) (any, error) {
+	if s.d.EmitEvent == nil {
+		return nil, fmt.Errorf("workflows unavailable")
+	}
+	by := workflow.Emitter{Kind: workflow.ByMCP, Token: id.Name}
+	if id.SupervisorID != 0 {
+		by = workflow.Emitter{Kind: workflow.ByAgent, Agent: id.SupervisorID}
+	}
+	return s.d.EmitEvent(workflow.EmitRequest{WorkspaceID: id.Workspace, Name: in.Name, Data: in.Data, Project: in.Project, By: by})
+}

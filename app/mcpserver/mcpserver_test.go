@@ -284,8 +284,8 @@ func TestScopesDecideTheTools(t *testing.T) {
 		t.Error("read scope sent a message")
 	}
 	all := e.connect(t, e.token(t, "all", mcpserver.Scopes...))
-	if n := len(toolNames(t, all)); n != 22 {
-		t.Errorf("all scopes: %d tools", n)
+	if n := len(toolNames(t, all)); n != 23 {
+		t.Errorf("all scopes: %d tools, want 23", n)
 	}
 	answerOnly := e.connect(t, e.token(t, "answers", mcpserver.ScopeAnswer))
 	if names := toolNames(t, answerOnly); strings.Join(names, " ") != "answer_question" {

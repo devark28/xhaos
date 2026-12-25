@@ -515,7 +515,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 	mcpDeps := mcpserver.Deps{
 		Schedules: schedules, Agents: agents, Store: store, Channels: channels, Projects: project.NewService(db), Events: eventlog.NewService(db),
 		Artifacts: trays, Providers: providers.List, ProjectRoot: runner.ProjectRoot, Version: opts.Version,
-		Workflows: flowService,
+		Workflows: flowService, EmitEvent: flows.EmitCustom,
 	}
 	if vault != nil {
 		mcpTokens.Verify = vault.Verify

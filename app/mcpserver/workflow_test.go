@@ -1,9 +1,15 @@
 package mcpserver_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/devark28/xhaos/app/mcpserver"
 	"github.com/devark28/xhaos/app/workflow"
 )
 
@@ -63,6 +69,72 @@ func TestWorkflowToolsDraftButNeverEnable(t *testing.T) {
 	for _, n := range e.s.MCPEndpoint.Local().Names() {
 		if strings.HasPrefix(n, "workflow_") && n != "workflow_list" && n != "workflow_get" && n != "workflow_check" && n != "workflow_save" {
 			t.Errorf("unexpected tool %s", n)
+		}
+	}
+}
+
+const onDeploy = `workflow: on-deploy
+name: On deploy
+events:
+  deployed:
+    type: custom.deploy_done
+    where: event.data.env == 'prod'
+actions:
+  notify_owner:
+    type: notify
+    after: events.deployed
+    with:
+      message: "deployed ${event.data.env} by ${event.emitted_by}"
+`
+
+// event_emit starts the workflows listening for the name: a token's emit is
+// `mcp`, the supervisor chat's is `agent` with its number.
+func TestEventEmitToolStartsRuns(t *testing.T) {
+	e := setup(t, true, false)
+	it, err := e.s.Workflows.Save(workflow.SaveRequest{WorkspaceID: ws, Text: onDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Workflows.SetEnabled(workflow.EnableRequest{WorkspaceID: ws, ID: it.ID, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	cs := e.connect(t, e.token(t, "ci-bot", mcpserver.Scopes...))
+	out := ok(t, cs, "event_emit", map[string]any{"name": "deploy_done", "data": map[string]any{"env": "prod"}})
+	if runs, _ := out["runs"].([]any); len(runs) != 1 || out["eventId"] == "" || out["message"] != "logged, 1 run started" {
+		t.Fatalf("emit: %v", out)
+	}
+	out = ok(t, cs, "event_emit", map[string]any{"name": "custom.deploy_done", "data": map[string]any{"env": "dev"}})
+	if out["message"] != "logged, 0 runs started" {
+		t.Fatalf("where: %v", out)
+	}
+	if text, isErr := call(t, cs, "event_emit", map[string]any{"name": "Bad Name"}); !isErr {
+		t.Fatalf("a bad name: %s", text)
+	}
+	raw, _ := json.Marshal(map[string]any{"name": "deploy_done", "data": map[string]any{"env": "prod"}})
+	if _, err := e.s.MCPEndpoint.Local().CallFor(context.Background(), ws, 7, "event_emit", raw); err != nil {
+		t.Fatal(err)
+	}
+	var msgs []string
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end) && len(msgs) < 2; time.Sleep(20 * time.Millisecond) {
+		runs, _ := e.s.Workflows.Runs(workflow.RunsRequest{WorkspaceID: ws})
+		msgs = msgs[:0]
+		for _, r := range runs {
+			if r.Status == workflow.RunSucceeded {
+				if v := r.Info.Cause.View; v["emitted_by"] != nil {
+					msgs = append(msgs, v["emitted_by"].(string)+"/"+fmt.Sprint(v["emitter"]))
+				}
+			}
+		}
+	}
+	sort.Strings(msgs)
+	if len(msgs) != 2 || msgs[0] != "agent/map[agent:7]" || msgs[1] != "mcp/map[token:ci-bot]" {
+		t.Fatalf("emitted_by = %v", msgs)
+	}
+	// Reading is not enough to emit.
+	read := e.connect(t, e.token(t, "reader", mcpserver.ScopeRead))
+	for _, n := range toolNames(t, read) {
+		if n == "event_emit" {
+			t.Error("the read scope has event_emit")
 		}
 	}
 }

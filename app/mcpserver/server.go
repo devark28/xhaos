@@ -22,6 +22,7 @@ import (
 	"github.com/devark28/xhaos/app/project"
 	"github.com/devark28/xhaos/app/provider"
 	"github.com/devark28/xhaos/app/schedule"
+	"github.com/devark28/xhaos/app/workflow"
 )
 
 // Deps is what the endpoint works with.
@@ -33,6 +34,8 @@ type Deps struct {
 	Projects  *project.Service
 	// Workflows: the tools read workflows and save drafts (never switch on).
 	Workflows Workflows
+	// EmitEvent emits a custom event (event_emit); nil: the tool is unavailable.
+	EmitEvent func(workflow.EmitRequest) (workflow.EmitResult, error)
 	Events    *eventlog.Service
 	// Providers lists a workspace's model providers (no secrets).
 	// Artifacts are the agents' output trays (read here, never written).
