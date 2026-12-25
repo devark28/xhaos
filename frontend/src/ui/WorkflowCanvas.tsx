@@ -12,13 +12,13 @@ import { colors, breakpoints } from './theme/tokens.stylex.ts';
 import { useNarrow } from './narrow.ts';
 import { CardFace, type CardState } from './WorkflowCard.tsx';
 import { graphOf, NODE_H, NODE_W } from '../workflows/graph.ts';
-import type { Card, Parsed } from '../workflows/model.ts';
+import type { Part, Parsed } from '../workflows/model.ts';
 
-interface Data extends Record<string, unknown> { card: Card; selected: boolean; problems: number; state?: CardState; failure?: boolean; onPick(id: string): void }
+interface Data extends Record<string, unknown> { part: Part; selected: boolean; problems: number; state?: CardState; failure?: boolean; onPick(id: string): void }
 type CardNodeType = Node<Data, 'card'>;
 
 const CardNode = memo(function CardNode({ data }: NodeProps<CardNodeType>) {
-  const { card, selected, problems, state, failure, onPick } = data;
+  const { part, selected, problems, state, failure, onPick } = data;
   return (
     <div {...stylex.props(c.wrap)}>
       {failure && <span {...stylex.props(c.label)}>If the run fails or is stopped</span>}
@@ -26,7 +26,7 @@ const CardNode = memo(function CardNode({ data }: NodeProps<CardNodeType>) {
       <Handle type="source" position={Position.Bottom} id="out" isConnectable={false} style={hidden} />
       <Handle type="target" position={Position.Right} id="loop-in" isConnectable={false} style={hidden} />
       <Handle type="source" position={Position.Right} id="loop-out" isConnectable={false} style={hidden} />
-      <CardFace card={card} selected={selected} problems={problems} state={state} onPick={onPick} />
+      <CardFace part={part} selected={selected} problems={problems} state={state} onPick={onPick} />
     </div>
   );
 });
@@ -39,15 +39,15 @@ function Inner({ parsed, states, selected, problems, onPick }: { parsed: Parsed;
   const box = useRef<HTMLDivElement>(null);
   const graph = useMemo(() => (parsed.workflow ? graphOf(parsed.workflow) : null), [parsed.workflow]);
   const nodes = useMemo<CardNodeType[]>(() => (graph?.nodes ?? []).map(n => ({
-    id: n.id, type: 'card', position: { x: n.x, y: n.y }, width: NODE_W, height: NODE_H[n.card.kind], draggable: false, selectable: false, focusable: false, style: { pointerEvents: 'all' as const }, // nodes are not interactive for React Flow, so it would let clicks through to the pane: the card's own buttons need them
-    data: { card: n.card, selected: selected === n.card.id, problems: problems.get(n.card.id) ?? 0, state: states?.[n.card.id], failure: n.failure, onPick },
+    id: n.id, type: 'card', position: { x: n.x, y: n.y }, width: NODE_W, height: NODE_H[n.part.kind], draggable: false, selectable: false, focusable: false, style: { pointerEvents: 'all' as const }, // nodes are not interactive for React Flow, so it would let clicks through to the pane: the card's own buttons need them
+    data: { part: n.part, selected: selected === n.part.id, problems: problems.get(n.part.id) ?? 0, state: states?.[n.part.id], failure: n.failure, onPick },
   })), [graph, selected, problems, states, onPick]);
   const edges = useMemo<Edge[]>(() => (graph?.edges ?? []).map(e => ({
     id: e.id, source: e.from, target: e.to,
     sourceHandle: e.back ? 'loop-out' : 'out', targetHandle: e.back ? 'loop-in' : 'in',
     type: e.back ? 'default' : 'smoothstep', pathOptions: e.back ? undefined : { borderRadius: 3 },
     markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12 }, focusable: false, selectable: false,
-    style: { strokeDasharray: e.back ? '5 4' : e.kind === 'event' ? '2 3' : undefined },
+    style: { strokeDasharray: e.back ? '5 4' : e.kind !== 'after' ? '2 3' : undefined },
     data: { back: e.back, kind: e.kind },
   })), [graph]);
 
@@ -88,7 +88,7 @@ export type { CardState };
 export function Canvas({ id, parsed, states, selected, onPick, height }: { id?: string; parsed: Parsed; states?: Record<string, CardState>; selected: string | null; onPick(id: string | null): void; height?: number }) {
   const problems = useMemo(() => {
     const byCard = new Map<string, number>();
-    for (const p of parsed.problems) if (p.card && p.level === 'error') byCard.set(p.card, (byCard.get(p.card) ?? 0) + 1);
+    for (const p of parsed.problems) if (p.part && p.level === 'error') byCard.set(p.part, (byCard.get(p.part) ?? 0) + 1);
     return byCard;
   }, [parsed]);
   if (!parsed.workflow) return <div style={{ padding: 8 }}><p data-canvas-empty {...stylex.props(c.empty)}>The text can not be read, so there is nothing to draw. The Text tab says where it breaks.</p></div>;

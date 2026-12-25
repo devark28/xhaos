@@ -21,11 +21,11 @@ interface Wf {
   saved: Record<string, string>;
   draft: Record<string, string>;
   selected: string | null; // the open workflow; null: none
-  card: string | null;
+  part: string | null; // the picked event entry or action (its id)
   tab: Tab;
   runId: string | null;
   open(id: string | null, tab?: Tab): void;
-  pick(card: string | null, narrow?: boolean): void;
+  pick(part: string | null, narrow?: boolean): void;
   setTab(tab: Tab): void;
   setDraft(id: string, text: string): void;
   save(id: string): void;
@@ -54,23 +54,21 @@ const nameOf = (text: string) => parseWorkflow(text).workflow?.name ?? '';
 // Both copies change together: switching a workflow on or off is not an edit waiting to be saved.
 const both = (s: Wf, id: string, change: (text: string) => string) => ({ saved: { ...s.saved, [id]: change(s.saved[id]) }, draft: { ...s.draft, [id]: change(s.draft[id]) } });
 
-// A new workflow starts switched off, with one event, one when card and one action to change.
+// A new workflow starts switched off, with one event entry and one action to change.
 const blank = (id: string) => `workflow: ${id}
 name: New workflow
-description: Tells you when an agent completes a turn. Change the cards, then switch it on.
+description: Tells you when an agent completes a turn. Change the event or the action, then switch it on.
 enabled: false
 events:
-  done:
+  agent_finished:
     type: agent.completed
-when:
-  start:
-    event: done
+    concurrency: { key: "\${event.agent.id}", on_conflict: skip }
 actions:
-  tell:
+  notify_owner:
     type: notify
-    after: start
     with:
-      message: "\${start.agent.title} finished."
+      message: "\${event.agent.title} finished."
+      link: \${event.agent.id}
 `;
 
 const say = (e: unknown) => link?.say(e instanceof Error ? e.message : typeof e === 'string' ? e : String(e));
@@ -122,17 +120,17 @@ export const useWorkflows = create<Wf>((set, get) => {
     saved: texts,
     draft: texts,
     selected: null,
-    card: null,
+    part: null,
     tab: 'canvas',
     runId: null,
     live: false, ids: {}, on: {}, runs: {}, approving: null,
-    open: (id, tab = 'canvas') => set({ selected: id, card: null, tab, runId: null }),
-    pick: (card, narrow) => set({ card, ...(card && narrow ? { tab: 'card' as Tab } : {}) }),
+    open: (id, tab = 'canvas') => set({ selected: id, part: null, tab, runId: null }),
+    pick: (part, narrow) => set({ part, ...(part && narrow ? { tab: 'card' as Tab } : {}) }),
     setTab: tab => set({ tab }),
     setDraft: (id, text) => set(s => ({ draft: { ...s.draft, [id]: text } })),
     save: id => { if (link) void persist(id, get().draft[id]); else set(s => ({ saved: { ...s.saved, [id]: s.draft[id] } })); },
-    revert: id => set(s => ({ draft: { ...s.draft, [id]: s.saved[id] }, card: null })),
-    openRun: (workflow, run) => { set({ selected: workflow, tab: 'runs', runId: run, card: null }); if (link) void get().refresh(); },
+    revert: id => set(s => ({ draft: { ...s.draft, [id]: s.saved[id] }, part: null })),
+    openRun: (workflow, run) => { set({ selected: workflow, tab: 'runs', runId: run, part: null }); if (link) void get().refresh(); },
     setEnabled: (id, enabled) => {
       if (!link) { set(s => both(s, id, t => setRoot(t, 'enabled', enabled))); return; }
       void (async () => {
@@ -165,14 +163,14 @@ export const useWorkflows = create<Wf>((set, get) => {
       const change = (t: string) => setRoot(setRoot(setRoot(t, 'workflow', copy), 'name', `${nameOf(t)} (copy)`), 'enabled', false);
       const text = change(s.draft[id]);
       // Live, the copy is not on the server until Save: its saved text is empty.
-      set({ order: [...s.order.slice(0, s.order.indexOf(id) + 1), copy, ...s.order.slice(s.order.indexOf(id) + 1)], saved: { ...s.saved, [copy]: link ? '' : text }, draft: { ...s.draft, [copy]: text }, selected: copy, card: null, tab: 'canvas', runId: null });
+      set({ order: [...s.order.slice(0, s.order.indexOf(id) + 1), copy, ...s.order.slice(s.order.indexOf(id) + 1)], saved: { ...s.saved, [copy]: link ? '' : text }, draft: { ...s.draft, [copy]: text }, selected: copy, part: null, tab: 'canvas', runId: null });
       return copy;
     },
     create: () => {
       const s = get();
       let id = 'new-workflow';
       for (let n = 2; s.order.includes(id); n++) id = `new-workflow-${n}`;
-      set({ order: [...s.order, id], saved: { ...s.saved, [id]: link ? '' : blank(id) }, draft: { ...s.draft, [id]: blank(id) }, selected: id, card: null, tab: 'canvas', runId: null });
+      set({ order: [...s.order, id], saved: { ...s.saved, [id]: link ? '' : blank(id) }, draft: { ...s.draft, [id]: blank(id) }, selected: id, part: null, tab: 'canvas', runId: null });
       return id;
     },
     remove: id => {
@@ -180,7 +178,7 @@ export const useWorkflows = create<Wf>((set, get) => {
         const { [id]: _a, ...saved } = s.saved;
         const { [id]: _b, ...draft } = s.draft;
         const order = s.order.filter(x => x !== id);
-        return { order, saved, draft, ...(s.selected === id ? { selected: order[0] ?? null, card: null, tab: 'canvas' as Tab, runId: null } : {}) };
+        return { order, saved, draft, ...(s.selected === id ? { selected: order[0] ?? null, part: null, tab: 'canvas' as Tab, runId: null } : {}) };
       });
       const n = get().ids[id];
       if (!link || !n) { drop(); return; }
@@ -190,7 +188,7 @@ export const useWorkflows = create<Wf>((set, get) => {
       const same = link?.ws === l.ws && get().live;
       link = l;
       if (same) { await get().refresh(); return; }
-      set({ live: true, order: [], saved: {}, draft: {}, ids: {}, on: {}, runs: {}, selected: null, card: null, runId: null });
+      set({ live: true, order: [], saved: {}, draft: {}, ids: {}, on: {}, runs: {}, selected: null, part: null, runId: null });
       await get().refresh();
     },
     refresh: async () => {

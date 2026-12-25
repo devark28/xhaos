@@ -19,7 +19,7 @@ import { openPanel } from './state/panels.ts';
 import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
 import type { Run, StepRecord } from '../workflows/fixtures.ts';
 import { kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
-import { paramsOf, pathOf, removeCard, setField } from '../workflows/edit.ts';
+import { paramsOf, pathOf, removePart, setField } from '../workflows/edit.ts';
 import { edited, isOn, useWorkflows, type Tab } from '../workflows/store.ts';
 import { ConfirmDialog } from './Confirm.tsx';
 import { useWorkflowsLive } from './WorkflowsLive.ts';
@@ -59,7 +59,7 @@ function Detail({ id }: { id: string }) {
   const errors = parsed.problems.filter(p => p.level === 'error').length;
   const tabs = narrow ? phoneTabs : desktopTabs;
   const shown: Tab = !narrow && tab === 'card' ? 'canvas' : tab;
-  const card = useWorkflows(w => w.card);
+  const picked = useWorkflows(w => w.part);
   const pick = useWorkflows(w => w.pick);
   const pickCard = useMemo(() => (c: string | null) => pick(c, narrow), [pick, narrow]);
   return (
@@ -82,9 +82,9 @@ function Detail({ id }: { id: string }) {
       </div>
       {isEdited && narrow && <div {...stylex.props(s.saveBar)}><span {...stylex.props(s.faint)}>Edited, not saved</span><span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span></div>}
       {shown === 'runs' ? <RunsView id={id} parsed={parsed} />
-        : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />}<TextView id={id} text={text} parsed={parsed} /></div>
+        : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} selected={picked} onPick={pickCard} />}<TextView id={id} text={text} parsed={parsed} /></div>
         : shown === 'card' ? <Inspector id={id} text={text} parsed={parsed} />
-        : <div {...stylex.props(s.split)}><Canvas id={id} parsed={parsed} selected={card} onPick={pickCard} />{!narrow && <Inspector id={id} text={text} parsed={parsed} />}</div>}
+        : <div {...stylex.props(s.split)}><Canvas id={id} parsed={parsed} selected={picked} onPick={pickCard} />{!narrow && <Inspector id={id} text={text} parsed={parsed} />}</div>}
       <ConfirmDialog open={approving?.id === id} title="Approve these commands" action="Approve and switch on" focusCancel
         text={`This workflow runs the commands below, in the sandbox, with the event only in environment variables. Any change to a command, or to a script it names, asks again.\n\n${approving?.text ?? ''}`}
         onConfirm={() => void useWorkflows.getState().approve(true)} onCancel={() => void useWorkflows.getState().approve(false)} />
@@ -95,40 +95,40 @@ function Detail({ id }: { id: string }) {
 // ---- the card's parameters -------------------------------------------------
 function valueText(v: unknown, p: Param): string {
   if (v == null) return '';
-  if (p.name === 'after') return toList(v).join(', ');
+  if (p.type === 'refs') return toList(v).join(', ');
   if (p.type === 'object') return typeof v === 'string' ? v : stringify(v, { collectionStyle: 'flow', lineWidth: 0 }).trim();
   return String(v);
 }
 
 function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Parsed }) {
-  const cardId = useWorkflows(w => w.card);
+  const partId = useWorkflows(w => w.part);
   const { setDraft, pick } = useWorkflows.getState();
-  const card = parsed.workflow?.cards.find(c => c.id === cardId);
+  const card = parsed.workflow?.parts.find(c => c.id === partId);
   if (!card) return <aside data-inspector="empty" {...stylex.props(s.pane, s.inspector)}><p {...stylex.props(s.hint)}>Select a card to see and change its parameters. Each change is written into the text.</p></aside>;
-  const info = card.kind === 'event' ? eventInfo(card.type) : card.kind === 'action' ? actionInfo(card.type) : undefined;
+  const info = card.kind === 'event' ? eventInfo(card.type) : actionInfo(card.type);
   const params = paramsOf(card);
-  const problems = parsed.problems.filter(p => p.card === card.id);
+  const problems = parsed.problems.filter(p => p.part === card.id);
   const get = (p: Param) => { const path = pathOf(card, p.name); return path.length === 2 ? card.data.with?.[path[1]] : card.data[p.name]; };
-  const fields = card.kind === 'when' ? [{ name: 'event', help: 'the event that matched (its payload)' }, { name: 'matched', help: 'how many events matched' }] : info?.fields ?? [];
-  const prefix = card.kind === 'event' ? 'event' : `steps.${card.id}`;
+  const fields = info?.fields ?? [];
+  const prefix = card.kind === 'event' ? 'event' : `actions.${card.id}`;
   const commit = (p: Param, raw: string) => {
     let value: unknown = raw.trim();
     if (p.type === 'number') value = raw.trim() === '' ? '' : Number(raw);
-    else if (p.name === 'after') { const list = raw.split(',').map(x => x.trim()).filter(Boolean); value = list.length > 1 ? list : list[0] ?? ''; }
+    else if (p.type === 'refs') { const list = raw.split(',').map(x => x.trim()).filter(Boolean); value = list.length > 1 ? list : list[0] ?? ''; }
     else if (p.type === 'object' && raw.trim()) { try { value = parse(raw); } catch { return; } }
     else if (p.type === 'text') value = raw.replace(/\s+$/, '');
     if (JSON.stringify(value ?? '') === JSON.stringify(get(p) ?? '')) return;
     setDraft(id, setField(text, card, p.name, value));
   };
   return (
-    <aside data-inspector={card.id} aria-label={`Card ${card.id}`} {...stylex.props(s.pane, s.inspector)}>
+    <aside data-inspector={card.id} aria-label={`${kindLabel[card.kind]} ${card.id}`} {...stylex.props(s.pane, s.inspector)}>
       <div {...stylex.props(s.inspHead)}>
         <WfIcon kind={card.kind} size={13} /><span {...stylex.props(s.kind)}>{kindLabel[card.kind]}</span>
         <span {...stylex.props(s.cardId)}>{card.id}</span>
         <Button variant="icon" aria-label="Close" onClick={() => pick(null)} sx={s.inspClose}><Icon name="close" size={12} /></Button>
       </div>
-      <h3 {...stylex.props(s.h3)}><WfIcon kind={card.kind} type={card.kind === 'when' ? undefined : card.type} size={15} /> {typeLabel(card)}{card.kind !== 'when' && <span {...stylex.props(s.mono)}> {card.type}</span>}</h3>
-      <p {...stylex.props(s.hint)}>{info?.help ?? (card.kind === 'when' ? 'Starts a run when the event matches. With `after`, it makes a run wait here for the event.' : '')}</p>
+      <h3 {...stylex.props(s.h3)}><WfIcon kind={card.kind} type={card.type} size={15} /> {typeLabel(card)}<span {...stylex.props(s.mono)}> {card.type}</span></h3>
+      <p {...stylex.props(s.hint)}>{info?.help ?? ''}</p>
       {info?.approval && <p data-approval-note {...stylex.props(s.note)}>{info.approval === 'ask' ? 'Each run asks you first (Questions).' : 'The exact text is approved when you enable the workflow, and again after an edit.'}</p>}
       {problems.map(p => <p key={p.message} role="alert" data-card-problem {...stylex.props(s.problem)}>{p.message}</p>)}
       <div {...stylex.props(s.fields)}>
@@ -150,11 +150,11 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
       </div>
       {fields.length > 0 && (
         <div data-handed-on {...stylex.props(s.handed)}>
-          <span {...stylex.props(s.label)}>Later cards can read</span>
+          <span {...stylex.props(s.label)}>Later actions can read</span>
           {fields.map(f => <span key={f.name} title={f.help} {...stylex.props(s.badge, s.mono)}>{prefix}.{f.name}</span>)}
         </div>
       )}
-      <Button data-card-delete onClick={() => { setDraft(id, removeCard(text, card)); pick(null); }} sx={s.delete}>Delete this card</Button>
+      <Button data-card-delete onClick={() => { setDraft(id, removePart(text, card)); pick(null); }} sx={s.delete}>Delete this {card.kind === 'event' ? 'event entry' : 'action'}</Button>
     </aside>
   );
 }
@@ -162,9 +162,9 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
 // ---- the text --------------------------------------------------------------
 function TextView({ id, text, parsed }: { id: string; text: string; parsed: Parsed }) {
   const area = useRef<HTMLTextAreaElement>(null);
-  const cardId = useWorkflows(w => w.card);
+  const partId = useWorkflows(w => w.part);
   const setDraft = useWorkflows.getState().setDraft;
-  const card = parsed.workflow?.cards.find(c => c.id === cardId);
+  const card = parsed.workflow?.parts.find(c => c.id === partId);
   // Picking a card on the canvas selects its lines in the text.
   useEffect(() => {
     const ta = area.current;
@@ -201,7 +201,7 @@ function RunsView({ id, parsed }: { id: string; parsed: Parsed }) {
   const runId = useWorkflows(w => w.runId);
   const run = runs.find(r => r.id === runId) ?? (narrow ? undefined : runs[0]);
   const { openRun } = useWorkflows.getState();
-  if (!runs.length) return <div {...stylex.props(s.pane)}><p {...stylex.props(s.hint)}>No runs yet. A run starts when a When card of this workflow matches an event.</p></div>;
+  if (!runs.length) return <div {...stylex.props(s.pane)}><p {...stylex.props(s.hint)}>No runs yet. A run starts when an event entry of this workflow matches an event.</p></div>;
   return (
     <div data-runs {...stylex.props(s.runs)}>
       {(!narrow || !run) && (
@@ -224,7 +224,7 @@ function RunsView({ id, parsed }: { id: string; parsed: Parsed }) {
 
 function stateOf(run: Run): Record<string, CardState> {
   const out: Record<string, CardState> = {};
-  for (const st of run.steps) out[st.card] = { status: st.status, visits: Math.max(st.visit, out[st.card]?.visits ?? 0) };
+  for (const st of run.steps) out[st.action] = { status: st.status, visits: Math.max(st.visit, out[st.action]?.visits ?? 0) };
   return out;
 }
 
@@ -260,11 +260,11 @@ function RunDetail({ run, parsed }: { run: Run; parsed: Parsed }) {
 function Step({ step }: { step: StepRecord }) {
   const out = Object.entries(step.out ?? {});
   return (
-    <li data-step={step.card} data-step-status={step.status} {...stylex.props(s.step)}>
+    <li data-step={step.action} data-step-status={step.status} {...stylex.props(s.step)}>
       <span {...stylex.props(s.stepRail)}><Dot status={step.status} /></span>
       <div {...stylex.props(s.stepBody)}>
         <div {...stylex.props(s.stepTop)}>
-          <span {...stylex.props(s.cardId, s.stepName)}>{step.card}</span>
+          <span {...stylex.props(s.cardId, s.stepName)}>{step.action}</span>
           {step.visit > 1 && <span {...stylex.props(s.tag)}>visit {step.visit}</span>}
           <span {...stylex.props(s.faint)}>{statusWord[step.status]}</span>
           <span {...stylex.props(s.stepTime)}>{when(step.at)}{step.ms ? ` · ${took(step.ms)}` : ''}</span>

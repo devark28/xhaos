@@ -4,14 +4,14 @@ import { approvalText, runKey, runNumber, toRun, toStep, type ServerItem, type S
 
 const run = (over: Partial<ServerRun> = {}): ServerRun => ({
   id: 7, workflowId: 1, slug: 'tell-me', status: 'succeeded', startedAt: '2026-12-24T10:00:00Z', endedAt: '2026-12-24T10:00:02Z',
-  info: { cause: { kind: 'agent.terminated', start: { agent: { id: 12, title: 'Fix it' } } } }, ...over,
+  info: { cause: { kind: 'agent.terminated', entry: 'on_end', view: { agent: { id: 12, title: 'Fix it' } } } }, ...over,
 });
 
 test('a stored run becomes the run the Runs tab draws', () => {
   const r = toRun(run(), [
-    { card: 'on_end', visit: 1, attempt: 1, status: 'done', startedAt: '2026-12-24T10:00:00Z', endedAt: '2026-12-24T10:00:00Z', data: { note: 'started by agent.terminated' } },
-    { card: 'ask', visit: 1, attempt: 1, status: 'done', startedAt: '2026-12-24T10:00:00Z', endedAt: '2026-12-24T10:00:01.500Z', data: { output: { agent: 31 } } },
-    { card: 'cmd', visit: 1, attempt: 1, status: 'failed', startedAt: '2026-12-24T10:00:01Z', endedAt: '0001-01-01T00:00:00Z', data: { error: 'exit 3' } },
+    { action: 'on_end', visit: 1, attempt: 1, status: 'done', startedAt: '2026-12-24T10:00:00Z', endedAt: '2026-12-24T10:00:00Z', data: { note: 'started by agent.terminated' } },
+    { action: 'ask', visit: 1, attempt: 1, status: 'done', startedAt: '2026-12-24T10:00:00Z', endedAt: '2026-12-24T10:00:01.500Z', data: { output: { agent: 31 } } },
+    { action: 'cmd', visit: 1, attempt: 1, status: 'failed', startedAt: '2026-12-24T10:00:01Z', endedAt: '0001-01-01T00:00:00Z', data: { error: 'exit 3' } },
   ]);
   assert.equal(r.id, 'r-7');
   assert.equal(runNumber(r.id), 7);
@@ -32,22 +32,22 @@ test('refused, queued and unfinished runs say why and where', () => {
   assert.equal(refused.why, 'limit runs_per_hour (1) reached');
   assert.equal(refused.endedAt, undefined);
   assert.equal(toRun(run({ status: 'queued' })).status, 'waiting');
-  const going = toRun(run({ status: 'running', endedAt: undefined, info: { at_card: 'cmd' } }));
+  const going = toRun(run({ status: 'running', endedAt: undefined, info: { at_action: 'cmd' } }));
   assert.equal(going.where, 'cmd');
   assert.equal(going.cause, '');
-  assert.equal(toStep({ card: 'x', visit: 1, attempt: 1, status: 'weird', startedAt: 't', data: {} }).status, 'failed');
+  assert.equal(toStep({ action: 'x', visit: 1, attempt: 1, status: 'weird', startedAt: 't', data: {} }).status, 'failed');
 });
 
 test('the approval dialog lists only the commands that still need approval', () => {
-  const item = { needsApproval: ['b'], commands: [{ card: 'a', run: 'true' }, { card: 'b', run: 'make test' }] } as ServerItem;
+  const item = { needsApproval: ['b'], commands: [{ action: 'a', run: 'true' }, { action: 'b', run: 'make test' }] } as ServerItem;
   assert.equal(approvalText(item), 'b:\nmake test');
 });
 
 // A server in a few lines: the store's live mode reads it and writes to it.
 test('on a server, the store lists its workflows, saves, and asks before approving a command', async () => {
   const { useWorkflows } = await import('./workflows/store.ts');
-  const text = 'workflow: wf\nname: One\nevents:\n  e:\n    type: agent.terminated\nwhen:\n  w:\n    event: e\nactions:\n  c:\n    type: command\n    after: w\n    with:\n      run: make\n';
-  const item: ServerItem = { id: 4, slug: 'wf', name: 'One', text, hash: 'h', enabled: false, problems: [], needsApproval: ['c'], commands: [{ card: 'c', run: 'make' }] };
+  const text = 'workflow: wf\nname: One\nevents:\n  e:\n    type: agent.terminated\nactions:\n  c:\n    type: run_command\n    after: events.e\n    with:\n      run: make\n';
+  const item: ServerItem = { id: 4, slug: 'wf', name: 'One', text, hash: 'h', enabled: false, problems: [], needsApproval: ['c'], commands: [{ action: 'c', run: 'make' }] };
   const calls: string[] = [];
   const mine = run({ slug: 'wf' });
   const said: string[] = [];

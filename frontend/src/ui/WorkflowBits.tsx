@@ -2,7 +2,7 @@
 import * as stylex from '@stylexjs/stylex';
 import { colors } from './theme/tokens.stylex.ts';
 import { iconFor } from '../workflows/icons.ts';
-import type { CardKind } from '../workflows/catalog.ts';
+import type { PartKind } from '../workflows/catalog.ts';
 import { fixtures, type Run, type RunStatus, type StepStatus } from '../workflows/fixtures.ts';
 import { useWorkflows } from '../workflows/store.ts';
 
@@ -48,6 +48,6 @@ const d = stylex.create({
 });
 
 // The kind's icon, or (with a type) that type's. Placeholders for now: workflows/icons.ts.
-export function WfIcon({ kind, type, size = 14 }: { kind: CardKind; type?: string; size?: number }) {
+export function WfIcon({ kind, type, size = 14 }: { kind: PartKind; type?: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="butt" strokeLinejoin="miter" aria-hidden="true" data-wf-icon={type ?? kind} style={{ flexShrink: 0 }}><path d={iconFor(kind, type)} /></svg>;
 }

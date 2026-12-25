@@ -1,28 +1,35 @@
 // Writing the canvas's edits back to the text. The text stays the source of
 // truth: an edit changes one value in it (comments and the rest are kept),
 // and the canvas is drawn again from the result.
-import { parseDocument } from 'yaml';
-import { actionCommon, actionInfo, eventInfo, whenParams, type Param } from './catalog.ts';
-import type { Card } from './model.ts';
+import { Document, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { actionCommon, actionInfo, eventCommon, eventInfo, type Param } from './catalog.ts';
+import type { Part } from './model.ts';
 
-const section = { event: 'events', when: 'when', action: 'actions' } as const;
+const section = { event: 'events', action: 'actions' } as const;
 
-// Where a parameter lives in its card: an action's own fields are under `with`.
-export function pathOf(card: Card, name: string): string[] {
-  if (card.kind !== 'action') return [name];
+// Where a parameter lives in its part: an action's own fields are under `with`;
+// an event entry's settings sit beside its `where` and `concurrency`.
+export function pathOf(part: Part, name: string): string[] {
+  if (part.kind !== 'action') return [name];
+  if (actionInfo(part.type)?.params.some(p => p.name === name)) return ['with', name]; // the type's own field wins: a wait's `timeout` is in `with`
   return actionCommon.some(p => p.name === name) ? [name] : ['with', name];
 }
 
-export function paramsOf(card: Card): Param[] {
-  if (card.kind === 'when') return whenParams;
-  if (card.kind === 'event') return eventInfo(card.type)?.params ?? [];
-  return [...(actionInfo(card.type)?.params ?? []), ...actionCommon];
+export function paramsOf(part: Part): Param[] {
+  if (part.kind === 'event') return [...(eventInfo(part.type)?.params ?? []), ...eventCommon];
+  return [...(actionInfo(part.type)?.params ?? []), ...actionCommon];
 }
 
 // An empty value removes the field, so a default stays a default.
-export function setField(text: string, card: Card, name: string, value: unknown): string {
+export function setField(text: string, part: Part, name: string, value: unknown): string {
   const doc = parseDocument(text, { version: '1.2' });
-  const path = [section[card.kind], card.id, ...pathOf(card, name)];
+  const path = [section[part.kind], part.id, ...pathOf(part, name)];
+  // A value that is there and is one plain value on one line is replaced where it stands: the rest of the text keeps its form.
+  const old = doc.getIn(path, true);
+  if (isScalar(old) && old.range && ['string', 'number', 'boolean'].includes(typeof value) && value !== '') {
+    const shown = new Document(value).toString({ lineWidth: 0 }).trimEnd();
+    if (!shown.includes('\n') && !text.slice(old.range[0], old.range[1]).includes('\n')) return text.slice(0, old.range[0]) + shown + text.slice(old.range[1]);
+  }
   if (value === undefined || value === '' || (Array.isArray(value) && !value.length)) {
     doc.deleteIn(path);
     const parent = path.slice(0, -1);
@@ -38,8 +45,23 @@ export function setRoot(text: string, key: string, value: unknown): string {
   return doc.toString({ lineWidth: 0 });
 }
 
-export function removeCard(text: string, card: Card): string {
+export function removePart(text: string, part: Part): string {
   const doc = parseDocument(text, { version: '1.2' });
-  doc.deleteIn([section[card.kind], card.id]);
+  doc.deleteIn([section[part.kind], part.id]);
+  // Nothing may keep pointing at it: take it out of every `after` and `then` (and the key, when that leaves it empty).
+  const ref = `${part.kind}s.${part.id}`;
+  const actions = doc.get('actions', true);
+  if (isMap(actions)) for (const pair of actions.items) {
+    const action = pair.value;
+    if (!isMap(action)) continue;
+    for (const key of ['after', 'then']) {
+      const v = action.get(key, true);
+      if (isScalar(v) && v.value === ref) action.delete(key);
+      else if (isSeq(v)) {
+        v.items = v.items.filter(i => !(isScalar(i) && i.value === ref));
+        if (!v.items.length) action.delete(key);
+      }
+    }
+  }
   return doc.toString({ lineWidth: 0 });
 }

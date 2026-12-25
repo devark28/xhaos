@@ -1,32 +1,32 @@
-// One card as the canvas draws it (both canvases use it, so they look the same):
-// the kind's icon and name, the card's id, its type's icon and name, what it does
+// One part (an event entry or an action) as the canvas draws it:
+// the kind's icon and name, its id, its type's icon and name, what it does
 // in a line or two, and a few badges. Kind and type are told apart by the icons
 // and the words, not by colour; the accent marks the selected card, red a problem.
 import * as stylex from '@stylexjs/stylex';
 import { colors, fonts } from './theme/tokens.stylex.ts';
 import { WfIcon, statusWord } from './WorkflowBits.tsx';
 import { NODE_H } from '../workflows/graph.ts';
-import { badgesOf, kindLabel, summaryOf, typeLabel, type Card } from '../workflows/model.ts';
+import { badgesOf, kindLabel, summaryOf, typeLabel, type Part } from '../workflows/model.ts';
 import type { StepStatus } from '../workflows/fixtures.ts';
 
 export type CardState = { status: StepStatus; visits: number };
 
-export function CardFace({ card, selected, problems, state, onPick }: { card: Card; selected: boolean; problems: number; state?: CardState; onPick(id: string): void }) {
-  const summary = summaryOf(card);
-  const badges = badgesOf(card);
-  const compact = card.kind === 'event';
+export function CardFace({ part, selected, problems, state, onPick }: { part: Part; selected: boolean; problems: number; state?: CardState; onPick(id: string): void }) {
+  const summary = summaryOf(part);
+  const badges = badgesOf(part);
+  const compact = part.kind === 'event';
   return (
-    <button type="button" data-card={card.id} data-kind={card.kind} data-card-status={state?.status} aria-pressed={selected} onClick={() => onPick(card.id)}
-      style={{ height: NODE_H[card.kind] }}
+    <button type="button" data-card={part.id} data-kind={part.kind} data-card-status={state?.status} aria-pressed={selected} onClick={() => onPick(part.id)}
+      style={{ height: NODE_H[part.kind] }}
       {...stylex.props(c.card, compact && c.compact, selected && c.on, problems ? c.bad : undefined, state && c.run, state && c[state.status])}>
       <span {...stylex.props(c.top)}>
-        <WfIcon kind={card.kind} size={12} />
-        <span {...stylex.props(c.kind)}>{kindLabel[card.kind]}</span>
-        <span {...stylex.props(c.id)}>{card.id}</span>
+        <WfIcon kind={part.kind} size={12} />
+        <span {...stylex.props(c.kind)}>{kindLabel[part.kind]}</span>
+        <span {...stylex.props(c.id)}>{part.id}</span>
         {state && <span data-card-visits {...stylex.props(c.visit)}>{statusWord[state.status]}{state.visits > 1 ? ` ×${state.visits}` : ''}</span>}
         {problems ? <span title={`${problems} problem${problems > 1 ? 's' : ''}`} {...stylex.props(c.bang)}>!</span> : null}
       </span>
-      <span {...stylex.props(c.title)}><WfIcon kind={card.kind} type={card.kind === 'when' ? undefined : card.type} size={14} /><span {...stylex.props(c.titleText)}>{typeLabel(card)}</span></span>
+      <span {...stylex.props(c.title)}><WfIcon kind={part.kind} type={part.type} size={14} /><span {...stylex.props(c.titleText)}>{typeLabel(part)}</span></span>
       {summary && <span {...stylex.props(c.summary, compact && c.one)}>{summary}</span>}
       {badges.length > 0 && !compact && <span {...stylex.props(c.badges)}>{badges.map(b => <span key={b} {...stylex.props(c.badge)}>{b}</span>)}</span>}
     </button>
