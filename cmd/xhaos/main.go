@@ -193,6 +193,11 @@ func main() {
 	guarded.Handle(artifact.Path, services.ArtifactFiles.Handler(func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }))
 	// Custom events from scripts: behind the session like the rest of /xhaos/.
 	guarded.Handle(workflow.CustomPath, services.WorkflowEngine.CustomHandler(func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }))
+	// Links that carry their own secret instead of a session: published
+	// channels, and the inbox links of workflows.
+	links := http.NewServeMux()
+	links.Handle(auth.LinkPrefix, services.Channels.Links())
+	links.Handle(auth.WebhookPrefix, services.WorkflowEngine.Webhooks())
 
 	level := slog.LevelWarn
 	if *verbose {
@@ -212,7 +217,7 @@ func main() {
 			Handler: noCache(application.AssetFileServerFS(page)),
 			// Sign-in, and a session for every runtime call and the event
 			// stream; responses compressed, static files revalidated by ETag.
-			Middleware: middleware(services.Vault.Middleware(guarded, services.Channels.Links(), services.NodeHub, services.MCPEndpoint)),
+			Middleware: middleware(services.Vault.Middleware(guarded, links, services.NodeHub, services.MCPEndpoint)),
 		},
 	})
 

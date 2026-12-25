@@ -79,6 +79,9 @@ func Migrate(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return err
 	}
+	if _, err := db.Exec(webhookSchema); err != nil {
+		return err
+	}
 	// The steps table was first written with `card` for what is now `action`.
 	rows, err := db.Query(`SELECT name FROM pragma_table_info('workflow_steps')`)
 	if err != nil {

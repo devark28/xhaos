@@ -274,7 +274,7 @@ server {
 
 Keep the `Host` header as the browser sent it (Caddy does by default): Xhaos checks that a page's `Origin` matches it.
 
-Published channel links (`/xhaos/channel/<workspace>/<id>`) go through the same proxy; they carry their own passphrase instead of a session. So does the MCP endpoint (`/mcp`, also `/xhaos/mcp`), with its own tokens ([mcp.md](mcp.md)); nothing in the proxy needs to change for it. Its `wait_for_events` and `read_channel` calls hold a request up to 50 seconds, within nginx's default 60-second `proxy_read_timeout`.
+Published channel links (`/xhaos/channel/<workspace>/<id>`) go through the same proxy; they carry their own passphrase instead of a session. So do a workflow's webhook inbox links (`/xhaos/webhook/<workspace>/<workflow id>/<name>`, `POST` only, with their own secret in `Authorization: Bearer`); `POST /xhaos/events/custom/<name>` is not one of them: it needs a session and is not for the proxy. So does the MCP endpoint (`/mcp`, also `/xhaos/mcp`), with its own tokens ([mcp.md](mcp.md)); nothing in the proxy needs to change for it. Its `wait_for_events` and `read_channel` calls hold a request up to 50 seconds, within nginx's default 60-second `proxy_read_timeout`.
 
 ## Nodes (remote machines)
 

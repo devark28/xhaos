@@ -662,6 +662,21 @@ func public(path string) bool {
 // own passphrase instead of a session, and need that workspace unlocked.
 const LinkPrefix = "/xhaos/channel/"
 
+// WebhookPrefix is where a workflow's inbox links take webhooks
+// (/xhaos/webhook/<workspace>/<workflow>/<name>), the same way: their own
+// secret instead of a session, and an unlocked workspace. Package workflow.
+const WebhookPrefix = "/xhaos/webhook/"
+
+// linkPrefixOf is the prefix of the links handler a path belongs to, or "".
+func linkPrefixOf(path string) string {
+	for _, p := range []string{LinkPrefix, WebhookPrefix} {
+		if strings.HasPrefix(path, p) {
+			return p
+		}
+	}
+	return ""
+}
+
 // NodePath is where nodes connect (a WebSocket; they sign a challenge with
 // their key, or join with a one-time code). Same as node/wire.Path.
 const NodePath = "/xhaos/node"
@@ -704,8 +719,8 @@ func (v *Vault) Middleware(guarded, links, nodes, mcp http.Handler) func(http.Ha
 				v.serveAuth(w, r)
 				return
 			}
-			if links != nil && strings.HasPrefix(path, LinkPrefix) {
-				ws, _, _ := strings.Cut(strings.TrimPrefix(path, LinkPrefix), "/")
+			if prefix := linkPrefixOf(path); links != nil && prefix != "" {
+				ws, _, _ := strings.Cut(strings.TrimPrefix(path, prefix), "/")
 				if v.State(ws) != StateUnlocked {
 					reply(w, http.StatusServiceUnavailable, map[string]string{"error": "this workspace is locked: sign in to it on Xhaos's page first"})
 					return

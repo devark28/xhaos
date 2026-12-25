@@ -387,6 +387,9 @@ func (s *Service) Delete(ws string, id int64) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`DELETE FROM workflow_webhooks WHERE workspace_id = ? AND slug = ?`, ws, r.Slug); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

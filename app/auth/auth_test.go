@@ -387,3 +387,41 @@ func TestTrustedProxies(t *testing.T) {
 		t.Fatal("X-Forwarded-Proto handling")
 	}
 }
+
+// A channel link and a workflow's inbox link take their own secrets, not a
+// session; both need their workspace unlocked. /xhaos/events/custom/ is not
+// one of them: it stays behind the session.
+func TestMiddlewareLinksNeedNoSessionButAnUnlockedWorkspace(t *testing.T) {
+	v, _ := open(t, t.TempDir())
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("app")) })
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("guarded:" + WorkspaceOf(r.Context()))) })
+	links := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("link:" + r.URL.Path)) })
+	srv := httptest.NewServer(v.Middleware(guarded, links, nil, nil)(app))
+	defer srv.Close()
+	get := func(path string) (int, string) {
+		res, err := http.Post(srv.URL+path, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var b bytes.Buffer
+		b.ReadFrom(res.Body)
+		return res.StatusCode, b.String()
+	}
+	for _, p := range []string{LinkPrefix + home + "/1", WebhookPrefix + home + "/wf/ci"} {
+		if code, _ := get(p); code != http.StatusServiceUnavailable {
+			t.Errorf("%s before setup: %d", p, code)
+		}
+	}
+	if _, err := v.Setup("", pass); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{LinkPrefix + home + "/1", WebhookPrefix + home + "/wf/ci"} {
+		if code, body := get(p); code != http.StatusOK || body != "link:"+p {
+			t.Errorf("%s: %d %q", p, code, body)
+		}
+	}
+	if code, _ := get("/xhaos/events/custom/x"); code != http.StatusUnauthorized {
+		t.Errorf("the custom-event endpoint without a session: %d", code)
+	}
+}

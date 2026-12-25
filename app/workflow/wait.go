@@ -273,6 +273,10 @@ func (x *executor) wait(ctx context.Context, c *Part, visit int, in map[string]a
 	for {
 		if l != nil {
 			for _, o := range e.take(l) {
+				// A webhook belongs to the workflow whose inbox link took it.
+				if o.Kind == WebhookReceived && o.View["workflow"] != x.run.Slug {
+					continue
+				}
 				if !paramsMatch(settings, o.View) {
 					continue
 				}

@@ -286,7 +286,13 @@ inside the loop guard of section 9: the event carries the emitter's depth and ch
   minute per name**. A larger payload or a faster emitter is refused, and the emitter
   sees an error. They are constants in `app/workflow/config.go`.
 - **`webhook.received` stays.** It is the outside door, with its own link and secret
-  (open question 5). `custom.<name>` is the inside one.
+  (open question 5). `custom.<name>` is the inside one. Built as one link and one
+  secret per workflow and inbox name: `POST /xhaos/webhook/<workspace>/<workflow
+  id>/<name>` with `Authorization: Bearer <secret>`. The secret is random (192 bits),
+  shown once, kept as a SHA-256 hash, and a new one replaces the old at once; wrong
+  secrets are refused alike and slowed down per address; the body is JSON, at most
+  16 KB, 60 a minute a link; it starts runs of that workflow only. A webhook that came
+  while Xhaos was down is lost unless the sender retries.
 
 ### 4.5 Actions
 
