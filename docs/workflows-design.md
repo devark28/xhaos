@@ -17,7 +17,7 @@ The JSON Schema in `docs/workflows.schema.json` already follows this text.
 > `vars.reviewer_model`. The earlier word "When" is gone. "Hook" is used only for the
 > old Settings → Hooks.
 >
-> **For the owner to confirm.** These are still open:
+> **Decided by the owner (25 Dec 2026):**
 >
 > 1. **Custom-event limits**: 16 KB a payload, and 60 emits a minute per name
 >    (section 4.4).
@@ -282,9 +282,9 @@ inside the loop guard of section 9: the event carries the emitter's depth and ch
   shape, so any `event.data.<path>` is accepted. A path that is missing at run time is
   empty, not an error. The payload is **untrusted input**, like `webhook.received`: it
   is data to read, never text that runs.
-- **Limits, open for the owner:** at most **16 KB** a payload, and at most **60 emits a
+- **Limits (owner, 25 Dec):** at most **16 KB** a payload, and at most **60 emits a
   minute per name**. A larger payload or a faster emitter is refused, and the emitter
-  sees an error. These are constants in `app/workflow/config.go` until confirmed.
+  sees an error. They are constants in `app/workflow/config.go`.
 - **`webhook.received` stays.** It is the outside door, with its own link and secret
   (open question 5). `custom.<name>` is the inside one.
 
@@ -1364,7 +1364,7 @@ references carry their kind.
     did this run do that"? It is cheap: one row per hash.
 12. **Agents writing workflows.** The MCP tool saves a draft only. Should a draft be
     shown to the owner as a diff on the canvas before enabling? Probably yes.
-13. **Custom event limits** (owner): 16 KB a payload and 60 emits a minute per name?
+13. **Custom event limits.** Decided (owner, 25 Dec 2026): 16 KB a payload, 60 emits a minute per name.
 14. **Reusable user-defined actions.** One definition of your own work, shared by
     several workflows, with its inputs and outputs checked. Not now (owner, 25 Dec
     2026): each workflow writes its own `run_command`. It may come later.
