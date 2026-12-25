@@ -78,13 +78,18 @@ test('a summary is cut at a word, with …, and never inside ${…}', () => {
   }
 });
 
-test('a wait shows its own settings and no other event kind’s', () => {
+test('a wait shows what the doc and schema give it: its own settings and its event kind’s', () => {
   const w = parseWorkflow(reviewLoop).workflow!;
-  const names = (id: string) => paramsOf(w.parts.find(c => c.id === id)!).map(p => p.name);
-  assert.deepEqual(names('wait_for_review').slice(0, 3), ['event', 'where', 'timeout']);
-  for (const n of ['until', 'on_timeout', 'project', 'outcome']) assert.ok(!names('wait_for_review').includes(n), n);
+  const names = (id: string, ws = w) => paramsOf(ws.parts.find(c => c.id === id)!).map(p => p.name);
+  const review = names('wait_for_review');
+  assert.deepEqual(review.slice(0, 5), ['event', 'where', 'timeout', 'until', 'on_timeout']);
+  assert.ok(review.includes('project'), 'agent.completed has `project`');
+  for (const n of ['outcome', 'provider', 'idle_for', 'delay']) assert.ok(!review.includes(n), n);
+  const turn = parseWorkflow(withText(reviewLoop, 'event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent', 'event: agent.turn_ended\n      where: incoming.agent.id == actions.start_reviewer.agent')).workflow!;
+  assert.ok(names('wait_for_review', turn).includes('outcome'));
   const delay = parseWorkflow(withText(reviewLoop, '      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n', '      delay: 1h\n')).workflow!;
-  assert.equal(paramsOf(delay.parts.find(c => c.id === 'wait_for_fix')!)[0].name, 'delay');
+  assert.equal(names('wait_for_fix', delay)[0], 'delay');
+  for (const n of ['event', 'where', 'timeout', 'until', 'on_timeout']) assert.ok(!names('wait_for_fix', delay).slice(0, 1).includes(n));
   assert.ok(actionTypes.length > 0);
 });
 

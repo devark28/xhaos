@@ -21,16 +21,18 @@ export function paramsOf(part: Part): Param[] {
   return [...(actionInfo(part.type)?.params ?? []), ...actionCommon];
 }
 
-// A wait is a time (`delay`) or an event (`event`, `where`, `timeout`) and
-// nothing else: the catalog lists the settings of every kind it may wait for
-// (and `until`, `on_timeout`, still valid in the text), the inspector must not.
+// A wait is a time (`delay`, alone) or an event: `event`, `where`, `timeout`,
+// `until`, `on_timeout` and the settings of the kind it waits for (4.8 and the
+// schema). The catalog lists the settings of every kind, the inspector shows one.
 function waitParamsOf(part: Part): Param[] {
   const all = actionInfo('wait')?.params ?? [];
   const own = (names: string[]) => names.map(n => all.find(p => p.name === n)).filter((p): p is Param => !!p);
   const w = part.data.with ?? {};
   if (w.delay != null && w.event == null) return own(['delay']);
   if (w.event == null) return own(['event', 'delay']);
-  return own(['event', 'where', 'timeout']);
+  const kind = typeof w.event === 'string' ? eventInfo(w.event) : undefined;
+  const mine = ['event', 'delay', 'where', 'timeout', 'until', 'on_timeout'];
+  return [...own(['event', 'where', 'timeout', 'until', 'on_timeout']), ...(kind?.params ?? []).filter(p => !mine.includes(p.name)).map(p => all.find(x => x.name === p.name) ?? p)];
 }
 
 // An empty value removes the field, so a default stays a default.
