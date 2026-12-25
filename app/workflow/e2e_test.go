@@ -201,21 +201,18 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 const tellMe = `workflow: tell-me
 name: Tell me
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
     where: event.agent.title != 'skip me'
 actions:
-  tell:
+  notify_owner:
     type: notify
-    after: on_end
+    after: events.agent_ended
     with:
-      message: "${start.agent.title} is gone."
-  clean:
+      message: "${event.agent.title} is gone."
+  clean_worktree_caches:
     type: clean_caches
-    after: tell
+    after: actions.notify_owner
 `
 
 func TestWorkflowRunsOnAnEventWithItsSteps(t *testing.T) {
@@ -253,9 +250,9 @@ func TestWorkflowRunsOnAnEventWithItsSteps(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, s := range d.Steps {
-		got[s.Card] = s.Status
+		got[s.Action] = s.Status
 	}
-	want := map[string]string{"on_end": "done", "tell": "done", "clean": "done"}
+	want := map[string]string{"agent_ended": "done", "notify_owner": "done", "clean_worktree_caches": "done"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		// clean_caches with nothing to clean is skipped by the runner, not failed.
 		t.Fatalf("steps = %v, want %v", got, want)
@@ -308,15 +305,12 @@ func (e *env) runsWorkflowID(slug string) int64 {
 const command = `workflow: write-file
 name: Write a file
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
 actions:
-  write:
-    type: command
-    after: on_end
+  write_file:
+    type: run_command
+    after: events.agent_ended
     with:
       access: rw
       run: printf '%s|%s' "$XHAOS_AGENT" "$XHAOS_WORKFLOW" > wf-out.txt
@@ -405,16 +399,13 @@ func TestConcurrencyKeySkipsASecondRun(t *testing.T) {
 	text := `workflow: one-at-a-time
 name: One at a time
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
     concurrency: { key: "all", on_conflict: skip }
 actions:
-  slow:
-    type: command
-    after: on_end
+  run_slow_command:
+    type: run_command
+    after: events.agent_ended
     with:
       access: rw
       run: sleep 1
@@ -448,7 +439,7 @@ func (e *env) steps(run workflow.Run) map[string]string {
 	}
 	out := map[string]string{}
 	for _, s := range d.Steps {
-		out[s.Card] = s.Status
+		out[s.Action] = s.Status
 	}
 	return out
 }
@@ -458,29 +449,26 @@ func TestIfSkipsAStepAndASkippedStepSkipsWhatFollowsIt(t *testing.T) {
 	e.on(e.save(`workflow: ifs
 name: Ifs
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
 actions:
-  no:
+  skip_notice:
     type: notify
-    after: on_end
-    if: start.agent.title == 'other'
+    after: events.agent_ended
+    if: event.agent.title == 'other'
     with:
       message: never
-  after_no:
+  skip_follow_up:
     type: notify
-    after: no
+    after: actions.skip_notice
     with:
       message: never either
-  yes:
+  greet_agent:
     type: notify
-    after: on_end
-    if: start.agent.title == 'mine'
+    after: events.agent_ended
+    if: event.agent.title == 'mine'
     with:
-      message: "Hello ${start.agent.title}"
+      message: "Hello ${event.agent.title}"
 `))
 	e.terminate(e.agent("mine"))
 	r := e.runs()
@@ -488,7 +476,7 @@ actions:
 		t.Fatalf("runs = %+v", r)
 	}
 	got := e.steps(r[0])
-	if got["no"] != "skipped" || got["after_no"] != "skipped" || got["yes"] != "done" {
+	if got["skip_notice"] != "skipped" || got["skip_follow_up"] != "skipped" || got["greet_agent"] != "done" {
 		t.Fatalf("steps = %v", got)
 	}
 	if n := e.notices(); len(n) != 1 || !strings.Contains(n[0], "Hello mine") {
@@ -501,29 +489,26 @@ func TestFailedStepFailsTheRunAndOnFailTellsTheOwner(t *testing.T) {
 	e.on(e.save(`workflow: failing
 name: Failing
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
 actions:
-  bad:
-    type: command
-    after: on_end
+  fail_command:
+    type: run_command
+    after: events.agent_ended
     on_error: fail
     with:
       access: rw
       run: exit 3
-  after_bad:
+  notify_after_fail:
     type: notify
-    after: bad
+    after: actions.fail_command
     with:
       message: not reached
-  tell:
+  notify_owner_stopped:
     type: notify
     with:
       message: "Stopped: ${run.stopped_because}"
-on_fail: tell
+on_fail: actions.notify_owner_stopped
 `))
 	e.terminate(e.agent("one"))
 	r := e.runs()
@@ -531,10 +516,10 @@ on_fail: tell
 		t.Fatalf("runs = %+v", r)
 	}
 	got := e.steps(r[0])
-	if got["bad"] != "failed" || got["tell"] != "done" || got["after_bad"] != "" {
+	if got["fail_command"] != "failed" || got["notify_owner_stopped"] != "done" || got["notify_after_fail"] != "" {
 		t.Fatalf("steps = %v", got)
 	}
-	if n := e.notices(); len(n) != 1 || !strings.Contains(n[0], "Stopped: bad failed") {
+	if n := e.notices(); len(n) != 1 || !strings.Contains(n[0], "Stopped: actions.fail_command failed") {
 		t.Fatalf("notices = %q", n)
 	}
 }
@@ -565,7 +550,7 @@ func TestStopEndsARunningStep(t *testing.T) {
 	}
 	var run workflow.Run
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if r := e.runs(); len(r) == 1 && e.steps(r[0])["write"] == "running" {
+		if r := e.runs(); len(r) == 1 && e.steps(r[0])["write_file"] == "running" {
 			run = r[0]
 			break
 		}
@@ -591,15 +576,15 @@ func TestRestartEndsACommandThatWasRunningAndFinishesTheRun(t *testing.T) {
 	it := e.on(e.save(command))
 	// What a crash leaves: a run going, its command step running.
 	db := e.s.DB()
-	info, _ := json.Marshal(workflow.RunInfo{Cause: &workflow.Cause{ID: "x", Kind: "agent.terminated", Card: "on_end", Start: map[string]any{}}, Depth: 1})
+	info, _ := json.Marshal(workflow.RunInfo{Cause: &workflow.Cause{ID: "x", Kind: "agent.terminated", Entry: "agent_ended", View: map[string]any{}}, StartedBy: "events.agent_ended", Depth: 1})
 	res, err := db.Exec(`INSERT INTO workflow_runs (workspace_id, workflow_id, slug, text_hash, status, started_at, info_json) VALUES (?,?,?,?,?,?,?)`,
 		ws, it.ID, it.Slug, it.Hash, workflow.RunRunning, "2026-12-24T10:00:00Z", string(info))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id, _ := res.LastInsertId()
-	if _, err := db.Exec(`INSERT INTO workflow_steps (run_id, card, visit, attempt, status, started_at, data_json) VALUES (?,?,?,?,?,?,?)`,
-		id, "write", 1, 1, workflow.StepRunning, "2026-12-24T10:00:01Z", "{}"); err != nil {
+	if _, err := db.Exec(`INSERT INTO workflow_steps (run_id, action, visit, attempt, status, started_at, data_json) VALUES (?,?,?,?,?,?,?)`,
+		id, "write_file", 1, 1, workflow.StepRunning, "2026-12-24T10:00:01Z", "{}"); err != nil {
 		t.Fatal(err)
 	}
 	e.s.Close()
@@ -618,7 +603,7 @@ func TestRestartEndsACommandThatWasRunningAndFinishesTheRun(t *testing.T) {
 	}
 	var step workflow.Step
 	for _, s := range d.Steps {
-		if s.Card == "write" {
+		if s.Action == "write_file" {
 			step = s
 		}
 	}

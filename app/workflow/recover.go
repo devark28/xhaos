@@ -9,7 +9,7 @@ import (
 // decides; a step that is safe to run again is run again; runs that waited on
 // a key are looked at again.
 func (e *Engine) recover() {
-	runs, err := listRuns(e.db, `status = 'running'`)
+	runs, err := listRuns(e.db, `status IN ('running','waiting')`)
 	if err != nil {
 		slog.Warn("workflow: recover", "err", err)
 		return
@@ -22,7 +22,7 @@ func (e *Engine) recover() {
 				continue
 			}
 			if w != nil {
-				if c := w.Card(s.Card); c != nil && retrySafe(c.Type) {
+				if c := w.Action(s.Action); c != nil && retrySafe(c.Type) {
 					continue
 				}
 			}

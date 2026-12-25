@@ -33,6 +33,8 @@ type Engine struct {
 	ctx    context.Context
 	active map[int64]*activeRun
 	parsed map[string]*Workflow // by text hash
+	// lst are the runs listening for an event: the waits (wait.go).
+	lst listeners
 
 	// startMu serializes deciding whether a run may start with a run's end
 	// releasing the next one waiting on its key.
@@ -165,48 +167,44 @@ func (e *Engine) workflowOf(hash, text string) *Workflow {
 
 // dispatch finds the workflows an event starts a run in.
 func (e *Engine) dispatch(ev hook.Event) {
+	view, depth, chain := e.Lookup.view(ev)
+	e.offer(ev, view) // the runs that wait for this kind
 	rows, err := listRows(e.db, `workspace_id = ? AND enabled = 1`, ev.WorkspaceID)
 	if err != nil {
 		slog.Warn("workflow: list", "err", err)
 		return
 	}
-	if len(rows) == 0 {
-		return
-	}
-	view, depth, chain := e.Lookup.view(ev)
 	for _, row := range rows {
 		w := e.workflowOf(row.Hash, row.Text)
 		if w == nil || !w.Enabled || unsupported(w) != "" {
 			continue
 		}
-		for _, c := range w.Cards {
-			if c.Kind != "when" || c.Data["after"] != nil {
+		for i := range w.Parts {
+			c := &w.Parts[i]
+			if c.Kind != "event" || c.Type != ev.Kind || !paramsMatch(c.Data, view) {
 				continue
 			}
-			evCard := w.Card(strString(c.Data["event"]))
-			if evCard == nil || evCard.Type != ev.Kind || !paramsMatch(evCard, view, ev) {
-				continue
-			}
-			roots := map[string]any{"event": view, "start": view, "vars": w.Vars, "steps": map[string]any{}, "run": map[string]any{}}
+			roots := map[string]any{"event": view, "actions": map[string]any{}, "vars": w.Vars, "run": map[string]any{}}
 			if where := strString(c.Data["where"]); where != "" {
 				ok, err := Condition(where, roots)
 				if err != nil {
-					e.refuse(row, ev, c.ID, view, depth, chain, "", fmt.Sprintf("the `where` of “%s” could not be read: %v", c.ID, err))
+					e.refuse(row, ev, c.ID, view, depth, chain, "", fmt.Sprintf("the `where` of events.%s could not be read: %v", c.ID, err))
 					continue
 				}
 				if !ok {
 					continue
 				}
 			}
-			e.start(row, w, c, ev, view, depth+1, chain)
+			e.start(row, w, *c, ev, view, depth+1, chain)
 		}
 	}
 }
 
-// paramsMatch checks the event card's own filters (project, outcome, provider, window).
-func paramsMatch(card *Card, view map[string]any, ev hook.Event) bool {
+// paramsMatch checks the settings of an event entry (or of a wait): project,
+// outcome, provider, window. A setting that is empty matches everything.
+func paramsMatch(settings map[string]any, view map[string]any) bool {
 	for _, k := range []string{"project", "outcome", "provider", "window"} {
-		want, _ := card.Data[k].(string)
+		want, _ := settings[k].(string)
 		if want == "" {
 			continue
 		}
@@ -251,13 +249,13 @@ func runtimeLimit(w *Workflow) time.Duration {
 
 // start decides whether a run may begin and writes it down. A refusal is
 // written as a run too, so the owner sees it (docs section 9).
-func (e *Engine) start(row Row, w *Workflow, c Card, ev hook.Event, view map[string]any, depth int, chain []string) {
+func (e *Engine) start(row Row, w *Workflow, c Part, ev hook.Event, view map[string]any, depth int, chain []string) {
 	e.startMu.Lock()
 	defer e.startMu.Unlock()
 	now := e.Now()
 	key := ""
 	if cc, ok := c.Data["concurrency"].(map[string]any); ok {
-		roots := map[string]any{"event": view, "start": view, "vars": w.Vars, "steps": map[string]any{}, "run": map[string]any{}}
+		roots := map[string]any{"event": view, "actions": map[string]any{}, "vars": w.Vars, "run": map[string]any{}}
 		k, err := ExpandText(strString(cc["key"]), roots)
 		if err != nil {
 			e.refuse(row, ev, c.ID, view, depth, chain, "", fmt.Sprintf("the concurrency key of “%s” could not be read: %v", c.ID, err))
@@ -265,7 +263,7 @@ func (e *Engine) start(row Row, w *Workflow, c Card, ev hook.Event, view map[str
 		}
 		key = k
 	}
-	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Card: c.ID, Start: view, Event: &ev}, Depth: depth, Chain: append(append([]string{}, chain...), w.ID), Key: key}
+	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Entry: c.ID, View: view, Event: &ev}, StartedBy: c.Ref(), Depth: depth, Chain: append(append([]string{}, chain...), w.ID), Key: key}
 	info.Deadline = now.Add(runtimeLimit(w))
 	refuse := func(why string) { e.refuseInfo(row, info, why) }
 
@@ -317,8 +315,8 @@ func (e *Engine) start(row Row, w *Workflow, c Card, ev hook.Event, view map[str
 }
 
 // refuse writes a run that never started because the event could not be read.
-func (e *Engine) refuse(row Row, ev hook.Event, card string, view map[string]any, depth int, chain []string, key, why string) {
-	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Card: card, Start: view, Event: &ev}, Depth: depth, Chain: chain, Key: key}
+func (e *Engine) refuse(row Row, ev hook.Event, entry string, view map[string]any, depth int, chain []string, key, why string) {
+	info := RunInfo{Cause: &Cause{ID: ev.ID, Kind: ev.Kind, At: ev.At, Entry: entry, View: view, Event: &ev}, StartedBy: refOf("event", entry), Depth: depth, Chain: chain, Key: key}
 	e.refuseInfo(row, info, why)
 }
 
@@ -377,7 +375,7 @@ func (e *Engine) releaseQueued() {
 }
 
 // Stop ends a run from outside: queued ones at once, running ones at their
-// next card (a command in flight is killed).
+// next action (a command in flight is killed).
 func (e *Engine) Stop(r Run) error {
 	reason := "stopped by you at " + e.Now().Format("15:04")
 	e.mu.Lock()

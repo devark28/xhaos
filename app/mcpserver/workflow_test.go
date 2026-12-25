@@ -10,23 +10,21 @@ import (
 const draftText = `workflow: draft-one
 name: Draft one
 events:
-  ended:
+  agent_ended:
     type: agent.terminated
-when:
-  on_end:
-    event: ended
+    concurrency: { key: "${event.agent.id}" }
 actions:
-  tell:
+  notify_owner:
     type: notify
-    after: on_end
+    after: events.agent_ended
     with:
-      message: "${start.agent.title} is gone."
+      message: "${event.agent.title} is gone."
 `
 
 // A model reads, checks and drafts workflows. It cannot switch one on.
 func TestWorkflowToolsDraftButNeverEnable(t *testing.T) {
 	e := setup(t, false, false)
-	out, err := local(t, e, "workflow_check", map[string]any{"text": strings.Replace(draftText, "notify", "nope", 1)})
+	out, err := local(t, e, "workflow_check", map[string]any{"text": strings.Replace(draftText, "type: notify", "type: nope", 1)})
 	if err != nil || out["ok"] != false {
 		t.Fatalf("check of a bad text: %v %v", out, err)
 	}

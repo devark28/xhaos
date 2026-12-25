@@ -47,28 +47,63 @@ CREATE INDEX IF NOT EXISTS workflow_runs_by_workspace ON workflow_runs (workspac
 CREATE INDEX IF NOT EXISTS workflow_runs_by_workflow ON workflow_runs (workflow_id, id);
 CREATE TABLE IF NOT EXISTS workflow_steps (
 	run_id     INTEGER NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
-	card       TEXT NOT NULL,
+	action     TEXT NOT NULL,
 	visit      INTEGER NOT NULL,
 	attempt    INTEGER NOT NULL,
 	status     TEXT NOT NULL,
 	started_at TEXT NOT NULL,
 	ended_at   TEXT NOT NULL DEFAULT '',
 	data_json  TEXT NOT NULL DEFAULT '{}',
-	PRIMARY KEY (run_id, card, visit, attempt)
+	PRIMARY KEY (run_id, action, visit, attempt)
+);
+-- One row per wait: the held workflow.wake event (due_at) and the listener
+-- (event_type, filter_json, since_at) of the wait action's visit, with how it ended.
+CREATE TABLE IF NOT EXISTS workflow_waits (
+	run_id       INTEGER NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+	action       TEXT NOT NULL,
+	visit        INTEGER NOT NULL,
+	kind         TEXT NOT NULL,
+	event_type   TEXT NOT NULL DEFAULT '',
+	filter_json  TEXT NOT NULL DEFAULT '{}',
+	since_at     TEXT NOT NULL,
+	due_at       TEXT NOT NULL,
+	status       TEXT NOT NULL,
+	matched      INTEGER NOT NULL DEFAULT 0,
+	needed       INTEGER NOT NULL DEFAULT 1,
+	result_json  TEXT NOT NULL DEFAULT '{}',
+	PRIMARY KEY (run_id, action, visit)
 );`
 
 // Migrate creates the tables. Workspaces must exist.
 func Migrate(db *sql.DB) error {
-	_, err := db.Exec(schema)
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// The steps table was first written with `card` for what is now `action`.
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('workflow_steps')`)
+	if err != nil {
+		return err
+	}
+	old := false
+	for rows.Next() {
+		var name string
+		if rows.Scan(&name) == nil && name == "card" {
+			old = true
+		}
+	}
+	rows.Close()
+	if old {
+		_, err = db.Exec(`ALTER TABLE workflow_steps RENAME COLUMN card TO action`)
+	}
 	return err
 }
 
 // Statuses of a run.
 const (
 	RunQueued    = "queued"    // waits for its concurrency key
-	RunRunning   = "running"   // a goroutine walks its cards
+	RunRunning   = "running"   // a goroutine walks its actions
 	RunWaiting   = "waiting"   // at a wait or an approval (steps 3 and 6)
-	RunSucceeded = "succeeded" // every card that could run did
+	RunSucceeded = "succeeded" // every action that could run did
 	RunFailed    = "failed"    // a step failed, or the run ran out of a limit it handles as a failure
 	RunStopped   = "stopped"   // the owner pressed Stop, or the run hit a limit
 	RunRefused   = "refused"   // never started: a limit, the guard or a concurrency key said no
@@ -77,18 +112,19 @@ const (
 // Statuses of a step.
 const (
 	StepRunning = "running"
+	StepWaiting = "waiting" // a wait action, held until its event or its time
 	StepDone    = "done"
 	StepSkipped = "skipped"
 	StepFailed  = "failed"
 )
 
 // Approval is what the owner approved when switching a workflow on: the exact
-// text of each command card, and the scripts it names, by content, in each
+// text of each run_command action, and the scripts it names, by content, in each
 // project folder it can run in.
 type Approval struct {
-	// Commands: card id → hash of its `run` text.
+	// Commands: action id → hash of its `run` text.
 	Commands map[string]string `json:"commands,omitempty"`
-	// Scripts: card id → project folder → script → fingerprint.
+	// Scripts: action id → project folder → script → fingerprint.
 	Scripts map[string]map[string]map[string]string `json:"scripts,omitempty"`
 }
 
@@ -189,17 +225,19 @@ func b2i(b bool) int {
 // RunInfo is the JSON of a run: what is not worth a column.
 type RunInfo struct {
 	// Cause is the event that started the run (its id, kind, time and the view
-	// of it that expressions read as `start`).
+	// of it that expressions read as `event`).
 	Cause *Cause `json:"cause,omitempty"`
 	// Depth and Chain say how many workflow starts led to this run, and which.
 	Depth int      `json:"depth"`
 	Chain []string `json:"chain,omitempty"`
 	// Key is the concurrency key the run holds ("" when none).
 	Key   string `json:"key,omitempty"`
-	Steps int    `json:"steps"` // card executions so far
+	Steps int    `json:"steps"` // action visits so far
+	// StartedBy is the event entry that started the run: events.<id>.
+	StartedBy string `json:"started_by,omitempty"`
 	// StoppedBecause is a sentence for the owner, and for `on_fail` to quote.
 	StoppedBecause string `json:"stopped_because,omitempty"`
-	AtCard         string `json:"at_card,omitempty"`
+	AtAction       string `json:"at_action,omitempty"`
 	// Deadline is when the runtime limit ends the run.
 	Deadline time.Time `json:"deadline,omitzero"`
 	// Ending is how the run ends ("failed" or "stopped") once on_fail is
@@ -209,12 +247,12 @@ type RunInfo struct {
 
 // Cause is the event behind a run.
 type Cause struct {
-	ID    string         `json:"id"`
-	Kind  string         `json:"kind"`
-	At    time.Time      `json:"at"`
-	Start map[string]any `json:"start"`
-	// Card is the when card that matched.
-	Card string `json:"card"`
+	ID   string         `json:"id"`
+	Kind string         `json:"kind"`
+	At   time.Time      `json:"at"`
+	View map[string]any `json:"view"`
+	// Entry is the id of the event entry that matched.
+	Entry string `json:"entry"`
 	// Event is the whole event, for the runners that need more than the view
 	// (the project folder, the paths an agent made).
 	Event *hook.Event `json:"event,omitempty"`
@@ -300,14 +338,17 @@ type StepData struct {
 	Output any    `json:"output,omitempty"`
 	Note   string `json:"note,omitempty"`
 	Error  string `json:"error,omitempty"`
-	// Interrupted: a restart ended this attempt; the card's on_error decides.
+	// Consumed is, for each thing before the action, the visit of it this visit
+	// followed: how a loop knows what is new since it last ran.
+	Consumed map[string]int `json:"consumed,omitempty"`
+	// Interrupted: a restart ended this attempt; the action's on_error decides.
 	Interrupted bool `json:"interrupted,omitempty"`
 }
 
-// Step is one attempt of one visit of a card.
+// Step is one attempt of one visit of an action (or the entry that started the run).
 type Step struct {
 	RunID     int64     `json:"runId"`
-	Card      string    `json:"card"`
+	Action    string    `json:"action"`
 	Visit     int       `json:"visit"`
 	Attempt   int       `json:"attempt"`
 	Status    string    `json:"status"`
@@ -318,14 +359,14 @@ type Step struct {
 
 func putStep(q sqlitedb.Querier, s Step) error {
 	data, _ := json.Marshal(s.Data)
-	_, err := q.Exec(`INSERT INTO workflow_steps (run_id, card, visit, attempt, status, started_at, ended_at, data_json) VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT (run_id, card, visit, attempt) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at, data_json = excluded.data_json`,
-		s.RunID, s.Card, s.Visit, s.Attempt, s.Status, sqlitedb.Stamp(s.StartedAt), stampOrEmpty(s.EndedAt), string(data))
+	_, err := q.Exec(`INSERT INTO workflow_steps (run_id, action, visit, attempt, status, started_at, ended_at, data_json) VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT (run_id, action, visit, attempt) DO UPDATE SET status = excluded.status, ended_at = excluded.ended_at, data_json = excluded.data_json`,
+		s.RunID, s.Action, s.Visit, s.Attempt, s.Status, sqlitedb.Stamp(s.StartedAt), stampOrEmpty(s.EndedAt), string(data))
 	return err
 }
 
 func stepsOf(q sqlitedb.Querier, runID int64) ([]Step, error) {
-	rows, err := q.Query(`SELECT run_id, card, visit, attempt, status, started_at, ended_at, data_json FROM workflow_steps WHERE run_id = ? ORDER BY started_at, visit, attempt`, runID)
+	rows, err := q.Query(`SELECT run_id, action, visit, attempt, status, started_at, ended_at, data_json FROM workflow_steps WHERE run_id = ? ORDER BY started_at, visit, attempt`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +375,7 @@ func stepsOf(q sqlitedb.Querier, runID int64) ([]Step, error) {
 	for rows.Next() {
 		var s Step
 		var started, ended, data string
-		if err := rows.Scan(&s.RunID, &s.Card, &s.Visit, &s.Attempt, &s.Status, &started, &ended, &data); err != nil {
+		if err := rows.Scan(&s.RunID, &s.Action, &s.Visit, &s.Attempt, &s.Status, &started, &ended, &data); err != nil {
 			return nil, err
 		}
 		s.StartedAt, s.EndedAt = sqlitedb.ParseStamp(started), sqlitedb.ParseStamp(ended)
@@ -359,4 +400,59 @@ func prune(db *sql.DB, ws string) error {
 	}
 	_, err := db.Exec(`DELETE FROM workflow_texts WHERE hash NOT IN (SELECT text_hash FROM workflow_runs) AND hash NOT IN (SELECT hash FROM workflows)`)
 	return err
+}
+
+// Statuses of a wait.
+const (
+	WaitArmed     = "armed" // listening since the action before it began; the wait has not begun
+	WaitWaiting   = "waiting"
+	WaitMatched   = "matched"
+	WaitTimedOut  = "timed_out"
+	WaitCancelled = "cancelled"
+)
+
+// Wait is one visit of a wait action: the held workflow.wake event (DueAt)
+// and, for a wait on an event, the listener (EventType, Filter, SinceAt).
+// Times are absolute, so a restart loses neither (docs section 4.8).
+type Wait struct {
+	RunID     int64
+	Action    string
+	Visit     int
+	Kind      string // delay or event
+	EventType string
+	Filter    map[string]any // where, and the kind's settings
+	SinceAt   time.Time
+	DueAt     time.Time
+	Status    string
+	Matched   int
+	Needed    int
+	Result    map[string]any
+}
+
+func putWait(q sqlitedb.Querier, w Wait) error {
+	filter, _ := json.Marshal(w.Filter)
+	result, _ := json.Marshal(w.Result)
+	_, err := q.Exec(`INSERT INTO workflow_waits (run_id, action, visit, kind, event_type, filter_json, since_at, due_at, status, matched, needed, result_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT (run_id, action, visit) DO UPDATE SET kind = excluded.kind, event_type = excluded.event_type, filter_json = excluded.filter_json, since_at = excluded.since_at, due_at = excluded.due_at, status = excluded.status, matched = excluded.matched, needed = excluded.needed, result_json = excluded.result_json`,
+		w.RunID, w.Action, w.Visit, w.Kind, w.EventType, string(filter), sqlitedb.Stamp(w.SinceAt), sqlitedb.Stamp(w.DueAt), w.Status, w.Matched, w.Needed, string(result))
+	return err
+}
+
+func getWait(q sqlitedb.Querier, runID int64, action string, visit int) (Wait, bool) {
+	var w Wait
+	var filter, result, since, due string
+	err := q.QueryRow(`SELECT run_id, action, visit, kind, event_type, filter_json, since_at, due_at, status, matched, needed, result_json FROM workflow_waits WHERE run_id = ? AND action = ? AND visit = ?`, runID, action, visit).
+		Scan(&w.RunID, &w.Action, &w.Visit, &w.Kind, &w.EventType, &filter, &since, &due, &w.Status, &w.Matched, &w.Needed, &result)
+	if err != nil {
+		return w, false
+	}
+	w.SinceAt, w.DueAt = sqlitedb.ParseStamp(since), sqlitedb.ParseStamp(due)
+	_ = json.Unmarshal([]byte(filter), &w.Filter)
+	_ = json.Unmarshal([]byte(result), &w.Result)
+	return w, true
+}
+
+// cancelWaits marks every open wait of a run cancelled (the run ended).
+func cancelWaits(q sqlitedb.Querier, runID int64) {
+	_, _ = q.Exec(`UPDATE workflow_waits SET status = ? WHERE run_id = ? AND status IN (?, ?)`, WaitCancelled, runID, WaitWaiting, WaitArmed)
 }

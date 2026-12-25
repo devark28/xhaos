@@ -8,8 +8,8 @@ import (
 )
 
 // startable are the events that can start a run now: the ones the hook engine
-// already makes. The others (agent.idle, time.elapsed, webhook.received,
-// custom.<name>, workflow.run_finished) arrive with the steps that build their
+// already makes. The others (agent.idle, webhook.received, custom.<name>,
+// workflow.run_finished) arrive with the steps that build their
 // sources (docs/workflows-design.md section 12.1).
 var startable = map[string]bool{
 	hook.AgentCreated:         true,

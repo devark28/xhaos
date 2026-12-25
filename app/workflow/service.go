@@ -53,16 +53,16 @@ type Item struct {
 	Problems  []Problem `json:"problems"`
 	// CanEnable is false while something stops it: Blocked says what.
 	Blocked string `json:"blocked,omitempty"`
-	// NeedsApproval lists the command cards whose text, or whose scripts, are
+	// NeedsApproval lists the run_command actions whose text, or whose scripts, are
 	// not approved now.
 	NeedsApproval []string `json:"needsApproval,omitempty"`
-	// Commands are the command cards' texts, for the approval dialog.
+	// Commands are the run_command actions' texts, for the approval dialog.
 	Commands []CommandText `json:"commands,omitempty"`
 }
 
-// CommandText is a command card as the owner approves it.
+// CommandText is a run_command action as the owner approves it.
 type CommandText struct {
-	Card    string   `json:"card"`
+	Action  string   `json:"action"`
 	Run     string   `json:"run"`
 	Scripts []string `json:"scripts,omitempty"`
 }
@@ -126,32 +126,22 @@ func blockedBy(p Parsed) string {
 	return unsupported(p.Workflow)
 }
 
-// unsupported names the first card the engine can not run yet.
+// unsupported names the first part the engine can not run yet.
 func unsupported(w *Workflow) string {
-	for _, c := range w.Cards {
+	for _, c := range w.Parts {
 		switch c.Kind {
 		case "event":
-			// An event card is harmless unless a starting when card uses it.
-		case "when":
-			ev := w.Card(strString(c.Data["event"]))
-			if ev == nil {
-				continue
-			}
-			if c.Data["after"] != nil {
-				return fmt.Sprintf("“%s” waits for an event: waits are not built yet.", c.ID)
-			}
-			if !Startable(ev.Type) {
-				return fmt.Sprintf("“%s” starts on %s, which can not start a run yet.", c.ID, ev.Type)
-			}
-			if c.Data["until"] != nil {
-				return fmt.Sprintf("“%s” counts events (until): not built yet.", c.ID)
+			if !Startable(c.Type) {
+				return fmt.Sprintf("events.%s starts on %s, which can not start a run yet.", c.ID, c.Type)
 			}
 		case "action":
 			if t := ActionType(c.Type); t != nil && !t.Supported {
-				return fmt.Sprintf("“%s” is a %s card: the engine can not run it yet.", c.ID, c.Type)
+				return fmt.Sprintf("actions.%s is a %s action: the engine can not run it yet.", c.ID, c.Type)
 			}
-			if n, ok := number(c.Data["max_visits"]); ok && n > 1 {
-				return fmt.Sprintf("“%s” loops (max_visits): loops come with waits, not built yet.", c.ID)
+			if c.Type == "wait" {
+				if kind := strString(plainWith(c)["event"]); kind != "" && !Startable(kind) {
+					return fmt.Sprintf("actions.%s waits for %s, which is not dispatched yet.", c.ID, kind)
+				}
 			}
 		}
 	}
@@ -173,8 +163,8 @@ func (s *Service) roots(ws string) []string {
 func (s *Service) commands(ws string, w *Workflow) []CommandText {
 	var out []CommandText
 	roots := s.roots(ws)
-	for _, c := range w.Cards {
-		if c.Kind != "action" || c.Type != "command" {
+	for _, c := range w.Parts {
+		if c.Kind != "action" || c.Type != "run_command" {
 			continue
 		}
 		run := strString(plainWith(c)["run"])
@@ -184,12 +174,12 @@ func (s *Service) commands(ws string, w *Workflow) []CommandText {
 				scripts[f] = true
 			}
 		}
-		out = append(out, CommandText{Card: c.ID, Run: run, Scripts: sortedKeys(scripts)})
+		out = append(out, CommandText{Action: c.ID, Run: run, Scripts: sortedKeys(scripts)})
 	}
 	return out
 }
 
-func plainWith(c Card) map[string]any {
+func plainWith(c Part) map[string]any {
 	m, _ := c.Data["with"].(map[string]any)
 	if m == nil {
 		m = map[string]any{}
@@ -197,12 +187,12 @@ func plainWith(c Card) map[string]any {
 	return m
 }
 
-// unapproved lists the command cards the stored approval does not cover.
+// unapproved lists the run_command actions the stored approval does not cover.
 func (s *Service) unapproved(r Row, w *Workflow) []string {
 	var out []string
 	roots := s.roots(r.WorkspaceID)
-	for _, c := range w.Cards {
-		if c.Kind != "action" || c.Type != "command" {
+	for _, c := range w.Parts {
+		if c.Kind != "action" || c.Type != "run_command" {
 			continue
 		}
 		run := strString(plainWith(c)["run"])
@@ -231,7 +221,7 @@ type SaveRequest struct {
 }
 
 // Save stores a text that passes the checker. The id (the slug) is the text's
-// `workflow:`. A change to a command card's text, or to a script it names,
+// `workflow:`. A change to a run_command action's text, or to a script it names,
 // switches the workflow off: it needs the owner's approval again.
 func (s *Service) Save(req SaveRequest) (Item, error) {
 	return s.save(req, false)
@@ -308,7 +298,7 @@ func firstError(p Parsed) string {
 }
 
 // EnableRequest switches a workflow on or off. Approve says that the owner
-// has read the command cards' texts and the scripts they name.
+// has read the run_command actions' texts and the scripts they name.
 type EnableRequest struct {
 	WorkspaceID string `json:"workspaceId"`
 	ID          int64  `json:"id"`
@@ -317,7 +307,7 @@ type EnableRequest struct {
 }
 
 // SetEnabled is the only way to switch a workflow on, and where its command
-// cards are approved: the exact text of each, and the scripts it names, by
+// actions are approved: the exact text of each, and the scripts it names, by
 // content, in each project folder.
 func (s *Service) SetEnabled(req EnableRequest) (Item, error) {
 	r, err := getRow(s.db, req.WorkspaceID, req.ID)
@@ -352,8 +342,8 @@ func (s *Service) SetEnabled(req EnableRequest) (Item, error) {
 func (s *Service) approval(ws string, w *Workflow) Approval {
 	a := Approval{Commands: map[string]string{}, Scripts: map[string]map[string]map[string]string{}}
 	roots := s.roots(ws)
-	for _, c := range w.Cards {
-		if c.Kind != "action" || c.Type != "command" {
+	for _, c := range w.Parts {
+		if c.Kind != "action" || c.Type != "run_command" {
 			continue
 		}
 		run := strString(plainWith(c)["run"])
