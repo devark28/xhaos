@@ -1,219 +1,1188 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://xhaos.dev/schemas/workflow.schema.json",
-  "title": "Xhaos workflow or hook",
-  "description": "A workflow (trigger → event → effector: triggers: what starts it, actions: the effectors, built-in actions or hooks) or a hook file (a user-defined action). Generated from the catalog: do not edit by hand.",
-  "oneOf": [
-    {
-      "$ref": "#/definitions/workflow"
-    },
-    {
-      "$ref": "#/definitions/hook"
-    }
+  "title": "Xhaos workflow",
+  "description": "One workflow: trigger (built into Xhaos) → event (events: which dispatched events start it) → effector (actions: built-in actions, chained with then/after). References carry their kind (actions.<id>, events.<id>). Generated from the catalog: do not edit by hand.",
+  "type": "object",
+  "required": [
+    "workflow",
+    "name",
+    "events",
+    "actions"
   ],
-  "definitions": {
+  "additionalProperties": false,
+  "properties": {
     "workflow": {
+      "description": "The id: lower-case words joined by “-”.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "name": {
+      "description": "A short title.",
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "enabled": {
+      "description": "Default true. A workflow that was never approved stays off.",
+      "type": "boolean"
+    },
+    "vars": {
+      "description": "Names for values used in several places: ${vars.name}.",
       "type": "object",
-      "required": [
-        "workflow",
-        "name",
-        "triggers",
-        "actions"
-      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      }
+    },
+    "limits": {
+      "description": "What one run (or this workflow) may use at most. Defaults in brackets.",
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "workflow": {
-          "description": "The id: lower-case words joined by “-”.",
+        "depth": {
+          "description": "How many workflow starts, messages and emits may lead to one another. (3)",
+          "type": "integer",
+          "minimum": 1
+        },
+        "agents": {
+          "description": "Agents one run may start. (5)",
+          "type": "integer",
+          "minimum": 1
+        },
+        "steps": {
+          "description": "Effector visits in one run, loops included. (50)",
+          "type": "integer",
+          "minimum": 1
+        },
+        "runtime": {
+          "description": "How long one run may live. (24h)",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]*$"
+          "pattern": "^(\\d+[smhd])+$"
         },
-        "name": {
-          "description": "A short title.",
-          "type": "string",
-          "minLength": 1
+        "runs_per_hour": {
+          "description": "Runs one workflow may start in an hour. (10)",
+          "type": "integer",
+          "minimum": 1
         },
-        "description": {
-          "type": "string"
-        },
-        "enabled": {
-          "description": "Default true. A workflow that was never approved stays off.",
-          "type": "boolean"
-        },
-        "vars": {
-          "description": "Names for values used in several places: ${vars.name}.",
-          "type": "object",
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          }
-        },
-        "limits": {
-          "description": "What one run (or this workflow) may use at most. Defaults in brackets.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "depth": {
-              "description": "How many workflow starts, messages and emits may lead to one another. (3)",
-              "type": "integer",
-              "minimum": 1
-            },
-            "agents": {
-              "description": "Agents one run may start. (5)",
-              "type": "integer",
-              "minimum": 1
-            },
-            "steps": {
-              "description": "Effector visits in one run, loops included. (50)",
-              "type": "integer",
-              "minimum": 1
-            },
-            "runtime": {
-              "description": "How long one run may live. (24h)",
-              "type": "string",
-              "pattern": "^(\\d+[smhd])+$"
-            },
-            "runs_per_hour": {
-              "description": "Runs one workflow may start in an hour. (10)",
-              "type": "integer",
-              "minimum": 1
-            },
-            "concurrent": {
-              "description": "Runs of one workflow active at once. (3)",
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "triggers": {
-          "description": "What can start this workflow. Ids say what happened (agent_finished).",
-          "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "description": "The trigger kind. It is also the name of the event it dispatches.",
-                "anyOf": [
-                  {
-                    "enum": [
-                      "agent.created",
-                      "agent.started",
-                      "agent.turn_ended",
-                      "agent.completed",
-                      "agent.waiting",
-                      "agent.terminated",
-                      "agent.idle",
-                      "worktree.created",
-                      "provider.limit_warning",
-                      "provider.limit_reached",
-                      "provider.limit_reset",
-                      "memory.saved",
-                      "webhook.received",
-                      "workflow.run_finished",
-                      "time.schedule",
-                      "manual.run"
-                    ]
-                  },
-                  {
-                    "type": "string",
-                    "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
-                  }
+        "concurrent": {
+          "description": "Runs of one workflow active at once. (3)",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "events": {
+      "description": "The dispatched events that start this workflow. Ids say what happened (agent_finished).",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "The event kind, dispatched by a trigger built into Xhaos.",
+            "anyOf": [
+              {
+                "enum": [
+                  "agent.created",
+                  "agent.started",
+                  "agent.turn_ended",
+                  "agent.completed",
+                  "agent.waiting",
+                  "agent.terminated",
+                  "agent.idle",
+                  "worktree.created",
+                  "provider.limit_warning",
+                  "provider.limit_reached",
+                  "provider.limit_reset",
+                  "memory.saved",
+                  "webhook.received",
+                  "workflow.run_finished"
                 ]
               },
-              "where": {
+              {
                 "type": "string",
-                "description": "A condition on the event, e.g. event.agent.origin != 'workflow'."
+                "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+              }
+            ]
+          },
+          "where": {
+            "type": "string",
+            "description": "A condition on the event, e.g. event.agent.origin != 'workflow'."
+          },
+          "concurrency": {
+            "description": "key: one run per key; on_conflict: skip or queue.",
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
               },
-              "concurrency": {
-                "description": "key: one run per key; on_conflict: skip or queue.",
-                "type": "object",
-                "properties": {
-                  "key": {
-                    "type": "string"
-                  },
-                  "on_conflict": {
-                    "enum": [
-                      "skip",
-                      "queue"
-                    ]
-                  }
-                },
-                "required": [
-                  "key"
-                ],
-                "additionalProperties": false
+              "on_conflict": {
+                "enum": [
+                  "skip",
+                  "queue"
+                ]
               }
             },
             "required": [
-              "type"
+              "key"
             ],
-            "allOf": [
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.created"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.started"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.turn_ended"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                },
+                "outcome": {
+                  "description": "Only this outcome.",
+                  "enum": [
+                    "complete",
+                    "attention",
+                    "paused",
+                    "idle"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.completed"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.waiting"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.terminated"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.idle"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                },
+                "idle_for": {
+                  "description": "How long it has rested. A timer; survives restarts.",
+                  "type": "string",
+                  "pattern": "^(\\d+[smhd])+$|\\$\\{"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "idle_for"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "worktree.created"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only agents in this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "provider.limit_warning"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "provider": {
+                  "description": "Only this provider. Empty: any.",
+                  "type": "string"
+                },
+                "window": {
+                  "description": "Only this limit window. Empty: any.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "provider.limit_reached"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "provider": {
+                  "description": "Only this provider. Empty: any.",
+                  "type": "string"
+                },
+                "window": {
+                  "description": "Only this limit window. Empty: any.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "provider.limit_reset"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "provider": {
+                  "description": "Only this provider. Empty: any.",
+                  "type": "string"
+                },
+                "window": {
+                  "description": "Only this limit window. Empty: any.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "memory.saved"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "webhook.received"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "name": {
+                  "description": "The inbox’s name, shown in its link.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "workflow.run_finished"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "workflow": {
+                  "description": "Only this workflow.",
+                  "type": "string"
+                },
+                "status": {
+                  "description": "Only this ending.",
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "stopped"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {},
+                "project": {
+                  "description": "Only events emitted for this project (a name). Empty: every project.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    },
+    "actions": {
+      "description": "The effectors: built-in actions. Ids are verb + object (notify_owner).",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "A built-in action.",
+            "enum": [
+              "agent.start",
+              "agent.message",
+              "agent.terminate",
+              "model.switch",
+              "model.restore",
+              "run_command",
+              "clean_caches",
+              "github.pull_request",
+              "owner.ask",
+              "notify",
+              "wait",
+              "event.emit"
+            ]
+          },
+          "with": {
+            "type": "object"
+          },
+          "after": {
+            "description": "What must be done first: actions.<id>, or events.<id> (run only when that entry started the run). A list means all of them.",
+            "oneOf": [
               {
-                "if": {
+                "type": "string",
+                "pattern": "^(actions|events)\\.[a-z][a-z0-9_]*$"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(actions|events)\\.[a-z][a-z0-9_]*$"
+                },
+                "minItems": 1
+              }
+            ]
+          },
+          "join": {
+            "description": "all (default) or any: with several `after`, wait for all or run on the first.",
+            "enum": [
+              "all",
+              "any"
+            ]
+          },
+          "if": {
+            "description": "Run only when this is true; otherwise it is skipped, and so is what depends only on it.",
+            "type": "string"
+          },
+          "on_error": {
+            "description": "fail (default), continue or retry.",
+            "enum": [
+              "fail",
+              "continue",
+              "retry"
+            ]
+          },
+          "retries": {
+            "description": "With on_error: retry. Default 2.",
+            "type": "number"
+          },
+          "timeout": {
+            "description": "How long the step may take. Not on a wait: its timeout is in with.",
+            "type": "string",
+            "pattern": "^(\\d+[smhd])+$|\\$\\{"
+          },
+          "max_visits": {
+            "description": "How many times a loop may enter this action in one run. Default 1.",
+            "type": "number"
+          },
+          "approval": {
+            "description": "ask or saved. Only where the type needs one.",
+            "enum": [
+              "ask",
+              "saved"
+            ]
+          },
+          "then": {
+            "description": "What runs next: actions.<id>, or a list (fan out). The same edge as an after on the other one.",
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^(actions)\\.[a-z][a-z0-9_]*$"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(actions)\\.[a-z][a-z0-9_]*$"
+                },
+                "minItems": 1
+              }
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.start"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
                   "properties": {
-                    "type": {
-                      "const": "agent.created"
+                    "title": {
+                      "description": "One line.",
+                      "type": "string"
+                    },
+                    "task": {
+                      "description": "What it is asked. A template.",
+                      "type": "string"
+                    },
+                    "model": {
+                      "description": "provider/model, e.g. openai/gpt-6.",
+                      "type": "string",
+                      "pattern": "^[\\w.-]+/[\\w.:-]+$|\\$\\{"
+                    },
+                    "project": {
+                      "description": "Where it works: any project, not only the one the run started in (a name). Empty: the project of the event that started the run.",
+                      "type": "string"
+                    },
+                    "policy": {
+                      "description": "access (ro, rw), review (manual, auto), commit (blocked, review, allowed). Never more than the owner approved when enabling.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string"
+                      ]
+                    },
+                    "result": {
+                      "description": "The shape of the answer it must submit: field → { enum | type }.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string"
+                      ]
                     }
                   },
+                  "additionalProperties": false,
                   "required": [
-                    "type"
+                    "task",
+                    "model"
                   ]
-                },
-                "then": {
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.message"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
                   "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
+                    "to": {
+                      "description": "The agent’s number, e.g. ${start.agent.id}.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "The message. A template.",
                       "type": "string"
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "required": [
+                    "to",
+                    "text"
+                  ]
                 }
               },
-              {
-                "if": {
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "agent.terminate"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
                   "properties": {
-                    "type": {
-                      "const": "agent.started"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
+                    "agent": {
+                      "description": "The agent’s number.",
                       "type": "string"
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "required": [
+                    "agent"
+                  ]
                 }
               },
-              {
-                "if": {
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "model.switch"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
                   "properties": {
-                    "type": {
-                      "const": "agent.turn_ended"
+                    "agents": {
+                      "description": "Which agents: a selector (provider, status, project) or a list of ids.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string"
+                      ]
+                    },
+                    "to": {
+                      "description": "provider/model.",
+                      "type": "string",
+                      "pattern": "^[\\w.-]+/[\\w.:-]+$|\\$\\{"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "agents",
+                    "to"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "model.restore"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "moved": {
+                      "description": "The moves to undo, e.g. ${steps.failover.moved}.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "moved"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "run_command"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "description": "The command, as fixed text: no ${…}. Approved word for word when the workflow is enabled.",
+                      "type": "string",
+                      "not": {
+                        "pattern": "\\$\\{"
+                      }
+                    },
+                    "in": {
+                      "description": "Folder. Empty: the project of the event that started the run.",
+                      "type": "string"
+                    },
+                    "access": {
+                      "description": "ro (default) or rw.",
+                      "enum": [
+                        "ro",
+                        "rw"
+                      ]
+                    },
+                    "timeout": {
+                      "description": "Default 10m.",
+                      "type": "string",
+                      "pattern": "^(\\d+[smhd])+$|\\$\\{"
+                    },
+                    "input": {
+                      "description": "Values for the command: one JSON object on stdin, and XHAOS_INPUT_<NAME> per top-level field.",
+                      "type": "object"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "run"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "clean_caches"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "github.pull_request"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "head": {
+                      "description": "The branch.",
+                      "type": "string"
+                    },
+                    "base": {
+                      "description": "Default main.",
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "The PR title.",
+                      "type": "string"
+                    },
+                    "body": {
+                      "description": "The PR text. A template.",
+                      "type": "string"
+                    },
+                    "secret": {
+                      "description": "The name of a secret in Settings → Secrets.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "head",
+                    "title",
+                    "secret"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "owner.ask"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "question": {
+                      "description": "The question. A template.",
+                      "type": "string"
+                    },
+                    "options": {
+                      "description": "A list of answers to pick from.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "question"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "notify"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "description": "The text. A template.",
+                      "type": "string"
+                    },
+                    "link": {
+                      "description": "An agent number to link to.",
+                      "type": "string"
+                    },
+                    "webhook": {
+                      "description": "Also POST the message here.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "message"
+                  ]
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "event.emit"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$|\\$\\{",
+                      "description": "custom.<name> to emit."
+                    },
+                    "data": {
+                      "description": "Free JSON, read as event.data by the workflows it starts.",
+                      "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    },
+                    "project": {
+                      "type": "string",
+                      "description": "The project it is emitted in. Empty: the run's event's project."
                     }
                   },
                   "required": [
-                    "type"
-                  ]
-                },
-                "then": {
+                    "name"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "with"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "wait"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "with": {
+                  "type": "object",
                   "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
+                    "event": {
+                      "description": "The event kind to wait for.",
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "agent.created",
+                            "agent.started",
+                            "agent.turn_ended",
+                            "agent.completed",
+                            "agent.waiting",
+                            "agent.terminated",
+                            "agent.idle",
+                            "worktree.created",
+                            "provider.limit_warning",
+                            "provider.limit_reached",
+                            "provider.limit_reset",
+                            "memory.saved",
+                            "webhook.received",
+                            "workflow.run_finished"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
+                        }
+                      ]
+                    },
+                    "delay": {
+                      "type": "string",
+                      "pattern": "^(\\d+[smhd])+$|\\$\\{",
+                      "description": "A pure time wait: how long."
+                    },
+                    "where": {
+                      "type": "string",
+                      "description": "A condition; incoming.… is the event being tested."
+                    },
+                    "timeout": {
+                      "type": "string",
+                      "pattern": "^(\\d+[smhd])+$|\\$\\{",
+                      "description": "Required with event: how long to wait before on_timeout applies."
+                    },
+                    "until": {
+                      "description": "count: N waits for N matching events (a join).",
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "type": "integer",
+                          "minimum": 2
+                        }
+                      },
+                      "required": [
+                        "count"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "on_timeout": {
+                      "description": "fail (default) or continue.",
+                      "enum": [
+                        "fail",
+                        "continue"
+                      ]
+                    },
                     "project": {
                       "description": "Only agents in this project (a name). Empty: every project.",
                       "type": "string"
@@ -226,155 +1195,12 @@
                         "paused",
                         "idle"
                       ]
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.completed"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.waiting"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.terminated"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.idle"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
-                      "type": "string"
                     },
                     "idle_for": {
                       "description": "How long it has rested. A timer; survives restarts.",
                       "type": "string",
                       "pattern": "^(\\d+[smhd])+$|\\$\\{"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "idle_for"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "worktree.created"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only agents in this project (a name). Empty: every project.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "provider.limit_warning"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
+                    },
                     "provider": {
                       "description": "Only this provider. Empty: any.",
                       "type": "string"
@@ -382,130 +1208,11 @@
                     "window": {
                       "description": "Only this limit window. Empty: any.",
                       "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "provider.limit_reached"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "provider": {
-                      "description": "Only this provider. Empty: any.",
-                      "type": "string"
                     },
-                    "window": {
-                      "description": "Only this limit window. Empty: any.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "provider.limit_reset"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "provider": {
-                      "description": "Only this provider. Empty: any.",
-                      "type": "string"
-                    },
-                    "window": {
-                      "description": "Only this limit window. Empty: any.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "memory.saved"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {}
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "webhook.received"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
                     "name": {
                       "description": "The inbox’s name, shown in its link.",
                       "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "name"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "workflow.run_finished"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
+                    },
                     "workflow": {
                       "description": "Only this workflow.",
                       "type": "string"
@@ -519,814 +1226,104 @@
                       ]
                     }
                   },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "time.schedule"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "every": {
-                      "type": "string",
-                      "pattern": "^(\\d+[smhd])+$|\\$\\{",
-                      "description": "Every this long, e.g. 6h."
-                    },
-                    "cron": {
-                      "type": "string",
-                      "description": "Five-field cron in the owner's time zone, e.g. \"0 9 * * 1-5\"."
-                    }
-                  },
                   "additionalProperties": false,
                   "oneOf": [
                     {
                       "required": [
-                        "every"
-                      ]
+                        "event",
+                        "timeout"
+                      ],
+                      "not": {
+                        "required": [
+                          "delay"
+                        ]
+                      }
                     },
                     {
                       "required": [
-                        "cron"
-                      ]
-                    }
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "manual.run"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {}
-                  },
-                  "additionalProperties": false
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "type": "string",
-                      "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "type": {},
-                    "where": {},
-                    "concurrency": {},
-                    "project": {
-                      "description": "Only events emitted for this project (a name). Empty: every project.",
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            ]
-          }
-        },
-        "actions": {
-          "description": "The effectors: built-in actions (type:) or hooks (hook:). Ids are verb + object (notify_owner).",
-          "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "description": "A built-in action.",
-                "enum": [
-                  "agent.start",
-                  "agent.message",
-                  "agent.terminate",
-                  "model.switch",
-                  "model.restore",
-                  "command",
-                  "clean_caches",
-                  "github.pull_request",
-                  "owner.ask",
-                  "notify",
-                  "wait",
-                  "event.emit"
-                ]
-              },
-              "hook": {
-                "description": "A hook you wrote (its name), used instead of a built-in action.",
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]*$"
-              },
-              "with": {
-                "type": "object"
-              },
-              "in": {
-                "type": "string",
-                "description": "Hooks only: the folder it runs in."
-              },
-              "after": {
-                "oneOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1
-                  }
-                ],
-                "description": "What must be done first: effector ids, or a trigger id (run only when that trigger started the run). A list means all of them."
-              },
-              "join": {
-                "description": "all (default) or any: with several `after`, wait for all or run on the first.",
-                "enum": [
-                  "all",
-                  "any"
-                ]
-              },
-              "if": {
-                "description": "Run only when this is true; otherwise it is skipped, and so is what depends only on it.",
-                "type": "string"
-              },
-              "on_error": {
-                "description": "fail (default), continue or retry.",
-                "enum": [
-                  "fail",
-                  "continue",
-                  "retry"
-                ]
-              },
-              "retries": {
-                "description": "With on_error: retry. Default 2.",
-                "type": "number"
-              },
-              "timeout": {
-                "description": "How long the step may take. Required on a wait.",
-                "type": "string",
-                "pattern": "^(\\d+[smhd])+$|\\$\\{"
-              },
-              "max_visits": {
-                "description": "How many times a loop may enter this effector in one run. Default 1.",
-                "type": "number"
-              },
-              "approval": {
-                "description": "ask or saved. Only where the type needs one.",
-                "enum": [
-                  "ask",
-                  "saved"
-                ]
-              },
-              "then": {
-                "oneOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1
-                  }
-                ],
-                "description": "What runs next: an effector id, or a list (fan out). The same edge as an after on the other one."
-              },
-              "for": {
-                "description": "The event kind to wait for.",
-                "anyOf": [
-                  {
-                    "enum": [
-                      "agent.created",
-                      "agent.started",
-                      "agent.turn_ended",
-                      "agent.completed",
-                      "agent.waiting",
-                      "agent.terminated",
-                      "agent.idle",
-                      "worktree.created",
-                      "provider.limit_warning",
-                      "provider.limit_reached",
-                      "provider.limit_reset",
-                      "memory.saved",
-                      "time.elapsed",
-                      "webhook.received",
-                      "workflow.run_finished",
-                      "time.schedule",
-                      "manual.run"
-                    ]
-                  },
-                  {
-                    "type": "string",
-                    "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
-                  }
-                ]
-              },
-              "where": {
-                "type": "string",
-                "description": "A condition; incoming.… is the event being tested."
-              },
-              "until": {
-                "description": "count: N waits for N matching events (a join).",
-                "type": "object",
-                "properties": {
-                  "count": {
-                    "type": "integer",
-                    "minimum": 2
-                  }
-                },
-                "required": [
-                  "count"
-                ],
-                "additionalProperties": false
-              },
-              "on_timeout": {
-                "description": "fail (default) or continue.",
-                "enum": [
-                  "fail",
-                  "continue"
-                ]
-              },
-              "project": {
-                "description": "Only agents in this project (a name). Empty: every project.",
-                "type": "string"
-              },
-              "outcome": {
-                "description": "Only this outcome.",
-                "enum": [
-                  "complete",
-                  "attention",
-                  "paused",
-                  "idle"
-                ]
-              },
-              "idle_for": {
-                "description": "How long it has rested. A timer; survives restarts.",
-                "type": "string",
-                "pattern": "^(\\d+[smhd])+$|\\$\\{"
-              },
-              "provider": {
-                "description": "Only this provider. Empty: any.",
-                "type": "string"
-              },
-              "window": {
-                "description": "Only this limit window. Empty: any.",
-                "type": "string"
-              },
-              "delay": {
-                "description": "How long to wait.",
-                "type": "string",
-                "pattern": "^(\\d+[smhd])+$|\\$\\{"
-              },
-              "name": {
-                "description": "The inbox’s name, shown in its link.",
-                "type": "string"
-              },
-              "workflow": {
-                "description": "Only this workflow.",
-                "type": "string"
-              },
-              "status": {
-                "description": "Only this ending.",
-                "enum": [
-                  "succeeded",
-                  "failed",
-                  "stopped"
-                ]
-              },
-              "every": {
-                "type": "string",
-                "pattern": "^(\\d+[smhd])+$|\\$\\{",
-                "description": "Every this long, e.g. 6h."
-              },
-              "cron": {
-                "type": "string",
-                "description": "Five-field cron in the owner's time zone, e.g. \"0 9 * * 1-5\"."
-              }
-            },
-            "additionalProperties": false,
-            "oneOf": [
-              {
-                "required": [
-                  "type"
-                ]
-              },
-              {
-                "required": [
-                  "hook"
-                ]
-              }
-            ],
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.start"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "title": {
-                          "description": "One line.",
-                          "type": "string"
-                        },
-                        "task": {
-                          "description": "What it is asked. A template.",
-                          "type": "string"
-                        },
-                        "model": {
-                          "description": "provider/model, e.g. openai/gpt-6.",
-                          "type": "string",
-                          "pattern": "^[\\w.-]+/[\\w.:-]+$|\\$\\{"
-                        },
-                        "project": {
-                          "description": "Where it works: any project, not only the one the run started in (a name). Empty: the project of the event that started the run.",
-                          "type": "string"
-                        },
-                        "policy": {
-                          "description": "access (ro, rw), review (manual, auto), commit (blocked, review, allowed). Never more than the owner approved when enabling.",
-                          "type": [
-                            "object",
-                            "array",
-                            "string"
-                          ]
-                        },
-                        "result": {
-                          "description": "The shape of the answer it must submit: field → { enum | type }.",
-                          "type": [
-                            "object",
-                            "array",
-                            "string"
-                          ]
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "task",
-                        "model"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.message"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "to": {
-                          "description": "The agent’s number, e.g. ${start.agent.id}.",
-                          "type": "string"
-                        },
-                        "text": {
-                          "description": "The message. A template.",
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "to",
-                        "text"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "agent.terminate"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "agent": {
-                          "description": "The agent’s number.",
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "agent"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "model.switch"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "agents": {
-                          "description": "Which agents: a selector (provider, status, project) or a list of ids.",
-                          "type": [
-                            "object",
-                            "array",
-                            "string"
-                          ]
-                        },
-                        "to": {
-                          "description": "provider/model.",
-                          "type": "string",
-                          "pattern": "^[\\w.-]+/[\\w.:-]+$|\\$\\{"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "agents",
-                        "to"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "model.restore"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "moved": {
-                          "description": "The moves to undo, e.g. ${steps.failover.moved}.",
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "moved"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "command"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "run": {
-                          "description": "The script. $XHAOS_RUN, $XHAOS_STEP and the event’s variables are set, as for a command hook.",
-                          "type": "string"
-                        },
-                        "in": {
-                          "description": "Folder. Empty: the project of the event that started the run.",
-                          "type": "string"
-                        },
-                        "access": {
-                          "description": "ro (default) or rw.",
-                          "enum": [
-                            "ro",
-                            "rw"
-                          ]
-                        },
-                        "timeout": {
-                          "description": "Default 10m.",
-                          "type": "string",
-                          "pattern": "^(\\d+[smhd])+$|\\$\\{"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "run"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "clean_caches"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {},
-                      "additionalProperties": false
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "github.pull_request"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "head": {
-                          "description": "The branch.",
-                          "type": "string"
-                        },
-                        "base": {
-                          "description": "Default main.",
-                          "type": "string"
-                        },
-                        "title": {
-                          "description": "The PR title.",
-                          "type": "string"
-                        },
-                        "body": {
-                          "description": "The PR text. A template.",
-                          "type": "string"
-                        },
-                        "secret": {
-                          "description": "The name of a secret in Settings → Secrets.",
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "head",
-                        "title",
-                        "secret"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "owner.ask"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "question": {
-                          "description": "The question. A template.",
-                          "type": "string"
-                        },
-                        "options": {
-                          "description": "A list of answers to pick from.",
-                          "type": [
-                            "object",
-                            "array",
-                            "string"
-                          ]
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "question"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "notify"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "message": {
-                          "description": "The text. A template.",
-                          "type": "string"
-                        },
-                        "link": {
-                          "description": "An agent number to link to.",
-                          "type": "string"
-                        },
-                        "webhook": {
-                          "description": "Also POST the message here.",
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "message"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "event.emit"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "with": {
-                      "type": "object",
-                      "properties": {
-                        "name": {
-                          "type": "string",
-                          "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$|\\$\\{",
-                          "description": "custom.<name> to emit."
-                        },
-                        "data": {
-                          "description": "Free JSON, read as event.data by the workflows it starts.",
-                          "type": [
-                            "object",
-                            "array",
-                            "string",
-                            "number",
-                            "boolean"
-                          ]
-                        },
-                        "project": {
-                          "type": "string",
-                          "description": "The project it is emitted in. Empty: the run's event's project."
-                        }
-                      },
-                      "required": [
-                        "name"
+                        "delay"
                       ],
-                      "additionalProperties": false
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "event"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "where"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "until"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "on_timeout"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "timeout"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "project"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "outcome"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "idle_for"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "provider"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "window"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "name"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "workflow"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "status"
+                            ]
+                          }
+                        ]
+                      }
                     }
-                  },
-                  "required": [
-                    "with"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "type": {
-                      "const": "wait"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "required": [
-                    "for",
-                    "timeout"
                   ],
-                  "not": {
-                    "required": [
-                      "with"
-                    ]
-                  },
                   "allOf": [
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.created"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1354,11 +1351,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1371,16 +1363,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1389,12 +1371,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.started"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1422,11 +1404,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1439,16 +1416,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1457,12 +1424,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.turn_ended"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1485,11 +1452,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1502,16 +1464,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1520,12 +1472,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.completed"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1553,11 +1505,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1570,16 +1517,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1588,12 +1525,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.waiting"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1621,11 +1558,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1638,16 +1570,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1656,12 +1578,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.terminated"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1689,11 +1611,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1706,16 +1623,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1724,12 +1631,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "agent.idle"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1755,11 +1662,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1772,16 +1674,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1790,12 +1682,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "worktree.created"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1823,11 +1715,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1840,16 +1727,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1858,12 +1735,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "provider.limit_warning"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1886,11 +1763,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1903,16 +1775,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1921,12 +1783,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "provider.limit_reached"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -1949,11 +1811,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -1966,16 +1823,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -1984,12 +1831,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "provider.limit_reset"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -2012,11 +1859,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -2029,16 +1871,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -2047,91 +1879,15 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "memory.saved"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "project"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "outcome"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "idle_for"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "provider"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "window"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "name"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "workflow"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "status"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
-                            }
-                          ]
-                        }
-                      }
-                    },
-                    {
-                      "if": {
-                        "properties": {
-                          "for": {
-                            "const": "time.elapsed"
-                          }
-                        },
-                        "required": [
-                          "for"
-                        ]
-                      },
-                      "then": {
-                        "required": [
-                          "delay"
-                        ],
                         "not": {
                           "anyOf": [
                             {
@@ -2173,16 +1929,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -2191,12 +1937,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "webhook.received"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -2232,27 +1978,12 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "workflow"
                               ]
                             },
                             {
                               "required": [
                                 "status"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
                               ]
                             }
                           ]
@@ -2262,12 +1993,12 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
+                          "event": {
                             "const": "workflow.run_finished"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -2300,22 +2031,7 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
                               ]
                             }
                           ]
@@ -2325,149 +2041,13 @@
                     {
                       "if": {
                         "properties": {
-                          "for": {
-                            "const": "time.schedule"
-                          }
-                        },
-                        "required": [
-                          "for"
-                        ]
-                      },
-                      "then": {
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "project"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "outcome"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "idle_for"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "provider"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "window"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "name"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "workflow"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "status"
-                              ]
-                            }
-                          ]
-                        }
-                      }
-                    },
-                    {
-                      "if": {
-                        "properties": {
-                          "for": {
-                            "const": "manual.run"
-                          }
-                        },
-                        "required": [
-                          "for"
-                        ]
-                      },
-                      "then": {
-                        "not": {
-                          "anyOf": [
-                            {
-                              "required": [
-                                "project"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "outcome"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "idle_for"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "provider"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "window"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "name"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "workflow"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "status"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
-                            }
-                          ]
-                        }
-                      }
-                    },
-                    {
-                      "if": {
-                        "properties": {
-                          "for": {
+                          "event": {
                             "type": "string",
                             "pattern": "^custom\\.[a-z][a-z0-9_]{0,39}$"
                           }
                         },
                         "required": [
-                          "for"
+                          "event"
                         ]
                       },
                       "then": {
@@ -2495,11 +2075,6 @@
                             },
                             {
                               "required": [
-                                "delay"
-                              ]
-                            },
-                            {
-                              "required": [
                                 "name"
                               ]
                             },
@@ -2512,16 +2087,6 @@
                               "required": [
                                 "status"
                               ]
-                            },
-                            {
-                              "required": [
-                                "every"
-                              ]
-                            },
-                            {
-                              "required": [
-                                "cron"
-                              ]
                             }
                           ]
                         }
@@ -2530,216 +2095,23 @@
                   ]
                 }
               },
-              {
-                "if": {
-                  "not": {
-                    "properties": {
-                      "type": {
-                        "const": "wait"
-                      }
-                    },
-                    "required": [
-                      "type"
-                    ]
-                  }
-                },
-                "then": {
-                  "not": {
-                    "anyOf": [
-                      {
-                        "required": [
-                          "for"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "where"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "until"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "on_timeout"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "project"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "outcome"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "idle_for"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "provider"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "window"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "delay"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "name"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "workflow"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "status"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "every"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "cron"
-                        ]
-                      }
-                    ]
-                  }
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "type"
-                  ]
-                },
-                "then": {
-                  "not": {
-                    "required": [
-                      "in"
-                    ]
-                  }
-                }
+              "required": [
+                "with"
+              ],
+              "not": {
+                "required": [
+                  "timeout"
+                ]
               }
-            ]
+            }
           }
-        },
-        "on_fail": {
-          "description": "An effector that runs when the run fails or is stopped.",
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9_]*$"
-        }
+        ]
       }
     },
-    "hook": {
-      "type": "object",
-      "required": [
-        "hook",
-        "name",
-        "run"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "hook": {
-          "description": "The hook's name: verb + object, snake_case.",
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9_]*$"
-        },
-        "name": {
-          "description": "A short title.",
-          "type": "string",
-          "minLength": 1
-        },
-        "description": {
-          "type": "string"
-        },
-        "inputs": {
-          "type": "object",
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "enum": [
-                  "text",
-                  "number",
-                  "boolean",
-                  "json"
-                ]
-              },
-              "required": {
-                "type": "boolean"
-              },
-              "description": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "outputs": {
-          "type": "object",
-          "description": "Optional: the shape of its JSON answer, for the checker.",
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9_]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "enum": [
-                  "text",
-                  "number",
-                  "boolean",
-                  "json"
-                ]
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "run": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The command. Approved by the owner when saved or changed."
-        },
-        "access": {
-          "enum": [
-            "ro",
-            "rw"
-          ]
-        },
-        "timeout": {
-          "type": "string",
-          "pattern": "^(\\d+[smhd])+$|\\$\\{"
-        }
-      }
+    "on_fail": {
+      "description": "actions.<id>: runs when the run fails or is stopped.",
+      "type": "string",
+      "pattern": "^actions\\.[a-z][a-z0-9_]*$"
     }
   }
 }
