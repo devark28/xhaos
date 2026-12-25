@@ -48,7 +48,22 @@ const agentParams = [p('project', 'string', 'Only agents in this project (a name
 const providerFields = [f('provider', 'the provider id'), f('window', 'the limit window, e.g. 5h or weekly'), f('resets_at', 'when it resets')];
 const providerParams = [p('provider', 'string', 'Only this provider. Empty: any.'), p('window', 'string', 'Only this limit window. Empty: any.')];
 const has = (v: unknown) => typeof v === 'string' && v.trim() !== '';
-const first = (v: unknown, n = 44) => String(v ?? '').split('\n')[0].trim().slice(0, n);
+// The first line of a value, cut at a word and never inside a ${…} of a template, with … when cut.
+export function first(v: unknown, n = 44): string {
+  const line = String(v ?? '').split('\n')[0].trim();
+  if (line.length <= n) return line;
+  const holes: [number, number][] = [];
+  for (const m of line.matchAll(/\$\{[^}]*\}?/g)) holes.push([m.index!, m.index! + m[0].length]);
+  let cut = n;
+  const hole = holes.find(([a, b]) => a < cut && cut < b);
+  if (hole) cut = hole[0] < n / 2 ? hole[1] : hole[0]; // keep a ${…} that starts early whole, else stop before it
+  else {
+    const sp = line.lastIndexOf(' ', cut);
+    if (sp > n / 2) cut = sp;
+  }
+  const head = line.slice(0, cut).trimEnd().replace(/[,;:(\-–]+$/, '').trimEnd();
+  return head ? `${head}…` : `${line.slice(0, n)}…`;
+}
 
 // `custom.<name>` is one catalog entry for every name: the name is the user's.
 export const CUSTOM_TYPE = 'custom.<name>';
