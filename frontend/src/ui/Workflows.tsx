@@ -16,7 +16,7 @@ import { useNarrow } from './narrow.ts';
 import { Canvas, type CardState } from './WorkflowCanvas.tsx';
 import { Dot, WfIcon, runLength, runsOf, statusWord, took, when } from './WorkflowBits.tsx';
 import { openPanel } from './state/panels.ts';
-import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
+import { actionInfo, eventInfo, isCustom, type Param } from '../workflows/catalog.ts';
 import type { Run, StepRecord } from '../workflows/fixtures.ts';
 import { eventSummary, kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
 import { paramsOf, pathOf, removePart, setField } from '../workflows/edit.ts';
@@ -154,8 +154,28 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
           {fields.map(f => <span key={f.name} title={f.help} {...stylex.props(s.badge, s.mono)}>{prefix}.{f.name}</span>)}
         </div>
       )}
+      {card.kind === 'event' && isCustom(card.type) && <Fire type={card.type} />}
       <Button data-card-delete onClick={() => { setDraft(id, removePart(text, card)); pick(null); }} sx={s.delete}>Delete this {card.kind === 'event' ? 'event entry' : 'action'}</Button>
     </aside>
+  );
+}
+
+// The Fire button: emit this event now, as the owner, with the JSON in the box.
+function Fire({ type }: { type: string }) {
+  const [data, setData] = useState('');
+  const [said, setSaid] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => { setBusy(true); setSaid(await useWorkflows.getState().fire(type, data)); setBusy(false); };
+  return (
+    <div data-fire {...stylex.props(s.fire)}>
+      <label {...stylex.props(s.field)}>
+        <span {...stylex.props(s.label)}>Fire {type}<span {...stylex.props(s.paramType)}> JSON</span></span>
+        <textarea rows={3} spellCheck={false} placeholder='{"branch": "main"}' value={data} aria-label={`Data for ${type}`} data-fire-data onChange={e => { setData(e.target.value); setSaid(null); }} {...stylex.props(s.input, s.area, s.monoInput)} />
+        <span {...stylex.props(s.help)}>Optional. It is the event’s data, as ${'{'}event.data{'}'}. Every enabled workflow listening for {type} starts, as if an agent had emitted it.</span>
+      </label>
+      <Button data-fire-go disabled={busy} onClick={() => void go()} sx={s.fireGo}>Fire {type}</Button>
+      {said && <p role={said.ok ? 'status' : 'alert'} data-fire-said={said.ok ? 'ok' : 'error'} {...stylex.props(s.hint, !said.ok && s.problem)}>{said.message}</p>}
+    </div>
   );
 }
 
@@ -344,6 +364,8 @@ const s = stylex.create({
   area: { resize: 'vertical', lineHeight: 1.45 },
   help: { fontSize: 10, color: colors.textGhost, lineHeight: 1.4 },
   handed: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' },
+  fire: { display: 'flex', flexDirection: 'column', gap: 6, paddingBlock: 8, borderBlockWidth: 1, borderBlockStyle: 'solid', borderBlockColor: colors.lineFaint },
+  fireGo: { alignSelf: 'flex-start' },
   delete: { alignSelf: 'flex-start', padding: 6, color: colors.danger, fontSize: 10 },
 
   textPane: { display: 'flex', flexDirection: 'column', gap: 6, overflow: 'hidden', paddingBottom: 0 },

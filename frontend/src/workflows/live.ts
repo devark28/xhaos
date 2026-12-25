@@ -60,3 +60,10 @@ export function toRun(r: ServerRun, steps: ServerStep[] = []): Run {
 // approvalText is what the approval dialog shows: each command, as written.
 export const approvalText = (item: ServerItem) =>
   (item.commands ?? []).filter(c => item.needsApproval?.includes(c.action)).map(c => `${c.action}:\n${c.run}`).join('\n\n');
+
+// badJson: why the Fire box's text is not what an event can carry, or '' when it is (empty is {}).
+export function badJson(raw: string): string {
+  if (!raw.trim()) return '';
+  try { JSON.parse(raw); } catch (e) { return `The box is not JSON: ${e instanceof Error ? e.message : e}`; }
+  return '';
+}

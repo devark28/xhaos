@@ -7,7 +7,7 @@ import { create } from 'zustand';
 import { fixtures } from './fixtures.ts';
 import { parseWorkflow } from './model.ts';
 import { setRoot } from './edit.ts';
-import { approvalText, runKey, runNumber, toRun, type ServerItem, type ServerRun, type ServerStep } from './live.ts';
+import { approvalText, badJson, runKey, runNumber, toRun, type ServerItem, type ServerRun, type ServerStep } from './live.ts';
 import type { Run } from './fixtures.ts';
 
 // The page's link to the server (set when it runs on one): the RPC, the
@@ -46,6 +46,8 @@ interface Wf {
   refresh(): Promise<void>;
   approve(yes: boolean): Promise<void>;
   stopRun(workflow: string, run: string): Promise<void>;
+  // The Fire button: emit custom.<name> as the owner. It says what happened, in a sentence.
+  fire(type: string, data: string): Promise<{ ok: boolean; message: string }>;
 }
 let link: Link | null = null;
 
@@ -219,6 +221,16 @@ export const useWorkflows = create<Wf>((set, get) => {
       if (!link) return;
       try { await link.call('workflow', 'Stop', link.ws, runNumber(run)); } catch (e) { say(e); }
       await get().refresh();
+    },
+    fire: async (type, data) => {
+      if (!link) return { ok: false, message: 'Firing an event needs the Xhaos server; this page is only the prototype.' };
+      const bad = badJson(data);
+      if (bad) return { ok: false, message: bad };
+      try {
+        const r = await link.call<{ message: string }>('workflow', 'Fire', { workspaceId: link.ws, name: type, data: data.trim() });
+        void get().refresh();
+        return { ok: true, message: r.message };
+      } catch (e) { return { ok: false, message: e instanceof Error ? e.message : String(e) }; }
     },
   };
 });

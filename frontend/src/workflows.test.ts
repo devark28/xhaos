@@ -263,3 +263,28 @@ test('every whole workflow written in the design doc passes the checker and the 
     assert.ok(validate(parse(b)), b.split('\n')[0]);
   }
 });
+
+test('Fire: without a server it says so, a box that is not JSON never goes out, and a server answers in a sentence', async () => {
+  const { useWorkflows } = await import('./workflows/store.ts');
+  const { badJson } = await import('./workflows/live.ts');
+  assert.equal(badJson(''), '');
+  assert.equal(badJson('  '), '');
+  assert.equal(badJson('{"branch":"main"}'), '');
+  assert.match(badJson('{branch: main}'), /not JSON/);
+  const st = () => useWorkflows.getState();
+  assert.deepEqual(await st().fire('custom.fix_ready', ''), { ok: false, message: 'Firing an event needs the Xhaos server; this page is only the prototype.' });
+  const calls: unknown[][] = [];
+  await st().connect({
+    ws: 'w1', say: () => {},
+    call: (async (_service: string, method: string, ...args: unknown[]) => {
+      calls.push([method, ...args]);
+      if (method === 'Fire') return { message: 'logged, 0 runs started' };
+      return [];
+    }) as never,
+  });
+  const bad = await st().fire('custom.fix_ready', '{nope');
+  assert.equal(bad.ok, false);
+  assert.equal(calls.some(c => c[0] === 'Fire'), false, 'a box that is not JSON must not reach the server');
+  assert.deepEqual(await st().fire('custom.fix_ready', ' {"env":"dev"} '), { ok: true, message: 'logged, 0 runs started' });
+  assert.deepEqual(calls.find(c => c[0] === 'Fire'), ['Fire', { workspaceId: 'w1', name: 'custom.fix_ready', data: '{"env":"dev"}' }]);
+});
