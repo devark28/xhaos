@@ -1,444 +1,639 @@
 [
  {
   "name": "fixture review-loop",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": []
  },
  {
   "name": "fixture limit-failover",
-  "text": "workflow: limit-failover\nname: Limit failover\ndescription: |-\n  When Claude’s limit is reached, move its agents to another provider. When the\n  limit resets, move them back and tell you.\nvars:\n  fallback: openai/gpt-6\nlimits:\n  runtime: 8d\n\nevents:\n  limit_hit:\n    type: provider.limit_reached\n    provider: claude\n  limit_reset:\n    type: provider.limit_reset\n    provider: claude\n\nwhen:\n  limit:\n    event: limit_hit\n    concurrency: { key: \"${event.provider}\", on_conflict: skip }\n  reset:\n    event: limit_reset\n    after: failover\n    where: event.provider == start.provider\n    timeout: 8d\n\nactions:\n  failover:\n    type: model.switch\n    after: limit\n    with:\n      agents: { provider: claude, status: [running, idle, attention] }\n      to: ${vars.fallback}\n  say_failover:\n    type: notify\n    after: failover\n    if: steps.failover.count > 0\n    with:\n      message: \"${start.provider} limit reached: ${steps.failover.count} agents moved to ${vars.fallback}.\"\n  restore:\n    type: model.restore\n    after: reset\n    with:\n      moved: ${steps.failover.moved}\n  say_restored:\n    type: notify\n    after: restore\n    with:\n      message: \"${start.provider} is back: ${steps.restore.count} agents moved home, ${steps.restore.kept} left alone.\"\n\n  say_stopped:\n    type: notify\n    with:\n      message: \"Failover stopped: ${run.stopped_because}. Agents may still be on ${vars.fallback}; the moves ledger can undo it.\"\n\non_fail: say_stopped\n",
+  "text": "workflow: limit-failover\nname: Limit failover\ndescription: |-\n  When Claude’s limit is reached, move its agents to another provider. When the\n  limit resets, move them back and tell you.\nvars:\n  fallback: openai/gpt-6\nlimits:\n  runtime: 8d\n\nevents:\n  limit_reached:\n    type: provider.limit_reached\n    provider: claude\n    concurrency: { key: \"${event.provider}\", on_conflict: skip }\n\nactions:\n  move_agents_to_fallback:\n    type: model.switch\n    with:\n      agents: { provider: claude, status: [running, idle, attention] }\n      to: ${vars.fallback}\n    then: [actions.notify_owner_moved, actions.wait_for_reset]\n\n  notify_owner_moved:\n    type: notify\n    if: actions.move_agents_to_fallback.count > 0\n    with:\n      message: \"${event.provider} limit reached: ${actions.move_agents_to_fallback.count} agents moved to ${vars.fallback}.\"\n\n  wait_for_reset:\n    type: wait\n    with:\n      event: provider.limit_reset\n      where: incoming.provider == event.provider\n      timeout: 8d\n    then: actions.move_agents_back\n\n  move_agents_back:\n    type: model.restore\n    with:\n      moved: ${actions.move_agents_to_fallback.moved}\n    then: actions.notify_owner_restored\n\n  notify_owner_restored:\n    type: notify\n    with:\n      message: \"${event.provider} is back: ${actions.move_agents_back.count} agents moved home, ${actions.move_agents_back.kept} left alone.\"\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Failover stopped: ${run.stopped_because}. Agents may still be on ${vars.fallback}; the moves ledger can undo it.\"\n\non_fail: actions.notify_owner_stopped\n",
   "problems": []
  },
  {
   "name": "fixture fix-pipeline",
-  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_done:\n    type: agent.completed\n  ci_result:\n    type: webhook.received\n    name: ci\n\nwhen:\n  finished:\n    event: fix_done\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n  ci:\n    event: ci_result\n    after: open_pr\n    where: event.body.pr == steps.open_pr.number\n    timeout: 30m\n    on_timeout: continue\n\nactions:\n  test:\n    type: command\n    after: finished\n    on_error: continue\n    timeout: 25m\n    with:\n      in: ${start.git.worktree}\n      run: |\n        go build ./... && go vet ./... && go test ./...\n  open_pr:\n    type: github.pull_request\n    after: test\n    if: steps.test.ok\n    approval: ask\n    with:\n      head: ${start.git.branch}\n      title: \"Fix: ${start.agent.title}\"\n      body: \"Opened by agent #${start.agent.id}. Tests passed.\"\n      secret: github-token\n  tell_failed:\n    type: notify\n    after: test\n    if: \"!steps.test.ok\"\n    with:\n      message: \"Tests failed on ${start.git.branch}: no PR was opened.\"\n      link: ${start.agent.id}\n  tell_pr:\n    type: notify\n    after: ci\n    with:\n      message: \"PR ${steps.open_pr.url} is open. CI said: ${steps.ci.event.body.status}.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
   "problems": []
  },
  {
-  "name": "fixture hook-clean-old-worktrees",
-  "text": "workflow: hook-clean-old-worktrees\nname: Clean caches when an agent rests\ndescription: Was the hook “Clean caches after a day”.\nevents:\n  rested:\n    type: agent.idle\n    after: 24h\nwhen:\n  rested_agent:\n    event: rested\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\nactions:\n  clean:\n    type: clean_caches\n    after: rested_agent\n",
+  "name": "fixture clean-caches-of-resting-agents",
+  "text": "workflow: clean-caches-of-resting-agents\nname: Clean caches when an agent rests\ndescription: Clean caches after a day.\nevents:\n  agent_rested:\n    type: agent.idle\n    idle_for: 24h\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\nactions:\n  clean_agent_caches:\n    type: clean_caches\n",
   "problems": []
  },
  {
-  "name": "fixture hook-tell-me-when-done",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "fixture notify-when-agent-finishes",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": []
  },
  {
   "name": "fixture cross-review",
-  "text": "workflow: cross-review\nname: Review app-a changes in app-b\ndescription: Reacts to a finished agent in app-a, and to a custom event an agent or script emits, and starts a reviewer in app-b.\nevents:\n  done:\n    type: agent.completed\n    project: app-a\n  shipped:\n    type: custom.change_ready\nwhen:\n  on_done:\n    event: done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  on_shipped:\n    event: shipped\n    where: event.data.project == 'app-a'\n    concurrency: { key: \"${event.data.change}\", on_conflict: skip }\nactions:\n  review:\n    type: agent.start\n    after: [on_done, on_shipped]\n    with:\n      model: openai/gpt-6\n      project: app-b\n      task: \"Review app-a’s change ${start.data.change}.\"\n",
+  "text": "workflow: cross-review\nname: Review app-a changes in app-b\nevents:\n  app_a_agent_finished:\n    type: agent.completed\n    project: app-a\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\nactions:\n  start_reviewer_in_app_b:\n    type: agent.start\n    with:\n      model: openai/gpt-6\n      project: app-b\n      task: \"Review app-a’s change #${event.agent.id}.\"\n",
+  "problems": []
+ },
+ {
+  "name": "fixture announce-fix-ready",
+  "text": "workflow: announce-fix-ready\nname: Announce a fix branch\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\nactions:\n  emit_fix_ready:\n    type: event.emit\n    with:\n      name: custom.fix_ready\n      data: { branch: \"${event.git.branch}\", agent: \"${event.agent.id}\" }\n",
+  "problems": []
+ },
+ {
+  "name": "fixture notify-fix-ready",
+  "text": "workflow: notify-fix-ready\nname: Tell me a fix is ready\nevents:\n  fix_ready:\n    type: custom.fix_ready\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"Fix ready on ${event.data.branch} (#${event.data.agent}).\"\n",
   "problems": []
  },
  {
   "name": "fixture release-train",
-  "text": "workflow: release-train\nname: Release train (large, for the canvas)\ndescription: |-\n  16 rounds of three checks and a join, one after the other. Only here to see how the canvas copes with 66 cards.\nenabled: false\nlimits:\n  steps: 128\nevents:\n  merged:\n    type: agent.completed\nwhen:\n  start:\n    event: merged\n    where: startsWith(event.git.branch, 'release/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\nactions:\n  lint_1:\n    type: command\n    after: start\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=1\n  test_1:\n    type: command\n    after: start\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=1\n  build_1:\n    type: command\n    after: start\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=1\n  join_1:\n    type: notify\n    after: [lint_1, test_1, build_1]\n    with:\n      message: \"Round 1 is green.\"\n  lint_2:\n    type: command\n    after: join_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=2\n  test_2:\n    type: command\n    after: join_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=2\n  build_2:\n    type: command\n    after: join_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=2\n  join_2:\n    type: notify\n    after: [lint_2, test_2, build_2]\n    with:\n      message: \"Round 2 is green.\"\n  lint_3:\n    type: command\n    after: join_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=3\n  test_3:\n    type: command\n    after: join_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=3\n  build_3:\n    type: command\n    after: join_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=3\n  join_3:\n    type: notify\n    after: [lint_3, test_3, build_3]\n    with:\n      message: \"Round 3 is green.\"\n  lint_4:\n    type: command\n    after: join_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=4\n  test_4:\n    type: command\n    after: join_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=4\n  build_4:\n    type: command\n    after: join_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=4\n  join_4:\n    type: notify\n    after: [lint_4, test_4, build_4]\n    with:\n      message: \"Round 4 is green.\"\n  lint_5:\n    type: command\n    after: join_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=5\n  test_5:\n    type: command\n    after: join_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=5\n  build_5:\n    type: command\n    after: join_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=5\n  join_5:\n    type: notify\n    after: [lint_5, test_5, build_5]\n    with:\n      message: \"Round 5 is green.\"\n  lint_6:\n    type: command\n    after: join_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=6\n  test_6:\n    type: command\n    after: join_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=6\n  build_6:\n    type: command\n    after: join_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=6\n  join_6:\n    type: notify\n    after: [lint_6, test_6, build_6]\n    with:\n      message: \"Round 6 is green.\"\n  lint_7:\n    type: command\n    after: join_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=7\n  test_7:\n    type: command\n    after: join_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=7\n  build_7:\n    type: command\n    after: join_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=7\n  join_7:\n    type: notify\n    after: [lint_7, test_7, build_7]\n    with:\n      message: \"Round 7 is green.\"\n  lint_8:\n    type: command\n    after: join_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=8\n  test_8:\n    type: command\n    after: join_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=8\n  build_8:\n    type: command\n    after: join_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=8\n  join_8:\n    type: notify\n    after: [lint_8, test_8, build_8]\n    with:\n      message: \"Round 8 is green.\"\n  lint_9:\n    type: command\n    after: join_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=9\n  test_9:\n    type: command\n    after: join_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=9\n  build_9:\n    type: command\n    after: join_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=9\n  join_9:\n    type: notify\n    after: [lint_9, test_9, build_9]\n    with:\n      message: \"Round 9 is green.\"\n  lint_10:\n    type: command\n    after: join_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=10\n  test_10:\n    type: command\n    after: join_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=10\n  build_10:\n    type: command\n    after: join_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=10\n  join_10:\n    type: notify\n    after: [lint_10, test_10, build_10]\n    with:\n      message: \"Round 10 is green.\"\n  lint_11:\n    type: command\n    after: join_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=11\n  test_11:\n    type: command\n    after: join_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=11\n  build_11:\n    type: command\n    after: join_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=11\n  join_11:\n    type: notify\n    after: [lint_11, test_11, build_11]\n    with:\n      message: \"Round 11 is green.\"\n  lint_12:\n    type: command\n    after: join_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=12\n  test_12:\n    type: command\n    after: join_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=12\n  build_12:\n    type: command\n    after: join_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=12\n  join_12:\n    type: notify\n    after: [lint_12, test_12, build_12]\n    with:\n      message: \"Round 12 is green.\"\n  lint_13:\n    type: command\n    after: join_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=13\n  test_13:\n    type: command\n    after: join_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=13\n  build_13:\n    type: command\n    after: join_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=13\n  join_13:\n    type: notify\n    after: [lint_13, test_13, build_13]\n    with:\n      message: \"Round 13 is green.\"\n  lint_14:\n    type: command\n    after: join_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=14\n  test_14:\n    type: command\n    after: join_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=14\n  build_14:\n    type: command\n    after: join_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=14\n  join_14:\n    type: notify\n    after: [lint_14, test_14, build_14]\n    with:\n      message: \"Round 14 is green.\"\n  lint_15:\n    type: command\n    after: join_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=15\n  test_15:\n    type: command\n    after: join_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=15\n  build_15:\n    type: command\n    after: join_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=15\n  join_15:\n    type: notify\n    after: [lint_15, test_15, build_15]\n    with:\n      message: \"Round 15 is green.\"\n  lint_16:\n    type: command\n    after: join_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=16\n  test_16:\n    type: command\n    after: join_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=16\n  build_16:\n    type: command\n    after: join_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=16\n  join_16:\n    type: notify\n    after: [lint_16, test_16, build_16]\n    with:\n      message: \"Round 16 is green.\"\n",
+  "text": "workflow: release-train\nname: Release train (large, for the canvas)\ndescription: |-\n  16 rounds of three checks and a join, one after the other. Only here to see how the canvas copes with 65 cards.\nenabled: false\nlimits:\n  steps: 128\nevents:\n  release_branch_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'release/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\nactions:\n  run_lint_1:\n    type: run_command\n    after: events.release_branch_finished\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=1\n  run_test_1:\n    type: run_command\n    after: events.release_branch_finished\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=1\n  run_build_1:\n    type: run_command\n    after: events.release_branch_finished\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=1\n  notify_round_1:\n    type: notify\n    after: [actions.run_lint_1, actions.run_test_1, actions.run_build_1]\n    with:\n      message: \"Round 1 is green.\"\n  run_lint_2:\n    type: run_command\n    after: actions.notify_round_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=2\n  run_test_2:\n    type: run_command\n    after: actions.notify_round_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=2\n  run_build_2:\n    type: run_command\n    after: actions.notify_round_1\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=2\n  notify_round_2:\n    type: notify\n    after: [actions.run_lint_2, actions.run_test_2, actions.run_build_2]\n    with:\n      message: \"Round 2 is green.\"\n  run_lint_3:\n    type: run_command\n    after: actions.notify_round_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=3\n  run_test_3:\n    type: run_command\n    after: actions.notify_round_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=3\n  run_build_3:\n    type: run_command\n    after: actions.notify_round_2\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=3\n  notify_round_3:\n    type: notify\n    after: [actions.run_lint_3, actions.run_test_3, actions.run_build_3]\n    with:\n      message: \"Round 3 is green.\"\n  run_lint_4:\n    type: run_command\n    after: actions.notify_round_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=4\n  run_test_4:\n    type: run_command\n    after: actions.notify_round_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=4\n  run_build_4:\n    type: run_command\n    after: actions.notify_round_3\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=4\n  notify_round_4:\n    type: notify\n    after: [actions.run_lint_4, actions.run_test_4, actions.run_build_4]\n    with:\n      message: \"Round 4 is green.\"\n  run_lint_5:\n    type: run_command\n    after: actions.notify_round_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=5\n  run_test_5:\n    type: run_command\n    after: actions.notify_round_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=5\n  run_build_5:\n    type: run_command\n    after: actions.notify_round_4\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=5\n  notify_round_5:\n    type: notify\n    after: [actions.run_lint_5, actions.run_test_5, actions.run_build_5]\n    with:\n      message: \"Round 5 is green.\"\n  run_lint_6:\n    type: run_command\n    after: actions.notify_round_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=6\n  run_test_6:\n    type: run_command\n    after: actions.notify_round_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=6\n  run_build_6:\n    type: run_command\n    after: actions.notify_round_5\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=6\n  notify_round_6:\n    type: notify\n    after: [actions.run_lint_6, actions.run_test_6, actions.run_build_6]\n    with:\n      message: \"Round 6 is green.\"\n  run_lint_7:\n    type: run_command\n    after: actions.notify_round_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=7\n  run_test_7:\n    type: run_command\n    after: actions.notify_round_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=7\n  run_build_7:\n    type: run_command\n    after: actions.notify_round_6\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=7\n  notify_round_7:\n    type: notify\n    after: [actions.run_lint_7, actions.run_test_7, actions.run_build_7]\n    with:\n      message: \"Round 7 is green.\"\n  run_lint_8:\n    type: run_command\n    after: actions.notify_round_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=8\n  run_test_8:\n    type: run_command\n    after: actions.notify_round_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=8\n  run_build_8:\n    type: run_command\n    after: actions.notify_round_7\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=8\n  notify_round_8:\n    type: notify\n    after: [actions.run_lint_8, actions.run_test_8, actions.run_build_8]\n    with:\n      message: \"Round 8 is green.\"\n  run_lint_9:\n    type: run_command\n    after: actions.notify_round_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=9\n  run_test_9:\n    type: run_command\n    after: actions.notify_round_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=9\n  run_build_9:\n    type: run_command\n    after: actions.notify_round_8\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=9\n  notify_round_9:\n    type: notify\n    after: [actions.run_lint_9, actions.run_test_9, actions.run_build_9]\n    with:\n      message: \"Round 9 is green.\"\n  run_lint_10:\n    type: run_command\n    after: actions.notify_round_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=10\n  run_test_10:\n    type: run_command\n    after: actions.notify_round_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=10\n  run_build_10:\n    type: run_command\n    after: actions.notify_round_9\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=10\n  notify_round_10:\n    type: notify\n    after: [actions.run_lint_10, actions.run_test_10, actions.run_build_10]\n    with:\n      message: \"Round 10 is green.\"\n  run_lint_11:\n    type: run_command\n    after: actions.notify_round_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=11\n  run_test_11:\n    type: run_command\n    after: actions.notify_round_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=11\n  run_build_11:\n    type: run_command\n    after: actions.notify_round_10\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=11\n  notify_round_11:\n    type: notify\n    after: [actions.run_lint_11, actions.run_test_11, actions.run_build_11]\n    with:\n      message: \"Round 11 is green.\"\n  run_lint_12:\n    type: run_command\n    after: actions.notify_round_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=12\n  run_test_12:\n    type: run_command\n    after: actions.notify_round_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=12\n  run_build_12:\n    type: run_command\n    after: actions.notify_round_11\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=12\n  notify_round_12:\n    type: notify\n    after: [actions.run_lint_12, actions.run_test_12, actions.run_build_12]\n    with:\n      message: \"Round 12 is green.\"\n  run_lint_13:\n    type: run_command\n    after: actions.notify_round_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=13\n  run_test_13:\n    type: run_command\n    after: actions.notify_round_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=13\n  run_build_13:\n    type: run_command\n    after: actions.notify_round_12\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=13\n  notify_round_13:\n    type: notify\n    after: [actions.run_lint_13, actions.run_test_13, actions.run_build_13]\n    with:\n      message: \"Round 13 is green.\"\n  run_lint_14:\n    type: run_command\n    after: actions.notify_round_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=14\n  run_test_14:\n    type: run_command\n    after: actions.notify_round_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=14\n  run_build_14:\n    type: run_command\n    after: actions.notify_round_13\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=14\n  notify_round_14:\n    type: notify\n    after: [actions.run_lint_14, actions.run_test_14, actions.run_build_14]\n    with:\n      message: \"Round 14 is green.\"\n  run_lint_15:\n    type: run_command\n    after: actions.notify_round_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=15\n  run_test_15:\n    type: run_command\n    after: actions.notify_round_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=15\n  run_build_15:\n    type: run_command\n    after: actions.notify_round_14\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=15\n  notify_round_15:\n    type: notify\n    after: [actions.run_lint_15, actions.run_test_15, actions.run_build_15]\n    with:\n      message: \"Round 15 is green.\"\n  run_lint_16:\n    type: run_command\n    after: actions.notify_round_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make lint ROUND=16\n  run_test_16:\n    type: run_command\n    after: actions.notify_round_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make test ROUND=16\n  run_build_16:\n    type: run_command\n    after: actions.notify_round_15\n    approval: saved\n    timeout: 20m\n    with:\n      run: make build ROUND=16\n  notify_round_16:\n    type: notify\n    after: [actions.run_lint_16, actions.run_test_16, actions.run_build_16]\n    with:\n      message: \"Round 16 is green.\"\n",
   "problems": []
  },
  {
   "name": "a field that does not exist",
-  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_done:\n    type: agent.completed\n  ci_result:\n    type: webhook.received\n    name: ci\n\nwhen:\n  finished:\n    event: fix_done\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n  ci:\n    event: ci_result\n    after: open_pr\n    where: event.body.pr == steps.open_pr.number\n    timeout: 30m\n    on_timeout: continue\n\nactions:\n  test:\n    type: command\n    after: finished\n    on_error: continue\n    timeout: 25m\n    with:\n      in: ${start.git.worktree}\n      run: |\n        go build ./... && go vet ./... && go test ./...\n  open_pr:\n    type: github.pull_request\n    after: test\n    if: steps.test.okay\n    approval: ask\n    with:\n      head: ${start.git.branch}\n      title: \"Fix: ${start.agent.title}\"\n      body: \"Opened by agent #${start.agent.id}. Tests passed.\"\n      secret: github-token\n  tell_failed:\n    type: notify\n    after: test\n    if: \"!steps.test.ok\"\n    with:\n      message: \"Tests failed on ${start.git.branch}: no PR was opened.\"\n      link: ${start.agent.id}\n  tell_pr:\n    type: notify\n    after: ci\n    with:\n      message: \"PR ${steps.open_pr.url} is open. CI said: ${steps.ci.event.body.status}.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.okay\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “open_pr” if: “steps.test” (command) has no “okay”. It has: ok, exit_code, output.",
-    "card": "open_pr",
-    "line": 38
+    "message": "Action “open_pr” if: “actions.run_tests” (run_command) has no “okay”. It has: ok, exit_code, output.",
+    "part": "open_pr",
+    "line": 25
    }
   ]
  },
  {
   "name": "an unknown top-level key",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\ncolour: red\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\ncolour: red\n",
   "problems": [
    {
     "level": "error",
-    "message": "Unknown top-level key “colour”. Allowed: workflow, name, description, enabled, vars, limits, events, when, actions, on_fail.",
-    "card": "",
-    "line": 19
+    "message": "Unknown top-level key “colour”. Allowed: workflow, name, description, enabled, vars, limits, events, actions, on_fail.",
+    "part": "",
+    "line": 14
+   }
+  ]
+ },
+ {
+  "name": "the old when: key",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\nwhen: {}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "“when” is gone: list the events that start the workflow under `events:`, each with its own `where` and `concurrency`. Allowed: workflow, name, description, enabled, vars, limits, events, actions, on_fail.",
+    "part": "",
+    "line": 14
    }
   ]
  },
  {
   "name": "a bad duration",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: soon\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: soon\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “review_back”: “timeout” must be a duration such as 90s, 30m, 24h or 2d.",
-    "card": "review_back",
-    "line": 24
+    "message": "Action “wait_for_review” (wait): “timeout” must be a duration such as 90s, 30m, 24h or 2d.",
+    "part": "wait_for_review",
+    "line": 38
    }
   ]
  },
  {
   "name": "an unknown event type",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.finnished\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.finnished\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Event “finished_event” has unknown type “agent.finnished”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, time.elapsed, webhook.received, custom.<name>, workflow.run_finished. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
-    "card": "finished_event",
-    "line": 5
-   },
-   {
-    "level": "error",
-    "message": "When “finished” concurrency key: this event has no “agent”. It has: .",
-    "card": "finished",
-    "line": 9
-   },
-   {
-    "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
-   },
-   {
-    "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
+    "message": "Event “agent_finished” has unknown type “agent.finnished”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
+    "part": "agent_finished",
+    "line": 4
    }
   ]
  },
  {
   "name": "a custom event with a bad name",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: custom.Deploy-Done\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: custom.Deploy-Done\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Event “finished_event” has unknown type “custom.Deploy-Done”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, time.elapsed, webhook.received, custom.<name>, workflow.run_finished. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
-    "card": "finished_event",
-    "line": 5
-   },
-   {
-    "level": "error",
-    "message": "When “finished” concurrency key: this event has no “agent”. It has: .",
-    "card": "finished",
-    "line": 9
-   },
-   {
-    "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
-   },
-   {
-    "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
+    "message": "Event “agent_finished” has unknown type “custom.Deploy-Done”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
+    "part": "agent_finished",
+    "line": 4
    }
   ]
  },
  {
   "name": "a wait with no timeout",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “review_back” waits (it has `after`), so it needs a `timeout`: a wait without an end is how a run gets stuck for ever.",
-    "card": "review_back",
-    "line": 24
+    "message": "Action “wait_for_review” (wait) waits for an event, so it needs a `timeout` in `with`: a wait without an end is how a run gets stuck for ever.",
+    "part": "wait_for_review",
+    "line": 38
+   }
+  ]
+ },
+ {
+  "name": "a wait with an event and a delay",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n      delay: 5m\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “wait_for_review” (wait): `with` has both `event` and `delay`. Use `delay` for a pure time wait, or `event` with a `timeout`.",
+    "part": "wait_for_review",
+    "line": 38
+   }
+  ]
+ },
+ {
+  "name": "a wait that is only a delay",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      delay: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": []
+ },
+ {
+  "name": "a timeout on a wait action",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    timeout: 1h\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “wait_for_fix”: a wait’s `timeout` goes in its `with:`, next to `event`.",
+    "part": "wait_for_fix",
+    "line": 56
+   }
+  ]
+ },
+ {
+  "name": "a wait with a bad on_timeout",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: later\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “wait_for_ci” (wait): “on_timeout” must be one of fail, continue.",
+    "part": "wait_for_ci",
+    "line": 36
+   }
+  ]
+ },
+ {
+  "name": "a wait with another kind’s setting",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n      provider: claude\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “wait_for_fix” (wait): “provider” is not a setting of agent.completed. It has: project.",
+    "part": "wait_for_fix",
+    "line": 56
+   }
+  ]
+ },
+ {
+  "name": "a webhook with no name",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “wait_for_ci” (wait for webhook.received) needs “name”: The inbox’s name, shown in its link.",
+    "part": "wait_for_ci",
+    "line": 36
    }
   ]
  },
  {
   "name": "a loop with no max_visits",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Loop review → review_back → send_back → fixed → review has no `max_visits`. Put `max_visits: 3` (or so) on one card of the loop, so it cannot go on for ever.",
-    "card": "review",
-    "line": 36
+    "message": "Loop start_reviewer → wait_for_review → send_back_to_author → wait_for_fix → start_reviewer has no `max_visits`. Put `max_visits: 3` (or so) on one action of the loop, so it cannot go on for ever.",
+    "part": "start_reviewer",
+    "line": 20
+   }
+  ]
+ },
+ {
+  "name": "a max_visits of zero",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 0\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Loop start_reviewer → wait_for_review → send_back_to_author → wait_for_fix → start_reviewer has no `max_visits`. Put `max_visits: 3` (or so) on one action of the loop, so it cannot go on for ever.",
+    "part": "start_reviewer",
+    "line": 20
+   }
+  ]
+ },
+ {
+  "name": "a bad join",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: some\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “start_reviewer”: “join” must be one of all, any.",
+    "part": "start_reviewer",
+    "line": 20
    }
   ]
  },
  {
   "name": "an unknown function",
-  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_done:\n    type: agent.completed\n  ci_result:\n    type: webhook.received\n    name: ci\n\nwhen:\n  finished:\n    event: fix_done\n    where: endsWiths(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n  ci:\n    event: ci_result\n    after: open_pr\n    where: event.body.pr == steps.open_pr.number\n    timeout: 30m\n    on_timeout: continue\n\nactions:\n  test:\n    type: command\n    after: finished\n    on_error: continue\n    timeout: 25m\n    with:\n      in: ${start.git.worktree}\n      run: |\n        go build ./... && go vet ./... && go test ./...\n  open_pr:\n    type: github.pull_request\n    after: test\n    if: steps.test.ok\n    approval: ask\n    with:\n      head: ${start.git.branch}\n      title: \"Fix: ${start.agent.title}\"\n      body: \"Opened by agent #${start.agent.id}. Tests passed.\"\n      secret: github-token\n  tell_failed:\n    type: notify\n    after: test\n    if: \"!steps.test.ok\"\n    with:\n      message: \"Tests failed on ${start.git.branch}: no PR was opened.\"\n      link: ${start.agent.id}\n  tell_pr:\n    type: notify\n    after: ci\n    with:\n      message: \"PR ${steps.open_pr.url} is open. CI said: ${steps.ci.event.body.status}.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: endsWiths(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “finished” where: unknown function “endsWiths”. Functions: len, startsWith, contains, endsWith.",
-    "card": "finished",
-    "line": 17
+    "message": "Event “fix_agent_finished” where: unknown function “endsWiths”. Functions: len, startsWith, contains, endsWith.",
+    "part": "fix_agent_finished",
+    "line": 10
    }
   ]
  },
  {
-  "name": "event. in an action",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "start. is now event.",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell”: `event.` only exists in a when card’s `where`. Here use `start.` (the event that started the run) or `steps.<id>`.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “notify_owner”: `start.` is now `event.`, the event that started the run.",
+    "part": "notify_owner",
+    "line": 9
    }
   ]
  },
  {
-  "name": "steps that may not have run",
-  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_done:\n    type: agent.completed\n  ci_result:\n    type: webhook.received\n    name: ci\n\nwhen:\n  finished:\n    event: fix_done\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n  ci:\n    event: ci_result\n    after: open_pr\n    where: event.body.pr == steps.open_pr.number\n    timeout: 30m\n    on_timeout: continue\n\nactions:\n  test:\n    type: command\n    after: finished\n    on_error: continue\n    timeout: 25m\n    with:\n      in: ${start.git.worktree}\n      run: |\n        go build ./... && go vet ./... && go test ./...\n  open_pr:\n    type: github.pull_request\n    after: test\n    if: steps.test.ok\n    approval: ask\n    with:\n      head: ${start.git.branch}\n      title: \"Fix: ${start.agent.title}\"\n      body: \"Opened by agent #${start.agent.id}. Tests passed.\"\n      secret: github-token\n  tell_failed:\n    type: notify\n    after: test\n    if: \"!steps.test.ok\"\n    with:\n      message: \"${steps.tell_pr.url} Tests failed on ${start.git.branch}: no PR was opened.\"\n      link: ${start.agent.id}\n  tell_pr:\n    type: notify\n    after: ci\n    with:\n      message: \"PR ${steps.open_pr.url} is open. CI said: ${steps.ci.event.body.status}.\"\n      link: ${start.agent.id}\n",
+  "name": "steps. is now actions.",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: steps.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell_failed”: “steps.tell_pr” may not have run when “tell_failed” runs. Only cards that come before it can be read.",
-    "card": "tell_failed",
-    "line": 48
+    "message": "Action “open_pr” if: `steps.` is now `actions.`: write `actions.<id>`.",
+    "part": "open_pr",
+    "line": 25
+   }
+  ]
+ },
+ {
+  "name": "incoming. outside a wait",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${incoming.agent.title} finished.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “notify_owner”: `incoming.` only exists in a wait’s `where`: it is the event the wait is testing. Elsewhere use `event.`, the event that started the run.",
+    "part": "notify_owner",
+    "line": 9
+   }
+  ]
+ },
+ {
+  "name": "an action that may not have run",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ./... && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"${actions.notify_owner_pr.url} Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “notify_owner_failed”: “actions.notify_owner_pr” may not have run when “notify_owner_failed” runs. Only actions that come before it can be read.",
+    "part": "notify_owner_failed",
+    "line": 46
    }
   ]
  },
  {
   "name": "an unknown variable",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “review”: no variable “reviewer”. Define it under `vars:`.",
-    "card": "review",
-    "line": 36
+    "message": "Action “start_reviewer”: no variable “reviewer”. Define it under `vars:`.",
+    "part": "start_reviewer",
+    "line": 20
    }
   ]
  },
  {
   "name": "run.… that does not exist",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.why}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.why}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell_stuck”: run has no “why”. It has: id, visits, stopped_because, started_at.",
-    "card": "tell_stuck",
-    "line": 68
+    "message": "Action “notify_owner_stopped”: run has no “why”. It has: id, started_by, visits, stopped_because, started_at.",
+    "part": "notify_owner_stopped",
+    "line": 70
    }
   ]
  },
  {
-  "name": "an action nothing runs",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "an action nothing can reach",
+  "text": "workflow: limit-failover\nname: Limit failover\ndescription: |-\n  When Claude’s limit is reached, move its agents to another provider. When the\n  limit resets, move them back and tell you.\nvars:\n  fallback: openai/gpt-6\nlimits:\n  runtime: 8d\n\nevents:\n  limit_reached:\n    type: provider.limit_reached\n    provider: claude\n    concurrency: { key: \"${event.provider}\", on_conflict: skip }\n\nactions:\n  move_agents_to_fallback:\n    type: model.switch\n    after: actions.notify_owner_restored\n    with:\n      agents: { provider: claude, status: [running, idle, attention] }\n      to: ${vars.fallback}\n    then: [actions.notify_owner_moved, actions.wait_for_reset]\n\n  notify_owner_moved:\n    type: notify\n    if: actions.move_agents_to_fallback.count > 0\n    with:\n      message: \"${event.provider} limit reached: ${actions.move_agents_to_fallback.count} agents moved to ${vars.fallback}.\"\n\n  wait_for_reset:\n    type: wait\n    with:\n      event: provider.limit_reset\n      where: incoming.provider == event.provider\n      timeout: 8d\n    then: actions.move_agents_back\n\n  move_agents_back:\n    type: model.restore\n    with:\n      moved: ${actions.move_agents_to_fallback.moved}\n    then: actions.notify_owner_restored\n\n  notify_owner_restored:\n    type: notify\n    with:\n      message: \"${event.provider} is back: ${actions.move_agents_back.count} agents moved home, ${actions.move_agents_back.kept} left alone.\"\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Failover stopped: ${run.stopped_because}. Agents may still be on ${vars.fallback}; the moves ledger can undo it.\"\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell” has no `after`, so nothing ever runs it. Say which card it follows, or name it in `on_fail:`.",
-    "card": "tell",
-    "line": 13
+    "message": "“move_agents_to_fallback” can never run: no event entry or entry action leads to it.",
+    "part": "move_agents_to_fallback",
+    "line": 18
    },
    {
     "level": "error",
-    "message": "“tell” can never run: no starting when card leads to it.",
-    "card": "tell",
-    "line": 13
+    "message": "Loop move_agents_to_fallback → wait_for_reset → move_agents_back → notify_owner_restored → move_agents_to_fallback has no `max_visits`. Put `max_visits: 3` (or so) on one action of the loop, so it cannot go on for ever.",
+    "part": "move_agents_to_fallback",
+    "line": 18
    }
   ]
  },
  {
   "name": "an action after itself",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: tell\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    after: actions.notify_owner\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell” cannot come after itself. For a loop, go through another card.",
-    "card": "tell",
-    "line": 13
-   },
-   {
-    "level": "error",
-    "message": "“tell” can never run: no starting when card leads to it.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “notify_owner” cannot come after itself. For a loop, go through another action.",
+    "part": "notify_owner",
+    "line": 9
    }
   ]
  },
  {
-  "name": "an action after an event",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished_event\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "a bare id in after",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell”: after “finished_event” is not a when or action card.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “start_reviewer”: `after` points at an action or an event entry: write `events.agent_finished`, not `agent_finished`.",
+    "part": "start_reviewer",
+    "line": 20
    },
    {
     "level": "error",
-    "message": "“tell” can never run: no starting when card leads to it.",
-    "card": "tell",
-    "line": 13
+    "message": "“start_reviewer” can never run: no event entry or entry action leads to it.",
+    "part": "start_reviewer",
+    "line": 20
    }
   ]
  },
  {
-  "name": "a when card for a missing event",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: nothing\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "then points at an event",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: events.agent_finished\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “finished”: “event: nothing” is not an event card. Events: finished_event.",
-    "card": "finished",
-    "line": 9
+    "message": "Action “start_reviewer”: `then` points at an action, and `events.agent_finished` is an event entry. To run an action only for that entry, put `after: events.agent_finished` on the action.",
+    "part": "start_reviewer",
+    "line": 20
    },
    {
     "level": "error",
-    "message": "When “finished” concurrency key: this event has no “agent”. It has: .",
-    "card": "finished",
-    "line": 9
+    "message": "Action “wait_for_review” where: “actions.start_reviewer” may not have run when “wait_for_review” runs. Only actions that come before it can be read.",
+    "part": "wait_for_review",
+    "line": 38
+   }
+  ]
+ },
+ {
+  "name": "then points at nothing",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_reviewer\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “start_reviewer”: there is no action ‘wait_for_reviewer’. Did you mean `actions.wait_for_review`?",
+    "part": "start_reviewer",
+    "line": 20
    },
    {
     "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
-   },
-   {
-    "level": "error",
-    "message": "Action “tell”: the starting event has no “agent”. It has: event, matched.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “wait_for_review” where: “actions.start_reviewer” may not have run when “wait_for_review” runs. Only actions that come before it can be read.",
+    "part": "wait_for_review",
+    "line": 38
    }
   ]
  },
  {
   "name": "an unknown action field",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      colour: red\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      colour: red\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell” (notify) has no field “colour”. It takes: message, link, webhook.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “notify_owner” (notify) has no field “colour”. It takes: message, link, webhook.",
+    "part": "notify_owner",
+    "line": 9
    }
   ]
  },
  {
   "name": "a missing required field",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “tell” (notify) needs “message”: The text. A template.",
-    "card": "tell",
-    "line": 13
+    "message": "Action “notify_owner” (notify) needs “message”: The text. A template.",
+    "part": "notify_owner",
+    "line": 9
    }
   ]
  },
  {
   "name": "a model that is not provider/model",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: gpt-6\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: gpt-6\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
-    "message": "Action “review” (agent.start): “model” must be provider/model, e.g. openai/gpt-6.",
-    "card": "review",
-    "line": 36
+    "message": "Action “start_reviewer” (agent.start): “model” must be provider/model, e.g. openai/gpt-6.",
+    "part": "start_reviewer",
+    "line": 20
    }
   ]
  },
  {
   "name": "a limit that is not a number",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: lots\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: lots\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
     "message": "Limit “steps” must be a whole number of 1 or more.",
-    "card": "",
+    "part": "",
     "line": 8
    }
   ]
  },
  {
   "name": "an unknown limit",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  weeks: 4\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: tell_stuck\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  weeks: 4\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
    {
     "level": "error",
     "message": "Unknown limit “weeks”. Limits: depth, agents, steps, runtime, runs_per_hour, concurrent.",
-    "card": "",
+    "part": "",
     "line": 8
    }
   ]
  },
  {
   "name": "on_fail that names no action",
-  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  worker_done:\n    type: agent.completed\n  reviewer_done:\n    type: agent.completed\n\nwhen:\n  finished:\n    event: worker_done\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n  review_back:\n    event: reviewer_done\n    after: review\n    where: event.agent.id == steps.review.agent\n    timeout: 2h\n  fixed:\n    event: worker_done\n    after: send_back\n    where: event.agent.id == start.agent.id\n    timeout: 24h\n\nactions:\n  review:\n    type: agent.start\n    after: [finished, fixed]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${start.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${start.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${start.agent.id} on branch ${start.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n  send_back:\n    type: agent.message\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'problems'\n    with:\n      to: ${start.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${steps.review_back.event.result.problems}\n  tell_owner:\n    type: notify\n    after: review_back\n    if: steps.review_back.event.result.verdict == 'pass'\n    with:\n      message: \"#${start.agent.id} passed review.\"\n      link: ${start.agent.id}\n  tell_stuck:\n    type: notify\n    with:\n      message: \"Review of #${start.agent.id} stopped: ${run.stopped_because}\"\n      link: ${start.agent.id}\n\non_fail: nobody\n",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.nobody\n",
   "problems": [
    {
     "level": "error",
-    "message": "`on_fail:` names an action card: it runs when a run fails or is stopped.",
-    "card": "",
-    "line": 74
-   },
+    "message": "there is no action ‘nobody’. Actions: start_reviewer, wait_for_review, send_back_to_author, wait_for_fix, notify_owner_passed, notify_owner_stopped.",
+    "part": "",
+    "line": 76
+   }
+  ]
+ },
+ {
+  "name": "on_fail with a bare id",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: notify_owner_stopped\n",
+  "problems": [
    {
     "level": "error",
-    "message": "Action “tell_stuck” has no `after`, so nothing ever runs it. Say which card it follows.",
-    "card": "tell_stuck",
-    "line": 68
-   },
-   {
-    "level": "error",
-    "message": "“tell_stuck” can never run: no starting when card leads to it.",
-    "card": "tell_stuck",
-    "line": 68
+    "message": "`on_fail` points at an action: write `actions.notify_owner_stopped`, not `notify_owner_stopped`.",
+    "part": "",
+    "line": 76
    }
   ]
  },
  {
   "name": "no id",
-  "text": "workflow: Hook_Tell\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: Hook_Tell\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
     "message": "`workflow:` is the workflow’s id: lower-case words joined by “-”, e.g. review-loop.",
-    "card": "",
+    "part": "",
     "line": 1
    }
   ]
  },
  {
   "name": "an aliased value",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nvars:\n  a: &x 1\n  b: *x\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nvars:\n  a: &x 1\n  b: *x\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
     "message": "Anchors and aliases (&x, *x) are not allowed. Write the value out.",
-    "card": "",
-    "line": 6
+    "part": "",
+    "line": 5
    }
   ]
  },
  {
-  "name": "a when card that starts every time",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "name": "an event that starts every time",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "warning",
-    "message": "When “finished” starts a run for every agent.completed event. Add a `where` or a `concurrency` key.",
-    "card": "finished",
-    "line": 9
+    "message": "Event “agent_finished” starts a run for every agent.completed event. Add a `where` or a `concurrency` key.",
+    "part": "agent_finished",
+    "line": 4
    }
   ]
  },
  {
   "name": "a bad concurrency",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.agent.id}\", on_conflict: maybe }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: maybe }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “finished”: concurrency must be { key: \"…\", on_conflict: skip | queue }.",
-    "card": "finished",
-    "line": 9
+    "message": "Event “agent_finished”: concurrency must be { key: \"…\", on_conflict: skip | queue }.",
+    "part": "agent_finished",
+    "line": 4
    }
   ]
  },
  {
   "name": "an event field that is not there",
-  "text": "workflow: hook-tell-me-when-done\nname: Notify me when an agent finishes\ndescription: Was the hook “Tell me when xhaos agents finish”.\nevents:\n  finished_event:\n    type: agent.completed\n    project: xhaos\nwhen:\n  finished:\n    event: finished_event\n    concurrency: { key: \"${event.colour}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    after: finished\n    with:\n      message: \"${start.agent.title} finished.\"\n      link: ${start.agent.id}\n",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.colour}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
   "problems": [
    {
     "level": "error",
-    "message": "When “finished” concurrency key: this event has no “colour”. It has: agent, git, result.",
-    "card": "finished",
+    "message": "Event “agent_finished” concurrency key: the event has no “colour”. It has: agent, git, result.",
+    "part": "agent_finished",
+    "line": 4
+   }
+  ]
+ },
+ {
+  "name": "a one-word action id",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  tell:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "warning",
+    "message": "Action “tell” is one word. Actions are verb + object, e.g. `notify_owner`.",
+    "part": "tell",
     "line": 9
+   }
+  ]
+ },
+ {
+  "name": "an event named like an action",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  start_agent:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  notify_owner:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "warning",
+    "message": "Event “start_agent” starts with “start”, a verb actions use. Event entries say what happened, e.g. `agent_finished`.",
+    "part": "start_agent",
+    "line": 4
+   }
+  ]
+ },
+ {
+  "name": "an id used twice",
+  "text": "workflow: notify-when-agent-finishes\nname: Notify me when an agent finishes\nevents:\n  agent_finished:\n    type: agent.completed\n    project: xhaos\n    concurrency: { key: \"${event.agent.id}\", on_conflict: queue }\nactions:\n  agent_finished:\n    type: notify\n    with:\n      message: \"${event.agent.title} finished.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "The id “agent_finished” is used twice. Ids are unique across events and actions.",
+    "part": "agent_finished",
+    "line": 9
+   },
+   {
+    "level": "error",
+    "message": "A workflow needs at least one action: it is what a run does.",
+    "part": "",
+    "line": 0
+   }
+  ]
+ },
+ {
+  "name": "a command with ${…} in its text",
+  "text": "workflow: fix-pipeline\nname: Fix pipeline\ndescription: |-\n  A fix agent finishes: build and test its branch; if that passes, open a pull\n  request (after you say yes), wait for CI, and tell you. It never installs.\nlimits:\n  runtime: 3h\n\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\n    concurrency: { key: \"${event.git.branch}\", on_conflict: skip }\n\nactions:\n  run_tests:\n    type: run_command\n    on_error: continue\n    with:\n      in: ${event.git.worktree}\n      run: go build ${event.git.branch} && go vet ./... && go test ./...\n      timeout: 25m\n    then: [actions.open_pr, actions.notify_owner_failed]\n\n  open_pr:\n    type: github.pull_request\n    if: actions.run_tests.ok\n    approval: ask\n    with:\n      head: ${event.git.branch}\n      title: \"Fix: ${event.agent.title}\"\n      body: \"Opened by agent #${event.agent.id}. Tests passed.\"\n      secret: github-token\n    then: actions.wait_for_ci\n\n  wait_for_ci:\n    type: wait\n    with:\n      event: webhook.received\n      name: ci\n      where: incoming.body.pr == actions.open_pr.number\n      timeout: 30m\n      on_timeout: continue\n    then: actions.notify_owner_pr\n\n  notify_owner_failed:\n    type: notify\n    if: \"!actions.run_tests.ok\"\n    with:\n      message: \"Tests failed on ${event.git.branch}: no PR was opened.\"\n      link: ${event.agent.id}\n\n  notify_owner_pr:\n    type: notify\n    with:\n      message: \"PR ${actions.open_pr.url} is open. CI said: ${actions.wait_for_ci.event.body.status}.\"\n      link: ${event.agent.id}\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “run_tests” (run_command): `run` is fixed text with no ${…}, because the owner approves its exact words. Pass values through `input`.",
+    "part": "run_tests",
+    "line": 16
+   }
+  ]
+ },
+ {
+  "name": "an agent.idle with no idle_for",
+  "text": "workflow: clean-caches-of-resting-agents\nname: Clean caches when an agent rests\ndescription: Clean caches after a day.\nevents:\n  agent_rested:\n    type: agent.idle\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\nactions:\n  clean_agent_caches:\n    type: clean_caches\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Event “agent_rested” (agent.idle) needs “idle_for”: How long it has rested. A timer; survives restarts.",
+    "part": "agent_rested",
+    "line": 5
+   }
+  ]
+ },
+ {
+  "name": "an emit with a bad name",
+  "text": "workflow: announce-fix-ready\nname: Announce a fix branch\nevents:\n  fix_agent_finished:\n    type: agent.completed\n    where: startsWith(event.git.branch, 'fix/')\nactions:\n  emit_fix_ready:\n    type: event.emit\n    with:\n      name: fix_ready\n      data: { branch: \"${event.git.branch}\", agent: \"${event.agent.id}\" }\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “emit_fix_ready” (event.emit): “name” must be custom.<name>: lowercase letters, digits and _, starting with a letter, at most 40 characters after the dot.",
+    "part": "emit_fix_ready",
+    "line": 8
+   }
+  ]
+ },
+ {
+  "name": "no actions",
+  "text": "workflow: a-b\nname: A\nevents:\n  agent_finished:\n    type: agent.completed\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "A workflow needs at least one action: it is what a run does.",
+    "part": "",
+    "line": 0
+   },
+   {
+    "level": "warning",
+    "message": "Event “agent_finished” starts a run for every agent.completed event. Add a `where` or a `concurrency` key.",
+    "part": "agent_finished",
+    "line": 4
    }
   ]
  },
@@ -449,7 +644,7 @@
    {
     "level": "error",
     "message": "A workflow is a mapping: it starts with `workflow: <id>`.",
-    "card": "",
+    "part": "",
     "line": 1
    }
   ]
@@ -461,7 +656,7 @@
    {
     "level": "error",
     "message": "A workflow is a mapping: it starts with `workflow: <id>`.",
-    "card": "",
+    "part": "",
     "line": 1
    }
   ]

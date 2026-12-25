@@ -52,6 +52,11 @@ func TestCatalogMatchesTheSchema(t *testing.T) {
 			}
 			var want []string
 			var wantReq []string
+			if !nested { // where and concurrency are on every event entry, listed in each branch without a description
+				for _, p := range EventCommon {
+					want = append(want, p.Name)
+				}
+			}
 			for _, p := range ty.Params {
 				want = append(want, p.Name)
 				if p.Required {

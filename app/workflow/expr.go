@@ -8,13 +8,13 @@ import (
 	"unicode"
 )
 
-// The expression language of section 4.7: `.` access, == != < <= > >=, && || !,
+// The expression language of section 4.10: `.` access, == != < <= > >=, && || !,
 // string, number and boolean literals, and len, startsWith, endsWith, contains.
 // Nothing else: no assignment, no loops, no other calls. A name that is not
 // there reads as null, so a condition on a field an event does not have is
 // false rather than an error.
 
-// Eval evaluates one expression against roots (start, event, steps, vars, run).
+// Eval evaluates one expression against roots (event, incoming, actions, vars, run).
 func Eval(src string, roots map[string]any) (any, error) {
 	toks, err := lex(src)
 	if err != nil {

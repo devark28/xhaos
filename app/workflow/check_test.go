@@ -15,7 +15,7 @@ type sharedCase struct {
 	Problems []struct {
 		Level   string `json:"level"`
 		Message string `json:"message"`
-		Card    string `json:"card"`
+		Part    string `json:"part"`
 		Line    int    `json:"line"`
 	} `json:"problems"`
 }
@@ -35,13 +35,13 @@ func TestSharedCases(t *testing.T) {
 		t.Fatalf("only %d cases", len(cases))
 	}
 	line := func(p Problem) string {
-		return fmt.Sprintf("%s|%s|%s|line %d", p.Level, p.Card, p.Message, p.Line)
+		return fmt.Sprintf("%s|%s|%s|line %d", p.Level, p.Part, p.Message, p.Line)
 	}
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			var want, got []string
 			for _, p := range c.Problems {
-				want = append(want, line(Problem{Level: p.Level, Message: p.Message, Card: p.Card, Line: p.Line}))
+				want = append(want, line(Problem{Level: p.Level, Message: p.Message, Part: p.Part, Line: p.Line}))
 			}
 			for _, p := range Parse(c.Text).Problems {
 				got = append(got, line(p))
@@ -55,19 +55,61 @@ func TestSharedCases(t *testing.T) {
 	}
 }
 
-func TestParseKeepsTheCards(t *testing.T) {
-	p := Parse("workflow: a-b\nname: A\nevents:\n  e:\n    type: agent.completed\nwhen:\n  w:\n    event: e\n    where: event.agent.id == 1\nactions:\n  n:\n    type: notify\n    after: w\n    with:\n      message: hi\n")
+func TestParseKeepsTheParts(t *testing.T) {
+	p := Parse("workflow: a-b\nname: A\nevents:\n  agent_ended:\n    type: agent.completed\n    where: event.agent.id == 1\nactions:\n  notify_owner:\n    type: notify\n    after: events.agent_ended\n    with:\n      message: hi\n")
 	if !p.OK || p.Workflow == nil {
 		t.Fatalf("%+v", p.Problems)
 	}
 	w := p.Workflow
-	if w.ID != "a-b" || len(w.Cards) != 3 || !w.Enabled {
+	if w.ID != "a-b" || len(w.Parts) != 2 || !w.Enabled {
 		t.Fatalf("%+v", w)
 	}
-	if n := w.Card("n"); n == nil || n.Type != "notify" || n.Line != 11 || n.EndLine != 15 {
-		t.Fatalf("card n: %+v", n)
+	if n := w.Action("notify_owner"); n == nil || n.Type != "notify" || n.Line != 8 || n.EndLine != 12 {
+		t.Fatalf("action notify_owner: %+v", n)
+	}
+	if e := w.Event("agent_ended"); e == nil || e.Type != "agent.completed" {
+		t.Fatalf("event agent_ended: %+v", e)
 	}
 	if got := Parse("enabled: false\nworkflow: a\nname: A\n").Workflow; got.Enabled {
 		t.Error("enabled: false was read as true")
+	}
+}
+
+// Every whole workflow written in the design doc passes the real checker. The
+// doc is the spec; if an example fails, either the example or the checker is wrong.
+func TestDocExamplesPassTheChecker(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/workflows-design.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const open, closing = "```yaml\n", "```"
+	text, n := string(raw), 0
+	for {
+		i := strings.Index(text, open)
+		if i < 0 {
+			break
+		}
+		text = text[i+len(open):]
+		j := strings.Index(text, closing)
+		if j < 0 {
+			break
+		}
+		block := text[:j]
+		text = text[j+len(closing):]
+		if !strings.HasPrefix(block, "workflow:") || strings.Contains(block, "<id>") {
+			continue // a fragment, or the skeleton with placeholders
+		}
+		n++
+		name := strings.SplitN(block, "\n", 2)[0]
+		t.Run(name, func(t *testing.T) {
+			for _, p := range Parse(block).Problems {
+				if p.Level == "error" {
+					t.Errorf("line %d: %s", p.Line, p.Message)
+				}
+			}
+		})
+	}
+	if n < 8 {
+		t.Fatalf("found %d whole workflows in the doc, want at least 8", n)
 	}
 }

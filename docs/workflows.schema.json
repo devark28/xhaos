@@ -561,8 +561,8 @@
               "github.pull_request",
               "owner.ask",
               "notify",
-              "wait",
-              "event.emit"
+              "event.emit",
+              "wait"
             ]
           },
           "with": {
@@ -726,7 +726,7 @@
                   "type": "object",
                   "properties": {
                     "to": {
-                      "description": "The agent’s number, e.g. ${start.agent.id}.",
+                      "description": "The agent’s number, e.g. ${event.agent.id}.",
                       "type": "string"
                     },
                     "text": {
@@ -837,7 +837,7 @@
                   "type": "object",
                   "properties": {
                     "moved": {
-                      "description": "The moves to undo, e.g. ${steps.failover.moved}.",
+                      "description": "The moves to undo, e.g. ${actions.move_agents_to_fallback.moved}.",
                       "type": "string"
                     }
                   },

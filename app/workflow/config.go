@@ -10,9 +10,9 @@ const (
 	MaxRunsKept = 1000
 	// StepOutputBytes: how much of a command's output a step keeps.
 	StepOutputBytes = 4 << 10
-	// DefaultCommandTimeout is a command card's `timeout` when it has none.
+	// DefaultCommandTimeout is a run_command action's `timeout` when it has none.
 	DefaultCommandTimeout = 10 * time.Minute
-	// DefaultStepTimeout is any other card's.
+	// DefaultStepTimeout is any other action's.
 	DefaultStepTimeout = 2 * time.Minute
 	// DefaultRetries is what `on_error: retry` does without `retries`.
 	DefaultRetries = 2

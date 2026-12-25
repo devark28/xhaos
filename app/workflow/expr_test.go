@@ -9,10 +9,9 @@ func roots() map[string]any {
 			"git":     map[string]any{"branch": "fix/x"},
 			"outcome": "complete",
 		},
-		"start": map[string]any{"agent": map[string]any{"id": float64(7)}},
-		"steps": map[string]any{"test": map[string]any{"ok": true, "output": "done"}},
-		"vars":  map[string]any{"model": "openai/gpt-6"},
-		"run":   map[string]any{"id": "r-1"},
+		"actions": map[string]any{"test": map[string]any{"ok": true, "output": "done"}},
+		"vars":    map[string]any{"model": "openai/gpt-6"},
+		"run":     map[string]any{"id": "r-1"},
 	}
 }
 
@@ -21,15 +20,15 @@ func TestEval(t *testing.T) {
 		"event.agent.id == 7":                                             true,
 		"event.agent.origin != 'workflow'":                                true,
 		"event.agent.id == 7 && event.outcome == \"complete\"":            true,
-		"event.agent.id > 7 || !steps.test.ok":                            false,
+		"event.agent.id > 7 || !actions.test.ok":                          false,
 		"startsWith(event.git.branch, 'fix/')":                            true,
 		"endsWith(event.git.branch, '/x') && len(event.agent.title) == 6": true,
-		"contains(steps.test.output, 'on')":                               true,
+		"contains(actions.test.output, 'on')":                             true,
 		"event.nothing.at.all == null":                                    true,
 		"event.nothing == 'x'":                                            false,
 		"event.agent.id < 10":                                             true,
 		"(1 < 2) == true":                                                 true,
-		"steps.test.ok":                                                   true,
+		"actions.test.ok":                                                 true,
 		"2.5 >= 2.5":                                                      true,
 	} {
 		got, err := Eval(src, roots())
@@ -45,11 +44,11 @@ func TestEval(t *testing.T) {
 }
 
 func TestExpand(t *testing.T) {
-	v, err := Expand("${start.agent.id}", roots())
+	v, err := Expand("${event.agent.id}", roots())
 	if err != nil || v != float64(7) {
 		t.Errorf("whole value keeps its type: %v %v", v, err)
 	}
-	s, err := ExpandText("#${start.agent.id} “${event.agent.title}” on ${vars.model} ${steps.test.nope}.", roots())
+	s, err := ExpandText("#${event.agent.id} “${event.agent.title}” on ${vars.model} ${actions.test.nope}.", roots())
 	if err != nil || s != "#7 “Fix it” on openai/gpt-6 ." {
 		t.Errorf("%q %v", s, err)
 	}
