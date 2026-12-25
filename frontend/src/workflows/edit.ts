@@ -17,7 +17,20 @@ export function pathOf(part: Part, name: string): string[] {
 
 export function paramsOf(part: Part): Param[] {
   if (part.kind === 'event') return [...(eventInfo(part.type)?.params ?? []), ...eventCommon];
+  if (part.type === 'wait') return [...waitParamsOf(part), ...actionCommon.filter(p => p.name !== 'timeout')]; // a wait's timeout is in `with`
   return [...(actionInfo(part.type)?.params ?? []), ...actionCommon];
+}
+
+// A wait is a time (`delay`) or an event (`event`, `where`, `timeout`) and
+// nothing else: the catalog lists the settings of every kind it may wait for
+// (and `until`, `on_timeout`, still valid in the text), the inspector must not.
+function waitParamsOf(part: Part): Param[] {
+  const all = actionInfo('wait')?.params ?? [];
+  const own = (names: string[]) => names.map(n => all.find(p => p.name === n)).filter((p): p is Param => !!p);
+  const w = part.data.with ?? {};
+  if (w.delay != null && w.event == null) return own(['delay']);
+  if (w.event == null) return own(['event', 'delay']);
+  return own(['event', 'where', 'timeout']);
 }
 
 // An empty value removes the field, so a default stays a default.
