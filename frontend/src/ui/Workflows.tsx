@@ -365,7 +365,7 @@ const s = stylex.create({
   help: { fontSize: 10, color: colors.textGhost, lineHeight: 1.4 },
   handed: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' },
   fire: { display: 'flex', flexDirection: 'column', gap: 6, paddingBlock: 8, borderBlockWidth: 1, borderBlockStyle: 'solid', borderBlockColor: colors.lineFaint },
-  fireGo: { alignSelf: 'flex-start' },
+  fireGo: { alignSelf: 'flex-start', paddingBlock: { default: 5, [breakpoints.narrow]: 9 }, paddingInline: 10, borderRadius: 3, borderWidth: 1, borderStyle: 'solid', borderColor: colors.brandLine, color: colors.textStrong, fontSize: 11 },
   delete: { alignSelf: 'flex-start', padding: 6, color: colors.danger, fontSize: 10 },
 
   textPane: { display: 'flex', flexDirection: 'column', gap: 6, overflow: 'hidden', paddingBottom: 0 },
