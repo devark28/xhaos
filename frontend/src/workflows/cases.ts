@@ -28,6 +28,7 @@ const texts: [string, string][] = [
   ['a wait with a bad on_timeout', swap(fixPipeline, 'on_timeout: continue', 'on_timeout: later')],
   ['a wait with another kind’s setting', swap(reviewLoop, '      timeout: 24h', '      timeout: 24h\n      provider: claude')],
   ['a webhook with no name', swap(fixPipeline, '      name: ci\n', '')],
+  ['a broken then: reports only the root cause', swap(reviewLoop, '    then: actions.wait_for_review\n', '    then: actions.wait_for_reviw\n')],
   ['a loop with no max_visits', swap(reviewLoop, '    max_visits: 3\n', '')],
   ['a max_visits of zero', swap(reviewLoop, 'max_visits: 3', 'max_visits: 0')],
   ['a bad join', swap(reviewLoop, 'join: any', 'join: some')],

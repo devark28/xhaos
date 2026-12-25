@@ -151,10 +151,12 @@ export function parseWorkflow(text: string): Parsed {
   const ids = (kind: PartKind) => parts.filter(x => x.kind === kind).map(x => x.id);
 
   // `then`, `after` and `on_fail` point at things: one reference or a list. who names the action it is on ('' for the root).
+  // Set when a reference is already an error: the graph is missing an edge, and what follows from that is not reported on top of it.
+  let refBad = false;
   function refs(who: string, part: string, field: string, v: unknown, events: boolean, line: number): Ref[] {
     const prefix = who ? `${who}: ` : '';
     const [pointsAt, form] = events ? ['an action or an event entry', '`actions.<id>` or `events.<id>`'] : ['an action', '`actions.<id>`'];
-    const fail = (msg: string) => err(prefix + msg, part, line);
+    const fail = (msg: string) => { refBad = true; err(prefix + msg, part, line); };
     const items: unknown[] = Array.isArray(v) ? v : [v];
     if (!items.length) { fail(`\`${field}\` is empty. It points at ${pointsAt}: write ${form}.`); return []; }
     const out: Ref[] = [];
@@ -349,7 +351,7 @@ export function parseWorkflow(text: string): Parsed {
         if (!sc.actions) { err(`${label}: \`actions.\` does not exist yet when an event entry is tested. Only \`event.\` and \`vars.\` are there.`, part.id); continue; }
         const target = byId.get(name);
         if (!target || target.kind !== 'action') err(`${label}: “actions.${name}” is not an action.`, part.id);
-        else if (!before.get(part.id)?.has(name) && part.id !== onFail) err(`${label}: “actions.${name}” may not have run when “${part.id}” runs. Only actions that come before it can be read.`, part.id);
+        else if (!before.get(part.id)?.has(name) && part.id !== onFail && !refBad) err(`${label}: “actions.${name}” may not have run when “${part.id}” runs. Only actions that come before it can be read.`, part.id);
         else {
           const field = /^\.([A-Za-z_]\w*)/.exec(code.slice(m.index! + m[0].length))?.[1];
           const fields = (actionInfo(target.type)?.fields ?? []).map(f => f.name);
@@ -434,3 +436,14 @@ export function typeLabel(c: Part): string {
 }
 
 export { CUSTOM_NAME };
+
+// A step's output value as one short line: an event is its type and the agent it is about.
+export function eventSummary(v: unknown, kind = ''): string {
+  if (v == null || typeof v !== 'object' || Array.isArray(v)) return String(v);
+  const o = v as Record<string, unknown>;
+  const rec = (x: unknown) => (x && typeof x === 'object' ? x as Record<string, unknown> : {});
+  kind ||= typeof o.type === 'string' ? o.type : '';
+  const agent = rec(o.agent);
+  const bits = [kind, agent.id != null ? `agent #${agent.id}` : '', typeof agent.title === 'string' ? agent.title : ''].filter(Boolean);
+  return bits.length ? bits.join(' · ') : Object.keys(o).slice(0, 3).join(', ') || '{}';
+}

@@ -166,6 +166,10 @@ type checker struct {
 	then     map[string][]ref
 	before   map[string]map[string]bool
 	evFields []string
+	// refBad is set when a reference (`after`, `then`, `on_fail`) is already an
+	// error: the graph is then missing an edge, and what follows from that is
+	// not reported on top of it.
+	refBad bool
 }
 
 func (c *checker) err(msg, part string, line int) {
@@ -469,7 +473,7 @@ func (c *checker) refs(who, part, field string, v any, events bool, line int) []
 	if events {
 		pointsAt, form = "an action or an event entry", "`actions.<id>` or `events.<id>`"
 	}
-	fail := func(msg string) { c.err(prefix+msg, part, line) }
+	fail := func(msg string) { c.refBad = true; c.err(prefix+msg, part, line) }
 	var items []any
 	switch x := v.(type) {
 	case []any:
@@ -987,7 +991,7 @@ func (c *checker) reads(part *Part, label, text string, expr bool, sc scope) {
 			switch {
 			case target == nil || target.Kind != "action":
 				c.err(fmt.Sprintf("%s: “actions.%s” is not an action.", label, name), part.ID, 0)
-			case !c.before[part.ID][name] && part.ID != c.onFail:
+			case !c.before[part.ID][name] && part.ID != c.onFail && !c.refBad:
 				c.err(fmt.Sprintf("%s: “actions.%s” may not have run when “%s” runs. Only actions that come before it can be read.", label, name, part.ID), part.ID, 0)
 			default:
 				if fm := reField.FindStringSubmatch(code[m[1]:]); fm != nil {

@@ -194,6 +194,18 @@
   ]
  },
  {
+  "name": "a broken then: reports only the root cause",
+  "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    max_visits: 3\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_reviw\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
+  "problems": [
+   {
+    "level": "error",
+    "message": "Action “start_reviewer”: there is no action ‘wait_for_reviw’. Did you mean `actions.wait_for_review`?",
+    "part": "start_reviewer",
+    "line": 20
+   }
+  ]
+ },
+ {
   "name": "a loop with no max_visits",
   "text": "workflow: review-loop\nname: Review loop\ndescription: |-\n  A finished agent is reviewed by a fresh agent on another model. Problems go\n  back to the first agent; when the reviewer passes it, you are told.\nvars:\n  reviewer_model: openai/gpt-6\nlimits:\n  agents: 6\n  steps: 40\n  runtime: 12h\n\nevents:\n  agent_finished:\n    type: agent.completed\n    where: event.agent.origin != 'workflow'\n    concurrency: { key: \"${event.agent.id}\", on_conflict: skip }\n\nactions:\n  start_reviewer:\n    type: agent.start\n    after: [events.agent_finished, actions.wait_for_fix]\n    join: any\n    with:\n      title: \"Review of #${event.agent.id}\"\n      model: ${vars.reviewer_model}\n      project: ${event.agent.project}\n      policy: { access: ro, review: manual, commit: blocked }\n      task: |\n        Review the work of agent #${event.agent.id} on branch ${event.git.branch}.\n        Read the diff only; change nothing. Finish by submitting a verdict.\n      result:\n        verdict: { enum: [pass, problems] }\n        problems: { type: text }\n    then: actions.wait_for_review\n\n  wait_for_review:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == actions.start_reviewer.agent\n      timeout: 2h\n    then: [actions.send_back_to_author, actions.notify_owner_passed]\n\n  send_back_to_author:\n    type: agent.message\n    if: actions.wait_for_review.event.result.verdict == 'problems'\n    with:\n      to: ${event.agent.id}\n      text: |\n        The reviewer found problems. Fix them, then finish again:\n        ${actions.wait_for_review.event.result.problems}\n    then: actions.wait_for_fix\n\n  wait_for_fix:\n    type: wait\n    with:\n      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n\n  notify_owner_passed:\n    type: notify\n    if: actions.wait_for_review.event.result.verdict == 'pass'\n    with:\n      message: \"#${event.agent.id} passed review.\"\n      link: ${event.agent.id}\n\n  notify_owner_stopped:\n    type: notify\n    with:\n      message: \"Review of #${event.agent.id} stopped: ${run.stopped_because}\"\n      link: ${event.agent.id}\n\non_fail: actions.notify_owner_stopped\n",
   "problems": [
@@ -370,12 +382,6 @@
     "message": "Action “start_reviewer”: `then` points at an action, and `events.agent_finished` is an event entry. To run an action only for that entry, put `after: events.agent_finished` on the action.",
     "part": "start_reviewer",
     "line": 20
-   },
-   {
-    "level": "error",
-    "message": "Action “wait_for_review” where: “actions.start_reviewer” may not have run when “wait_for_review” runs. Only actions that come before it can be read.",
-    "part": "wait_for_review",
-    "line": 38
    }
   ]
  },
@@ -388,12 +394,6 @@
     "message": "Action “start_reviewer”: there is no action ‘wait_for_reviewer’. Did you mean `actions.wait_for_review`?",
     "part": "start_reviewer",
     "line": 20
-   },
-   {
-    "level": "error",
-    "message": "Action “wait_for_review” where: “actions.start_reviewer” may not have run when “wait_for_review” runs. Only actions that come before it can be read.",
-    "part": "wait_for_review",
-    "line": 38
    }
   ]
  },
