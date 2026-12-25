@@ -159,9 +159,11 @@ func (x *executor) wake(c *Part, visit int, due time.Time, state string) {
 		"run": x.run.ID, "workflow": x.run.Slug, "action": c.ID, "visit": visit, "due_at": due.UTC().Format(time.RFC3339), "state": state}})
 }
 
-// setStatus moves the run between running and waiting, for the Runs tab.
-func (x *executor) setStatus(status string) {
+// setStatus moves the run between running and waiting, for the Runs tab. A
+// waiting run says which action it waits at.
+func (x *executor) setStatus(status, at string) {
 	x.run.Status = status
+	x.run.Info.AtAction = at
 	if err := updateRun(x.e.db, x.run); err != nil {
 		slog.Warn("workflow: run status", "run", x.run.ID, "err", err)
 	}
@@ -238,7 +240,7 @@ func (x *executor) wait(ctx context.Context, c *Part, visit int, in map[string]a
 	}
 
 	// A waiting run gives its slot back, and does not hold the engine busy.
-	x.setStatus(RunWaiting)
+	x.setStatus(RunWaiting, c.ID)
 	if x.slot {
 		<-e.slots
 		x.slot = false
@@ -257,7 +259,7 @@ func (x *executor) wait(ctx context.Context, c *Part, visit int, in map[string]a
 		case <-ctx.Done():
 		}
 		if x.slot && ctx.Err() == nil {
-			x.setStatus(RunRunning)
+			x.setStatus(RunRunning, "")
 		}
 	}()
 

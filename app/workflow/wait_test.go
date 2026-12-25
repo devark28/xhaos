@@ -52,6 +52,9 @@ func TestWaitHoldsTheRunUntilTheEventComes(t *testing.T) {
 	if got := e.steps(r[0]); got["wait_for_partner"] != "waiting" || got["notify_owner_matched"] != "" {
 		t.Fatalf("steps = %v", got)
 	}
+	if r[0].Info.AtAction != "wait_for_partner" {
+		t.Fatalf("a waiting run says where it waits: %q", r[0].Info.AtAction)
+	}
 	e.agent("someone else") // completes, but is not the one
 	time.Sleep(200 * time.Millisecond)
 	if r := e.runs(); r[0].Status != workflow.RunWaiting {
@@ -62,8 +65,8 @@ func TestWaitHoldsTheRunUntilTheEventComes(t *testing.T) {
 	if n := e.notices(); len(n) != 1 || !strings.Contains(n[0], "Partner partner came") {
 		t.Fatalf("notices = %q", n)
 	}
-	if got := e.steps(r[0]); got["wait_for_partner"] != "done" {
-		t.Fatalf("steps = %v", got)
+	if got := e.steps(r[0]); got["wait_for_partner"] != "done" || r[0].Info.AtAction != "" {
+		t.Fatalf("steps = %v, at %q", got, r[0].Info.AtAction)
 	}
 }
 
