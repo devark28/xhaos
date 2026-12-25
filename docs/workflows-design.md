@@ -256,7 +256,7 @@ events:
 
 | Who | How | `event.emitted_by` |
 |---|---|---|
-| An **agent** | The MCP tool `event_emit(name, data)`. | `agent` (with its number) |
+| An **agent** | The MCP tool `event_emit(name, data)`. Through the supervisor chat it is `agent` (with the chat agent's number); through an MCP token it is `mcp` (with the token's name). A worker agent has no such tool yet: agents never call the endpoint's tools. | `agent` (with its number), `mcp` |
 | A **script or CI job** | `POST /xhaos/events/custom/<name>`, with `data` as the JSON body. It uses the same sign-in as the rest of `/xhaos/`, and there is no public route. | `http` |
 | **You** | A **Fire** button beside the event entry, with a JSON box. | `owner` |
 | **Another workflow** | The `event.emit` action (section 4.5). This is how one workflow forwards to another. | `workflow` (with its run) |

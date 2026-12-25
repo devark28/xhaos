@@ -44,6 +44,7 @@ import (
 	"github.com/devark28/xhaos/app/run"
 	"github.com/devark28/xhaos/app/sandbox"
 	"github.com/devark28/xhaos/app/serve"
+	"github.com/devark28/xhaos/app/workflow"
 	"github.com/devark28/xhaos/frontend"
 )
 
@@ -190,6 +191,8 @@ func main() {
 	guarded := http.NewServeMux()
 	guarded.Handle("/xhaos/events", hub)
 	guarded.Handle(artifact.Path, services.ArtifactFiles.Handler(func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }))
+	// Custom events from scripts: behind the session like the rest of /xhaos/.
+	guarded.Handle(workflow.CustomPath, services.WorkflowEngine.CustomHandler(func(r *http.Request) string { return auth.WorkspaceOf(r.Context()) }))
 
 	level := slog.LevelWarn
 	if *verbose {

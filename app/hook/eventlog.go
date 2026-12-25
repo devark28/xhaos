@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/devark28/xhaos/app/agent"
 	"github.com/devark28/xhaos/app/sqlitedb"
 	"github.com/devark28/xhaos/app/workspace"
 )
@@ -46,12 +47,14 @@ func eventLogOn(q sqlitedb.Querier, ws string) bool {
 }
 
 // clip returns the JSON of v, or a short note when it is larger than the limit.
-func clip(v any) string {
+func clip(v any) string { return clipTo(v, eventFieldLimit) }
+
+func clipTo(v any, limit int) string {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return ""
 	}
-	if len(b) > eventFieldLimit {
+	if len(b) > limit {
 		return fmt.Sprintf(`{"clipped":%d}`, len(b))
 	}
 	return string(b)
@@ -63,9 +66,15 @@ func logEvent(db *sql.DB, ev Event) int64 {
 	if !eventLogOn(db, ev.WorkspaceID) {
 		return 0
 	}
+	return storeEvent(db, ev, eventFieldLimit)
+}
+
+// storeEvent writes ev whether or not the workspace keeps the log, keeping
+// at most limit bytes of its data.
+func storeEvent(db *sql.DB, ev Event, limit int) int64 {
 	data := ""
 	if len(ev.Data) > 0 {
-		data = clip(ev.Data)
+		data = clipTo(ev.Data, limit)
 	}
 	res, err := db.Exec(`INSERT INTO hook_events (workspace_id, event_id, kind, at, agent_id, project_id, data, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		ev.WorkspaceID, ev.ID, ev.Kind, sqlitedb.Stamp(ev.At), ev.AgentID, ev.ProjectID, data, clip(ev.Paths))
@@ -247,6 +256,33 @@ func (e *Engine) RecordEvent(ev Event) {
 	if id := logEvent(e.db, ev); id != 0 && e.Live != nil {
 		e.Live(Notice{WorkspaceID: ev.WorkspaceID, Kind: NoticeEvents, ID: id})
 	}
+}
+
+// CustomEventFieldLimit bounds the stored data of a custom event: its payload
+// (workflow.MaxEmitBytes) and what the engine adds to it.
+const CustomEventFieldLimit = 24 << 10
+
+// RecordAlways writes an event to the event log even when the workspace does
+// not keep it, and tells the page. A custom event is one someone chose to
+// emit, and "if nobody listens, the event stays in the log" (docs 4.4). It
+// fills in the id and the time, and returns the event.
+func (e *Engine) RecordAlways(ev Event) Event {
+	if ev.ID == "" {
+		ev.ID = newID()
+	}
+	if ev.At.IsZero() {
+		ev.At = e.Now()
+	}
+	if id := storeEvent(e.db, ev, CustomEventFieldLimit); id != 0 && e.Live != nil {
+		e.Live(Notice{WorkspaceID: ev.WorkspaceID, Kind: NoticeEvents, ID: id})
+	}
+	return ev
+}
+
+// EventFor makes the event of one agent, as the engine does for its own
+// (title, parent, project, the paths it recorded), without delivering it.
+func (e *Engine) EventFor(a agent.Agent, kind string, data map[string]any) Event {
+	return e.build(a, kind, data)
 }
 
 // EventsSince returns the logged events of one kind at or after a time, oldest

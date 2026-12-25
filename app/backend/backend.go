@@ -440,6 +440,7 @@ func assemble(db *sql.DB, dataDir string, opts Options) (*Services, error) {
 			return ""
 		},
 	})
+	flows.SetTimers(timers)
 	flows.Roots = func(ws string) []string {
 		list, _ := project.NewService(db).Projects(ws)
 		out := make([]string, 0, len(list))

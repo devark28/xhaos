@@ -7,10 +7,10 @@ import (
 	"github.com/devark28/xhaos/app/hook"
 )
 
-// startable are the events that can start a run now: the ones the hook engine
-// already makes. The others (agent.idle, webhook.received, custom.<name>,
-// workflow.run_finished) arrive with the steps that build their
-// sources (docs/workflows-design.md section 12.1).
+// startable are the events that can start a run: the ones the hook engine
+// makes, and the ones the workflow engine makes itself (agent.idle from its
+// timers, webhook.received from its inbox links, workflow.run_finished at a
+// run's end). custom.<name> is any name (Startable).
 var startable = map[string]bool{
 	hook.AgentCreated:         true,
 	hook.AgentStarted:         true,
@@ -23,10 +23,19 @@ var startable = map[string]bool{
 	hook.ProviderLimitReached: true,
 	hook.ProviderLimitReset:   true,
 	hook.MemorySaved:          true,
+	hook.AgentIdle:            true,
+	WebhookReceived:           true,
+	RunFinished:               true,
 }
 
+// The kinds the workflow engine makes itself.
+const (
+	WebhookReceived = "webhook.received"
+	RunFinished     = "workflow.run_finished"
+)
+
 // Startable says whether an event type can start a run now.
-func Startable(kind string) bool { return startable[kind] }
+func Startable(kind string) bool { return startable[kind] || IsCustom(kind) }
 
 // A Lookup finds what an event is about.
 type Lookup struct {
@@ -44,6 +53,36 @@ func (l Lookup) view(ev hook.Event) (view map[string]any, depth int, chain []str
 	view = map[string]any{}
 	d := ev.Data
 	str := func(k string) string { s, _ := d[k].(string); return s }
+	// What the engine made itself carries its depth and chain in its data.
+	carried := func() {
+		if n, ok := number(d["depth"]); ok {
+			depth = int(n)
+		}
+		switch c := d["chain"].(type) {
+		case []string:
+			chain = c
+		case []any:
+			for _, x := range c {
+				if s, ok := x.(string); ok {
+					chain = append(chain, s)
+				}
+			}
+		}
+	}
+	switch {
+	case IsCustom(ev.Kind):
+		carried()
+		view["name"], view["data"], view["emitted_by"], view["project"] = strings.TrimPrefix(ev.Kind, "custom."), d["data"], str("emitted_by"), str("project")
+		view["emitter"] = d["emitter"]
+		return view, depth, chain
+	case ev.Kind == RunFinished:
+		carried()
+		view["workflow"], view["run"], view["status"] = str("workflow"), d["run"], str("status")
+		return view, depth, chain
+	case ev.Kind == WebhookReceived:
+		view["body"], view["name"], view["workflow"] = d["body"], str("name"), str("workflow")
+		return view, depth, chain
+	}
 	switch {
 	case strings.HasPrefix(ev.Kind, "agent.") || ev.Kind == hook.WorktreeCreated || ev.AgentID != 0:
 		a := map[string]any{"id": ev.AgentID, "title": ev.AgentTitle, "parent": ev.ParentID, "project": "", "provider": "", "model": "", "origin": "owner", "workflow": ""}

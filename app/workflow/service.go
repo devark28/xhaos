@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -464,4 +465,33 @@ func (s *Service) Stop(ws string, id int64) error {
 		return fmt.Errorf("the engine is not running")
 	}
 	return s.eng.Stop(r)
+}
+
+// FireRequest is the Fire button: emit a custom event as the owner.
+type FireRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	// Name is custom.<name> (the bare name is taken too).
+	Name string `json:"name"`
+	// Data is the JSON in the box (any JSON; empty is {}).
+	Data string `json:"data,omitempty"`
+	// Project is the project it is emitted for (a name); empty: none.
+	Project string `json:"project,omitempty"`
+}
+
+// Fire emits a custom event as the owner (event.emitted_by is owner) and says
+// what it started.
+func (s *Service) Fire(req FireRequest) (EmitResult, error) {
+	if s.eng == nil {
+		return EmitResult{}, fmt.Errorf("%w: the engine is not running", apperr.Conflict)
+	}
+	var data any
+	if strings.TrimSpace(req.Data) != "" {
+		if len(req.Data) > MaxEmitBytes {
+			return EmitResult{}, fmt.Errorf("%w: the payload is %d bytes; at most %d KB", apperr.Invalid, len(req.Data), MaxEmitBytes>>10)
+		}
+		if err := json.Unmarshal([]byte(req.Data), &data); err != nil {
+			return EmitResult{}, fmt.Errorf("%w: the box is not JSON: %v", apperr.Invalid, err)
+		}
+	}
+	return s.eng.EmitCustom(EmitRequest{WorkspaceID: req.WorkspaceID, Name: req.Name, Data: data, Project: req.Project, By: Emitter{Kind: ByOwner}})
 }

@@ -587,6 +587,8 @@ func (x *executor) do(ctx context.Context, c *Part, visit int, in map[string]any
 		return out, msg, nil // skipped (nothing to clean) is not a failure
 	case "run_command":
 		return x.runCommand(ctx, c, in, ev)
+	case "event.emit":
+		return x.emit(in)
 	}
 	return nil, "", fmt.Errorf("the engine can not run %s yet", c.Type)
 }
@@ -790,6 +792,7 @@ func (e *Engine) finish(run Run, ended end, x *executor) {
 	if err := prune(e.db, run.WorkspaceID); err != nil {
 		slog.Warn("workflow: prune", "err", err)
 	}
+	e.raiseFinished(run)
 }
 
 func (e *Engine) workflowOfRun(run Run) *Workflow {

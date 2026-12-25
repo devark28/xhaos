@@ -16,14 +16,14 @@ const (
 	DefaultStepTimeout = 2 * time.Minute
 	// DefaultRetries is what `on_error: retry` does without `retries`.
 	DefaultRetries = 2
+	// MaxEmitBytes: the largest payload of custom.<name> (owner, 25 Dec 2026).
+	MaxEmitBytes = 16 << 10
+	// MaxEmitsPerMinute: how often one name may be emitted (owner, 25 Dec 2026).
+	MaxEmitsPerMinute = 60
 )
 
 // Guesses: not confirmed by the owner.
 const (
 	// MaxActiveRuns: runs executing at once, over all workflows.
 	MaxActiveRuns = 8
-	// MaxEmitBytes: the largest payload of custom.<name>.
-	MaxEmitBytes = 16 << 10
-	// MaxEmitsPerMinute: how often one name may be emitted.
-	MaxEmitsPerMinute = 60
 )

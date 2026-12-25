@@ -191,7 +191,9 @@ func (e *env) notices() []string {
 	defer e.mu.Unlock()
 	var out []string
 	for _, n := range e.notice {
-		out = append(out, n.Text)
+		if n.Text != "" { // not the page's "the event log changed"
+			out = append(out, n.Text)
+		}
 	}
 	return out
 }
