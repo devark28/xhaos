@@ -162,7 +162,7 @@ func TestWebhookStartsItsWorkflowWithItsOwnSecret(t *testing.T) {
 		t.Fatalf("a refused webhook ran something: %+v", r)
 	}
 	code, out := e.webhook(sec.Path, sec.Passphrase, `{"status":"passed","pr":42}`)
-	if code != http.StatusAccepted || len(out["runs"].([]any)) != 1 {
+	if code != http.StatusAccepted || len(out["runs"].([]any)) != 1 || out["message"] != "logged, 1 run started" {
 		t.Fatalf("%d %v", code, out)
 	}
 	e.until("a finished run", func(r []workflow.Run) bool { return len(r) == 1 && r[0].Status == workflow.RunSucceeded })

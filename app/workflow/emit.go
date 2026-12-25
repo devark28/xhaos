@@ -190,18 +190,20 @@ func (e *Engine) EmitCustom(req EmitRequest) (EmitResult, error) {
 	if res.Runs == nil {
 		res.Runs = []int64{}
 	}
-	switch n := len(res.Runs); {
-	case n == 0 && res.Refused == 0:
-		res.Message = "logged, 0 runs started"
-	case n == 1:
-		res.Message = "logged, 1 run started"
-	default:
-		res.Message = fmt.Sprintf("logged, %d runs started", n)
-	}
-	if res.Refused > 0 {
-		res.Message += fmt.Sprintf(" (%d refused: see the runs)", res.Refused)
-	}
+	res.Message = startedMessage(res.Runs, res.Refused)
 	return res, nil
+}
+
+// startedMessage says what an event started, in a sentence.
+func startedMessage(runs []int64, refused int) string {
+	msg := fmt.Sprintf("logged, %d runs started", len(runs))
+	if len(runs) == 1 {
+		msg = "logged, 1 run started"
+	}
+	if refused > 0 {
+		msg += fmt.Sprintf(" (%d refused: see the runs)", refused)
+	}
+	return msg
 }
 
 // newEventID is the id of an event the workflow engine makes.

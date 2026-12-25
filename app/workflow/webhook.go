@@ -211,7 +211,7 @@ func (e *Engine) Receive(ws, slug, name string, body any) (EmitResult, error) {
 	if res.Runs == nil {
 		res.Runs = []int64{}
 	}
-	res.Message = fmt.Sprintf("logged, %d runs started", len(res.Runs))
+	res.Message = startedMessage(res.Runs, res.Refused)
 	return res, nil
 }
 
