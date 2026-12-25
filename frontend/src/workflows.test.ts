@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { parse } from 'yaml';
+import { first, actionTypes } from './workflows/catalog.ts';
+import { paramsOf } from './workflows/edit.ts';
 import { casesText } from './workflows/cases.ts';
 import { crossProject, fixtures, fixPipeline, limitFailover, reviewLoop } from './workflows/fixtures.ts';
-import { badgesOf, parseWorkflow, summaryOf } from './workflows/model.ts';
+import { badgesOf, eventSummary, parseWorkflow, summaryOf } from './workflows/model.ts';
 import { buildSchema, schemaText } from './workflows/schema.ts';
 
 const errorsOf = (text: string) => parseWorkflow(text).problems.filter(p => p.level === 'error').map(p => p.message);
@@ -63,6 +65,34 @@ test('summaries and badges say what a part does', () => {
   assert.deepEqual(badgesOf(part('limit_reached')), ['starts a run', 'one at a time']);
   assert.ok(badgesOf(parseWorkflow(fixPipeline).workflow!.parts.find(c => c.id === 'open_pr')!).includes('asks you'));
   assert.ok(badgesOf(parseWorkflow(reviewLoop).workflow!.parts.find(c => c.id === 'start_reviewer')!).includes('loop ×3'));
+});
+
+test('a summary is cut at a word, with …, and never inside ${…}', () => {
+  assert.equal(first('Short one'), 'Short one');
+  assert.equal(first('The reviewer found problems. Fix them, then finish again:'), 'The reviewer found problems. Fix them, then…');
+  assert.equal(first('Review of #${event.agent.id} on ${event.git.branch} is done'.padEnd(80, 'x'), 20), 'Review of #…');
+  assert.equal(first('${run.stopped_because} and then some more words here', 10), '${run.stopped_because}…');
+  for (const s of ['Review of #${event.agent.id} stopped: ${run.stopped_because} now', '(#${event.data.number}) ${event.data.title}']) for (let n = 5; n < s.length; n++) {
+    const out = first(s, n);
+    assert.ok(!/\$\{[^}]*…$/.test(out) && !/\$\{[^}]*$/.test(out.replace('…', '')), `${n}: ${out}`);
+  }
+});
+
+test('a wait shows its own settings and no other event kind’s', () => {
+  const w = parseWorkflow(reviewLoop).workflow!;
+  const names = (id: string) => paramsOf(w.parts.find(c => c.id === id)!).map(p => p.name);
+  assert.deepEqual(names('wait_for_review').slice(0, 3), ['event', 'where', 'timeout']);
+  for (const n of ['until', 'on_timeout', 'project', 'outcome']) assert.ok(!names('wait_for_review').includes(n), n);
+  const delay = parseWorkflow(withText(reviewLoop, '      event: agent.completed\n      where: incoming.agent.id == event.agent.id\n      timeout: 24h\n', '      delay: 1h\n')).workflow!;
+  assert.equal(paramsOf(delay.parts.find(c => c.id === 'wait_for_fix')!)[0].name, 'delay');
+  assert.ok(actionTypes.length > 0);
+});
+
+test('a step’s event output is a summary, not [object Object]', () => {
+  assert.equal(eventSummary({ agent: { id: 1, title: 'Hello' } }, 'agent.terminated'), 'agent.terminated · agent #1 · Hello');
+  assert.equal(eventSummary({ type: 'agent.completed', agent: { id: 7 } }), 'agent.completed · agent #7');
+  assert.equal(eventSummary(null), 'null');
+  assert.ok(!eventSummary({ body: { a: 1 } }).includes('[object'));
 });
 
 test('a loop must be bounded', () => {

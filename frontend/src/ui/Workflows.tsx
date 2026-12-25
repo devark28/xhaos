@@ -18,7 +18,7 @@ import { Dot, WfIcon, runLength, runsOf, statusWord, took, when } from './Workfl
 import { openPanel } from './state/panels.ts';
 import { actionInfo, eventInfo, type Param } from '../workflows/catalog.ts';
 import type { Run, StepRecord } from '../workflows/fixtures.ts';
-import { kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
+import { eventSummary, kindLabel, parseWorkflow, toList, typeLabel, type Parsed } from '../workflows/model.ts';
 import { paramsOf, pathOf, removePart, setField } from '../workflows/edit.ts';
 import { edited, isOn, useWorkflows, type Tab } from '../workflows/store.ts';
 import { ConfirmDialog } from './Confirm.tsx';
@@ -43,7 +43,7 @@ export default function Workflows() {
 
 // ---- one workflow ----------------------------------------------------------
 const desktopTabs: [Tab, string][] = [['canvas', 'Canvas'], ['text', 'Canvas + text'], ['runs', 'Runs']];
-const phoneTabs: [Tab, string][] = [['canvas', 'Canvas'], ['card', 'Card'], ['text', 'Text'], ['runs', 'Runs']];
+const phoneTabs: [Tab, string][] = [['canvas', 'Canvas'], ['card', 'Details'], ['text', 'Text'], ['runs', 'Runs']];
 
 function Detail({ id }: { id: string }) {
   const narrow = useNarrow();
@@ -104,7 +104,7 @@ function Inspector({ id, text, parsed }: { id: string; text: string; parsed: Par
   const partId = useWorkflows(w => w.part);
   const { setDraft, pick } = useWorkflows.getState();
   const card = parsed.workflow?.parts.find(c => c.id === partId);
-  if (!card) return <aside data-inspector="empty" {...stylex.props(s.pane, s.inspector)}><p {...stylex.props(s.hint)}>Select a card to see and change its parameters. Each change is written into the text.</p></aside>;
+  if (!card) return <aside data-inspector="empty" {...stylex.props(s.pane, s.inspector)}><p {...stylex.props(s.hint)}>Select an event or action to see and change its parameters. Each change is written into the text.</p></aside>;
   const info = card.kind === 'event' ? eventInfo(card.type) : actionInfo(card.type);
   const params = paramsOf(card);
   const problems = parsed.problems.filter(p => p.part === card.id);
@@ -165,7 +165,7 @@ function TextView({ id, text, parsed }: { id: string; text: string; parsed: Pars
   const partId = useWorkflows(w => w.part);
   const setDraft = useWorkflows.getState().setDraft;
   const card = parsed.workflow?.parts.find(c => c.id === partId);
-  // Picking a card on the canvas selects its lines in the text.
+  // Picking an event or action on the canvas selects its lines in the text.
   useEffect(() => {
     const ta = area.current;
     if (!ta || !card) return;
@@ -251,13 +251,25 @@ function RunDetail({ run, parsed }: { run: Run; parsed: Parsed }) {
         <button type="button" role="tab" aria-selected={view === 'canvas'} data-run-view="canvas" onClick={() => setView('canvas')} {...stylex.props(s.tab, view === 'canvas' && s.tabOn)}>On the canvas</button>
       </div>
       {view === 'history'
-        ? <ol data-history {...stylex.props(s.history)}>{run.steps.map((st, i) => <Step key={i} step={st} />)}</ol>
+        ? <ol data-history {...stylex.props(s.history)}>{run.steps.map((st, i) => <Step key={i} step={st} kind={parsed.workflow?.parts.find(x => x.id === st.action)?.data.with?.event} />)}</ol>
         : <Canvas parsed={parsed} states={stateOf(run)} selected={null} onPick={() => {}} height={narrow ? 460 : 520} />}
     </div>
   );
 }
 
-function Step({ step }: { step: StepRecord }) {
+// One value a step produced. A plain value is the chip; an event or any other
+// object is a short summary with the whole JSON one click away.
+function Out({ name, value, kind }: { name: string; value: unknown; kind?: string }) {
+  if (value == null || typeof value !== 'object') return <span {...stylex.props(s.badge, s.mono)}>{name}: {String(value)}</span>;
+  return (
+    <details data-step-out={name} {...stylex.props(s.badge, s.mono)}>
+      <summary style={{ cursor: 'pointer' }}>{name}: {eventSummary(value, kind)}</summary>
+      <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{JSON.stringify(value, null, 2)}</pre>
+    </details>
+  );
+}
+
+function Step({ step, kind }: { step: StepRecord; kind?: unknown }) {
   const out = Object.entries(step.out ?? {});
   return (
     <li data-step={step.action} data-step-status={step.status} {...stylex.props(s.step)}>
@@ -270,7 +282,7 @@ function Step({ step }: { step: StepRecord }) {
           <span {...stylex.props(s.stepTime)}>{when(step.at)}{step.ms ? ` · ${took(step.ms)}` : ''}</span>
         </div>
         <span {...stylex.props(s.stepNote)}>{step.note}</span>
-        {out.length > 0 && <span {...stylex.props(s.badges)}>{out.map(([k, v]) => <span key={k} {...stylex.props(s.badge, s.mono)}>{k}: {String(v)}</span>)}</span>}
+        {out.length > 0 && <span {...stylex.props(s.badges)}>{out.map(([k, v]) => <Out key={k} name={k} value={v} kind={k === 'event' && typeof kind === 'string' ? kind : undefined} />)}</span>}
       </div>
     </li>
   );

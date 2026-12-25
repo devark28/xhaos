@@ -99,7 +99,7 @@ function List({ order, draft, selected, open }: { order: string[]; draft: Record
                   </details>
                 </div>
               )}
-              <span {...stylex.props(s.meta)}>{runs.length} runs{running ? ` · ${running} active` : ''}</span>
+              <span {...stylex.props(s.meta)}>{runs.length} {runs.length === 1 ? 'run' : 'runs'}{running ? ` · ${running} active` : ''}</span>
             </li>
           );
         })}
