@@ -59,6 +59,9 @@ type CommandRun struct {
 	Env []string
 	// ID names the call (for logs).
 	ID string
+	// Stdin is text the command reads on its standard input (a workflow's
+	// `input`, as one JSON object). Empty: nothing is fed.
+	Stdin string
 }
 
 // RunCommand runs a command the owner approved, in the sandbox, with the event
@@ -81,6 +84,14 @@ func (e *Engine) RunCommand(ctx context.Context, r CommandRun) (status, output s
 	}
 	env := append(Env(r.Hook, r.Event), r.Env...)
 	env = append(env, "XHAOS_PROJECT_CACHE="+e.Sandbox.ProjectCache(dir))
+	if r.Stdin != "" {
+		// The gate above judged the command as written. What runs reads the
+		// input from a variable, so the sandbox needs no stdin of its own.
+		env = append(env, "XHAOS_STDIN="+r.Stdin)
+		if call, err = tool.Prepare(dir, llm.ToolCall{ID: "wf-" + r.ID, Name: "bash", Input: bashInput("{\n" + r.Command + "\n} <<<\"$XHAOS_STDIN\"")}); err != nil {
+			return RunFailed, err.Error()
+		}
+	}
 	out, err := tool.ExecuteWith(ctx, dir, e.Sandbox, sandbox.Extra{Env: env}, call)
 	if err != nil {
 		return RunFailed, err.Error()

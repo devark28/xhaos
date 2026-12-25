@@ -232,3 +232,47 @@ func (s *Service) ClearEvents(workspaceID string) error {
 	_, err := s.db.Exec(`DELETE FROM hook_events WHERE workspace_id = ?`, workspaceID)
 	return err
 }
+
+// RecordEvent writes an event to the event log (when the workspace keeps it)
+// without delivering it to anyone: a workflow's held workflow.wake event, for
+// instance, is written when it is scheduled and again when it fires or is
+// cancelled.
+func (e *Engine) RecordEvent(ev Event) {
+	if ev.ID == "" {
+		ev.ID = newID()
+	}
+	if ev.At.IsZero() {
+		ev.At = e.Now()
+	}
+	if id := logEvent(e.db, ev); id != 0 && e.Live != nil {
+		e.Live(Notice{WorkspaceID: ev.WorkspaceID, Kind: NoticeEvents, ID: id})
+	}
+}
+
+// EventsSince returns the logged events of one kind at or after a time, oldest
+// first, for a workflow that restarted while it waited. Nothing when the
+// workspace does not keep the log.
+func (e *Engine) EventsSince(ws, kind string, since time.Time) []Event {
+	rows, err := e.db.Query(`SELECT event_id, kind, at, agent_id, project_id, data FROM hook_events WHERE workspace_id = ? AND kind = ? AND at >= ? ORDER BY id`, ws, kind, sqlitedb.Stamp(since))
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var ev Event
+		var at, data string
+		if rows.Scan(&ev.ID, &ev.Kind, &at, &ev.AgentID, &ev.ProjectID, &data) != nil {
+			continue
+		}
+		ev.WorkspaceID, ev.At = ws, sqlitedb.ParseStamp(at)
+		_ = json.Unmarshal([]byte(data), &ev.Data)
+		if ev.AgentID != 0 && e.agents != nil {
+			if a, err := e.agents.Get(ws, ev.AgentID); err == nil {
+				ev.ParentID, ev.AgentTitle = a.ParentID, a.Title
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
+}
