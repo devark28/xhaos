@@ -273,6 +273,7 @@ test('Fire: without a server it says so, a box that is not JSON never goes out, 
   assert.match(badJson('{branch: main}'), /not JSON/);
   const st = () => useWorkflows.getState();
   assert.deepEqual(await st().fire('custom.fix_ready', ''), { ok: false, message: 'Firing an event needs the Xhaos server; this page is only the prototype.' });
+  assert.deepEqual(await st().run('by-hand', ''), { ok: false, message: 'Running a workflow needs the Xhaos server; this page is only the prototype.' });
   const calls: unknown[][] = [];
   await st().connect({
     ws: 'w1', say: () => {},
@@ -287,4 +288,36 @@ test('Fire: without a server it says so, a box that is not JSON never goes out, 
   assert.equal(calls.some(c => c[0] === 'Fire'), false, 'a box that is not JSON must not reach the server');
   assert.deepEqual(await st().fire('custom.fix_ready', ' {"env":"dev"} '), { ok: true, message: 'logged, 0 runs started' });
   assert.deepEqual(calls.find(c => c[0] === 'Fire'), ['Fire', { workspaceId: 'w1', name: 'custom.fix_ready', data: '{"env":"dev"}' }]);
+});
+
+test('Run: needs a manual.run entry and the workflow on, never sends a box that is not JSON or an unsaved draft, and says what the server said', async () => {
+  const { useWorkflows } = await import('./workflows/store.ts');
+  const { whyNotRun } = await import('./workflows/live.ts');
+  assert.match(whyNotRun(false, true), /manual\.run/);
+  assert.match(whyNotRun(true, false), /switch/i);
+  assert.equal(whyNotRun(true, true), '');
+  const st = () => useWorkflows.getState();
+  const text = 'workflow: by-hand\nname: By hand\nenabled: true\nevents:\n  go:\n    type: manual.run\nactions:\n  say:\n    type: notify\n    with:\n      message: hi\n';
+  const calls: unknown[][] = [];
+  await st().connect({
+    ws: 'w1', say: () => {},
+    call: (async (_service: string, method: string, ...args: unknown[]) => {
+      calls.push([method, ...args]);
+      if (method === 'Run') return { message: 'logged, 1 run started' };
+      if (method === 'Workflows') return [{ id: 7, slug: 'by-hand', name: 'By hand', text, enabled: true }];
+      return [];
+    }) as never,
+  });
+  await st().refresh();
+  const bad = await st().run('by-hand', '{nope');
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /not JSON/);
+  assert.equal(calls.some(c => c[0] === 'Run'), false, 'a box that is not JSON must not reach the server');
+  assert.equal((await st().run('nobody', '')).ok, false);
+  st().setDraft('by-hand', text + '# edited\n');
+  assert.match((await st().run('by-hand', '')).message, /Save your changes/);
+  assert.equal(calls.some(c => c[0] === 'Run'), false, 'a draft is never run');
+  st().revert('by-hand');
+  assert.deepEqual(await st().run('by-hand', ' {"env":"dev"} '), { ok: true, message: 'logged, 1 run started' });
+  assert.deepEqual(calls.find(c => c[0] === 'Run'), ['Run', { workspaceId: 'w1', id: 7, data: '{"env":"dev"}' }]);
 });

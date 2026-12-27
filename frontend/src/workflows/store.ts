@@ -48,6 +48,8 @@ interface Wf {
   stopRun(workflow: string, run: string): Promise<void>;
   // The Fire button: emit custom.<name> as the owner. It says what happened, in a sentence.
   fire(type: string, data: string): Promise<{ ok: boolean; message: string }>;
+  // The Run button: start this workflow by hand (its manual.run entry), with the JSON in the box as event.data.
+  run(id: string, data: string): Promise<{ ok: boolean; message: string }>;
 }
 let link: Link | null = null;
 
@@ -221,6 +223,20 @@ export const useWorkflows = create<Wf>((set, get) => {
       if (!link) return;
       try { await link.call('workflow', 'Stop', link.ws, runNumber(run)); } catch (e) { say(e); }
       await get().refresh();
+    },
+    run: async (id, data) => {
+      if (!link) return { ok: false, message: 'Running a workflow needs the Xhaos server; this page is only the prototype.' };
+      const bad = badJson(data);
+      if (bad) return { ok: false, message: bad };
+      const s = get();
+      if (s.ids[id] == null) return { ok: false, message: 'That workflow is not on the server.' };
+      // The server runs what is saved; running a draft would run something else.
+      if (s.saved[id] !== s.draft[id]) return { ok: false, message: 'Save your changes first: Run starts the saved workflow.' };
+      try {
+        const r = await link.call<{ message: string }>('workflow', 'Run', { workspaceId: link.ws, id: s.ids[id], data: data.trim() });
+        void get().refresh();
+        return { ok: true, message: r.message };
+      } catch (e) { return { ok: false, message: e instanceof Error ? e.message : String(e) }; }
     },
     fire: async (type, data) => {
       if (!link) return { ok: false, message: 'Firing an event needs the Xhaos server; this page is only the prototype.' };

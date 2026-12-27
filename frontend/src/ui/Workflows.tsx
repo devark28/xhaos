@@ -23,6 +23,7 @@ import { paramsOf, pathOf, removePart, setField } from '../workflows/edit.ts';
 import { edited, isOn, useWorkflows, type Tab } from '../workflows/store.ts';
 import { ConfirmDialog } from './Confirm.tsx';
 import { useWorkflowsLive } from './WorkflowsLive.ts';
+import { CatalogPanel, RunButton, RunRow, SuggestArea, noRun, type RunBox } from './WorkflowTools.tsx';
 
 // ---- the page ----------------------------------------------------------------
 export default function Workflows() {
@@ -62,6 +63,11 @@ function Detail({ id }: { id: string }) {
   const picked = useWorkflows(w => w.part);
   const pick = useWorkflows(w => w.pick);
   const pickCard = useMemo(() => (c: string | null) => pick(c, narrow), [pick, narrow]);
+  // The Run button: its JSON box and what it said; it starts the workflow's manual.run entry.
+  const [runBox, setRunBox] = useState<RunBox>(noRun);
+  useEffect(() => setRunBox(noRun), [id]);
+  const hasManual = !!w?.parts.some(p => p.kind === 'event' && p.type === 'manual.run');
+  const [catalog, setCatalog] = useState(false);
   return (
     <section aria-label={w?.name ?? id} data-workflow-detail={id} {...stylex.props(s.detail)}>
       <header {...stylex.props(s.head)}>
@@ -70,17 +76,21 @@ function Detail({ id }: { id: string }) {
           <h1 {...stylex.props(s.h1)}>{w?.name ?? id}{isEdited && <span title="Edited, not saved" data-edited {...stylex.props(s.edited)}> ●</span>}</h1>
           <span {...stylex.props(s.mono)}>{w?.id ?? id}</span>
         </div>
+        {w && <RunButton id={id} hasManual={hasManual} on={on} box={runBox} setBox={setRunBox} />}
         {w && <Button data-workflow-enabled aria-pressed={on} chosen={on} onClick={() => setEnabled(id, !on)} sx={s.toggle}>{on ? 'Enabled' : 'Off'}</Button>}
       </header>
+      <RunRow id={id} text={text} hasManual={hasManual} box={runBox} setBox={setRunBox} />
       {w?.description && <p data-workflow-description {...stylex.props(s.description)}>{w.description}</p>}
       <div role="tablist" aria-label="View" {...stylex.props(s.tabs)}>
         {tabs.map(([t, label]) => (
           <button key={t} type="button" role="tab" data-workflow-tab={t} aria-selected={shown === t} onClick={() => setTab(t)} {...stylex.props(s.tab, shown === t && s.tabOn)}>{label}</button>
         ))}
+        {shown !== 'runs' && <button type="button" data-catalog-toggle aria-pressed={catalog} title="Every event kind and action type: click one to add it to the text" onClick={() => setCatalog(!catalog)} {...stylex.props(s.tab, catalog && s.tabOn)}>+ Add</button>}
         {errors > 0 && <span data-problem-count {...stylex.props(s.problemChip)}>{errors} {errors === 1 ? 'problem' : 'problems'}</span>}
         {isEdited && !narrow && <span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span>}
       </div>
       {isEdited && narrow && <div {...stylex.props(s.saveBar)}><span {...stylex.props(s.faint)}>Edited, not saved</span><span {...stylex.props(s.tabsEnd)}><Button data-workflow-revert onClick={() => revert(id)}>Revert</Button><Button variant="allow" data-workflow-save disabled={!parsed.ok} onClick={() => save(id)}>Save</Button></span></div>}
+      {catalog && shown !== 'runs' && <CatalogPanel id={id} text={text} />}
       {shown === 'runs' ? <RunsView id={id} parsed={parsed} />
         : shown === 'text' ? <div {...stylex.props(s.split, s.splitText)}>{(!narrow) && <Canvas id={id} parsed={parsed} selected={picked} onPick={pickCard} />}<TextView id={id} text={text} parsed={parsed} /></div>
         : shown === 'card' ? <Inspector id={id} text={text} parsed={parsed} />
@@ -199,7 +209,7 @@ function TextView({ id, text, parsed }: { id: string; text: string; parsed: Pars
   const goto = (line?: number) => { const ta = area.current; if (!ta || !line) return; ta.scrollTop = Math.max(0, (line - 3) * LINE); };
   return (
     <div data-text-view {...stylex.props(s.pane, s.textPane)}>
-      <textarea ref={area} aria-label="Workflow text (YAML)" data-workflow-text spellCheck={false} wrap="off" value={text} onChange={e => setDraft(id, e.target.value)} {...stylex.props(s.editor)} />
+      <SuggestArea areaRef={area} label="Workflow text (YAML)" value={text} onText={t => setDraft(id, t)} />
       <ul aria-label="Problems" data-problems {...stylex.props(s.problems)}>
         {parsed.problems.length === 0 && <li data-no-problems {...stylex.props(s.okLine)}>✓ Valid. Schema: docs/workflows.schema.json</li>}
         {parsed.problems.map((p, i) => (

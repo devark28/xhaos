@@ -67,3 +67,10 @@ export function badJson(raw: string): string {
   try { JSON.parse(raw); } catch (e) { return `The box is not JSON: ${e instanceof Error ? e.message : e}`; }
   return '';
 }
+
+// Why Run cannot start anything now, or '' when it can.
+export function whyNotRun(hasManual: boolean, on: boolean): string {
+  if (!hasManual) return 'Add a manual.run entry under events: to run this workflow by hand.';
+  if (!on) return 'Switch this workflow on to run it.';
+  return '';
+}
