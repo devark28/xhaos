@@ -6,7 +6,7 @@
 // through the schema.
 //
 // The event kinds are the real ones from app/hook/event.go, plus the ones
-// the engine adds (webhook.received, custom.<name>, workflow.run_finished).
+// the engine adds (manual.run, webhook.received, custom.<name>, workflow.run_finished).
 
 export type PartKind = 'event' | 'action';
 export type ParamType = 'string' | 'text' | 'number' | 'boolean' | 'duration' | 'model' | 'enum' | 'expr' | 'object' | 'map' | 'json' | 'refs';
@@ -83,6 +83,7 @@ export const eventTypes: TypeInfo[] = [
   { type: 'provider.limit_reached', kind: 'event', label: 'A provider limit is reached', group: 'Providers', help: 'A call was refused for a used-up limit or an empty balance. Once per block.', params: providerParams, fields: providerFields, summary: p0 => (has(p0.provider) ? String(p0.provider) : 'any provider') },
   { type: 'provider.limit_reset', kind: 'event', label: 'A provider limit resets', group: 'Providers', help: 'A window’s reset time came (a timer; also fires after a restart).', params: providerParams, fields: providerFields, summary: p0 => (has(p0.provider) ? String(p0.provider) : 'any provider') },
   { type: 'memory.saved', kind: 'event', label: 'An agent saves a note', group: 'Memories', help: 'An agent saved a private note.', params: [], fields: [f('id', 'the note'), f('source', 'the agent')] },
+  { type: 'manual.run', kind: 'event', label: 'You press Run', group: 'Outside', help: 'The Run button of this workflow: it starts a run by hand, for this workflow only. Nothing else hears it. The box beside the button is event.data.', params: [], fields: [f('by', 'who pressed it: owner'), f('data', 'the JSON in the box beside the button (empty: {})'), f('workflow', 'the workflow whose Run button it was')], summary: () => 'when you press Run' },
   { type: 'webhook.received', kind: 'event', label: 'A webhook arrives', group: 'Outside', help: 'An outside program (CI, a deploy tool) POSTs JSON to this workflow’s inbox link. The body is event.body.', params: [p('name', 'string', 'The inbox’s name, shown in its link.', { required: true })], fields: [f('body', 'the JSON that was posted'), f('workflow', 'the workflow whose inbox link took it')], summary: p0 => `inbox ${p0.name ?? '?'}` },
   { type: 'workflow.run_finished', kind: 'event', label: 'A workflow run finishes', group: 'Workflows', help: 'Another workflow’s run ended. It counts as one level of depth.', params: [p('workflow', 'string', 'Only this workflow.'), p('status', 'enum', 'Only this ending.', { options: ['succeeded', 'failed', 'stopped'] })], fields: [f('workflow', 'its id'), f('run', 'the run'), f('status', 'how it ended')] },
   { type: CUSTOM_TYPE, kind: 'event', label: 'A custom event', group: 'Outside',

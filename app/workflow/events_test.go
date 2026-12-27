@@ -336,3 +336,118 @@ actions:
 		t.Fatalf("notices = %q", n)
 	}
 }
+
+const byHand = `workflow: by-hand
+name: By hand
+events:
+  pressed:
+    type: manual.run
+    where: event.data.env != 'skip'
+actions:
+  notify_owner:
+    type: notify
+    after: events.pressed
+    with: { message: "run by ${event.by} for ${event.workflow}: ${event.data.env}" }
+`
+
+// The Run button starts one workflow, on its manual.run entry, and nobody else.
+func TestRunButtonStartsOnlyThatWorkflow(t *testing.T) {
+	e := setup(t)
+	it := e.on(e.save(byHand))
+	other := e.on(e.save(strings.ReplaceAll(strings.Replace(byHand, "by-hand", "by-hand-two", 1), "By hand", "By hand two")))
+	res, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: it.ID, Data: `{"env":"dev"}`})
+	if err != nil || len(res.Runs) != 1 || res.Message != "logged, 1 run started" {
+		t.Fatalf("run = %+v %v", res, err)
+	}
+	e.until("a finished run", func(r []workflow.Run) bool { return len(r) == 1 && r[0].Status == workflow.RunSucceeded })
+	if r := e.runs()[0]; r.Slug != "by-hand" || r.Info.Cause == nil || r.Info.Cause.Kind != "manual.run" {
+		t.Fatalf("run = %+v", r)
+	}
+	if n := e.notices(); len(n) != 1 || n[0] != "run by owner for by-hand: dev" {
+		t.Fatalf("notices = %q", n)
+	}
+	// where filters it like any entry.
+	if res, err = e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: it.ID, Data: `{"env":"skip"}`}); err != nil || len(res.Runs) != 0 {
+		t.Fatalf("skipped run = %+v %v", res, err)
+	}
+	// An empty box is {}.
+	if res, err = e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: other.ID}); err != nil || len(res.Runs) != 1 {
+		t.Fatalf("other = %+v %v", res, err)
+	}
+	e.until("the other's run", func(r []workflow.Run) bool {
+		return len(e.runOf("by-hand-two")) == 1 && e.runOf("by-hand-two")[0].Status == workflow.RunSucceeded
+	})
+	if got := len(e.runOf("by-hand")); got != 1 {
+		t.Fatalf("by-hand ran %d times; the other's button must not start it", got)
+	}
+}
+
+// A manual.run is not custom.<name>, and no emit of anything starts it.
+func TestRunButtonIsNotBroadcast(t *testing.T) {
+	e := setup(t)
+	e.on(e.save(byHand))
+	if _, err := e.s.Workflows.Fire(workflow.FireRequest{WorkspaceID: ws, Name: "manual.run"}); err == nil {
+		t.Fatal("Fire took manual.run")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if r := e.runs(); len(r) != 0 {
+		t.Fatalf("runs = %+v", r)
+	}
+}
+
+func TestRunButtonRefusals(t *testing.T) {
+	e := setup(t)
+	plain := e.on(e.save(forwardB))
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: plain.ID}); err == nil || !strings.Contains(err.Error(), "no manual.run") || !errors.Is(err, apperr.Invalid) {
+		t.Fatalf("no entry: %v", err)
+	}
+	off := e.save(byHand)
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: off.ID}); err == nil || !strings.Contains(err.Error(), "switched off") {
+		t.Fatalf("off: %v", err)
+	}
+	e.on(off)
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: off.ID, Data: `{nope`}); err == nil || !strings.Contains(err.Error(), "not JSON") {
+		t.Fatalf("bad box: %v", err)
+	}
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: off.ID, Data: `"` + strings.Repeat("a", workflow.MaxEmitBytes) + `"`}); err == nil || !strings.Contains(err.Error(), "16 KB") {
+		t.Fatalf("big: %v", err)
+	}
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: 9999}); !errors.Is(err, apperr.NotFound) {
+		t.Fatalf("no such workflow: %v", err)
+	}
+}
+
+// A wait on manual.run hears only the Run button of its own workflow.
+func TestRunButtonWaitHearsOnlyItsOwnWorkflow(t *testing.T) {
+	e := setup(t)
+	waiter := strings.Replace(`workflow: by-hand
+name: Waiter
+events:
+  pressed:
+    type: manual.run
+actions:
+  wait_for_press:
+    type: wait
+    after: events.pressed
+    with: { event: manual.run, timeout: 1m }
+  notify_owner:
+    type: notify
+    after: actions.wait_for_press
+    with: { message: "second press heard" }
+`, "by-hand", "waiter", 1)
+	it := e.on(e.save(waiter))
+	other := e.on(e.save(byHand))
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: it.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.until("a waiting run", func(r []workflow.Run) bool {
+		return len(e.runOf("waiter")) == 1 && e.runOf("waiter")[0].Status == workflow.RunWaiting
+	})
+	if _, err := e.s.Workflows.Run(workflow.RunRequest{WorkspaceID: ws, ID: other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if r := e.runOf("waiter"); len(r) != 1 || r[0].Status != workflow.RunWaiting {
+		t.Fatalf("the other workflow's button woke it: %+v", r)
+	}
+}

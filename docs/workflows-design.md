@@ -228,6 +228,7 @@ any of them too.
 | `provider.limit_reached` | A call was refused for a used-up limit or an empty balance. Once per block. | `provider`, `window` | `provider`, `window`, `resets_at` |
 | `provider.limit_reset` | A window’s reset time came. This is a timer, and it also fires after a restart. | `provider`, `window` | `provider`, `window`, `resets_at` |
 | `memory.saved` | An agent saved a private note. | — | `id`, `source` |
+| `manual.run` (new) | You press **Run** on this workflow. It is for this workflow only: nothing else hears it. | — | `by` (`owner`), `data`, `workflow` |
 | `webhook.received` (new) | An outside program (CI, a deploy tool) POSTs JSON to this workflow's inbox link. | `name`* | `body` |
 | `custom.<name>` (new) | Someone emitted that name (below). | `project` | `name`, `data`, `emitted_by`, `project` |
 | `workflow.run_finished` (new) | Another workflow's run ended. It counts as one level of depth. | `workflow`, `status` | `workflow`, `run`, `status` |
@@ -293,6 +294,24 @@ inside the loop guard of section 9: the event carries the emitter's depth and ch
   secrets are refused alike and slowed down per address; the body is JSON, at most
   16 KB, 60 a minute a link; it starts runs of that workflow only. A webhook that came
   while Xhaos was down is lost unless the sender retries.
+
+#### The Run button (`manual.run`)
+
+A workflow starts by hand with `manual.run`, an event kind like any other:
+
+```yaml
+events:
+  by_hand:
+    type: manual.run
+```
+
+The **Run** button on the workflow emits `manual.run` for that one workflow only
+(`by: owner`; an optional JSON box beside it is `event.data`). Nothing is broadcast: no
+other workflow hears it, and a `wait` hears it only in its own workflow's runs. The
+entry takes `where` and `concurrency` like the others. A workflow with no `manual.run`
+entry has the button disabled, with a tooltip that says to add one, and a link that
+inserts it. A workflow that is switched off is refused with a message. Limits: 16 KB
+and 60 a minute per workflow.
 
 ### 4.5 Actions
 

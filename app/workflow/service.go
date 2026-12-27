@@ -470,6 +470,36 @@ func (s *Service) Stop(ws string, id int64) error {
 	return s.eng.Stop(r)
 }
 
+// RunRequest is the Run button of a workflow.
+type RunRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	ID          int64  `json:"id"`
+	// Data is the JSON in the box (any JSON; empty is {}): event.data.
+	Data string `json:"data,omitempty"`
+}
+
+// Run starts a workflow by hand: it emits manual.run for that one workflow
+// (event.by is owner) and says what it started.
+func (s *Service) Run(req RunRequest) (EmitResult, error) {
+	if s.eng == nil {
+		return EmitResult{}, fmt.Errorf("%w: the engine is not running", apperr.Conflict)
+	}
+	r, err := getRow(s.db, req.WorkspaceID, req.ID)
+	if err != nil {
+		return EmitResult{}, err
+	}
+	var data any
+	if strings.TrimSpace(req.Data) != "" {
+		if len(req.Data) > MaxEmitBytes {
+			return EmitResult{}, fmt.Errorf("%w: the payload is %d bytes; at most %d KB", apperr.Invalid, len(req.Data), MaxEmitBytes>>10)
+		}
+		if err := json.Unmarshal([]byte(req.Data), &data); err != nil {
+			return EmitResult{}, fmt.Errorf("%w: the box is not JSON: %v", apperr.Invalid, err)
+		}
+	}
+	return s.eng.RunManual(r, data)
+}
+
 // FireRequest is the Fire button: emit a custom event as the owner.
 type FireRequest struct {
 	WorkspaceID string `json:"workspaceId"`

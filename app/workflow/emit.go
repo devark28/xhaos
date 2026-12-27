@@ -22,7 +22,7 @@ const (
 	ByAgent    = "agent"    // an agent, through its event_emit tool (Emitter.Agent is its number)
 	ByMCP      = "mcp"      // an MCP client, through its token (Emitter.Token is the token's name)
 	ByHTTP     = "http"     // a script or CI job, through POST /xhaos/events/custom/<name>
-	ByOwner    = "owner"    // the Fire button
+	ByOwner    = "owner"    // the Fire button (and the Run button: manual.run's `by`)
 	ByWorkflow = "workflow" // an event.emit action (Emitter.Workflow and Emitter.Run)
 )
 
@@ -187,6 +187,48 @@ func (e *Engine) EmitCustom(req EmitRequest) (EmitResult, error) {
 	res := EmitResult{EventID: ev.ID, Name: name, Runs: []int64{}}
 	started := e.dispatchEvent(ev, nil)
 	res.Runs, res.Refused = started.Runs, started.Refused
+	if res.Runs == nil {
+		res.Runs = []int64{}
+	}
+	res.Message = startedMessage(res.Runs, res.Refused)
+	return res, nil
+}
+
+// RunManual is the Run button: it starts the workflow's runs on its manual.run
+// entries, as the owner, and nothing else. A workflow with no such entry, or
+// one that is switched off, is told so.
+func (e *Engine) RunManual(row Row, data any) (EmitResult, error) {
+	w := e.workflowOf(row.Hash, row.Text)
+	if w == nil {
+		return EmitResult{}, fmt.Errorf("%w: the workflow cannot be read", apperr.Invalid)
+	}
+	has := false
+	for _, c := range w.Parts {
+		if c.Kind == "event" && c.Type == ManualRun {
+			has = true
+		}
+	}
+	switch {
+	case !has:
+		return EmitResult{}, fmt.Errorf("%w: %s has no manual.run event entry; add one to events: to run it by hand", apperr.Invalid, row.Slug)
+	case !row.Enabled:
+		return EmitResult{}, fmt.Errorf("%w: %s is switched off; switch it on to run it", apperr.Conflict, row.Slug)
+	case unsupported(w) != "":
+		return EmitResult{}, fmt.Errorf("%w: %s", apperr.Invalid, unsupported(w))
+	}
+	d, err := payload(data)
+	if err != nil {
+		return EmitResult{}, err
+	}
+	if !e.emitAllowed(row.WorkspaceID, ManualRun+"/"+row.Slug) {
+		return EmitResult{}, fmt.Errorf("%w: %s was run by hand %d times in the last minute; the limit is %d a minute", ErrTooMany, row.Slug, MaxEmitsPerMinute, MaxEmitsPerMinute)
+	}
+	ev := hook.Event{ID: newEventID(), Kind: ManualRun, WorkspaceID: row.WorkspaceID, At: e.Now(), Data: map[string]any{"by": ByOwner, "data": d, "workflow": row.Slug}}
+	if e.hooks != nil {
+		ev = e.hooks.RecordAlways(ev)
+	}
+	started := e.dispatchEvent(ev, func(r Row, _ *Part) bool { return r.ID == row.ID })
+	res := EmitResult{EventID: ev.ID, Name: ManualRun, Runs: started.Runs, Refused: started.Refused}
 	if res.Runs == nil {
 		res.Runs = []int64{}
 	}

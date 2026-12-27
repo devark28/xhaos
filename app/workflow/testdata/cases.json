@@ -98,7 +98,7 @@
   "problems": [
    {
     "level": "error",
-    "message": "Event “agent_finished” has unknown type “agent.finnished”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
+    "message": "Event “agent_finished” has unknown type “agent.finnished”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, manual.run, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
     "part": "agent_finished",
     "line": 4
    }
@@ -110,7 +110,7 @@
   "problems": [
    {
     "level": "error",
-    "message": "Event “agent_finished” has unknown type “custom.Deploy-Done”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
+    "message": "Event “agent_finished” has unknown type “custom.Deploy-Done”. Types: agent.created, agent.started, agent.turn_ended, agent.completed, agent.waiting, agent.terminated, agent.idle, worktree.created, provider.limit_warning, provider.limit_reached, provider.limit_reset, memory.saved, manual.run, webhook.received, workflow.run_finished, custom.<name>. A custom event is custom.<name>: lowercase letters, digits and _, starting with a letter.",
     "part": "agent_finished",
     "line": 4
    }

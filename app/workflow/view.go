@@ -25,12 +25,14 @@ var startable = map[string]bool{
 	hook.MemorySaved:          true,
 	hook.AgentIdle:            true,
 	WebhookReceived:           true,
+	ManualRun:                 true,
 	RunFinished:               true,
 }
 
 // The kinds the workflow engine makes itself.
 const (
 	WebhookReceived = "webhook.received"
+	ManualRun       = "manual.run"
 	RunFinished     = "workflow.run_finished"
 )
 
@@ -78,6 +80,9 @@ func (l Lookup) view(ev hook.Event) (view map[string]any, depth int, chain []str
 	case ev.Kind == RunFinished:
 		carried()
 		view["workflow"], view["run"], view["status"] = str("workflow"), d["run"], str("status")
+		return view, depth, chain
+	case ev.Kind == ManualRun:
+		view["by"], view["data"], view["workflow"] = str("by"), d["data"], str("workflow")
 		return view, depth, chain
 	case ev.Kind == WebhookReceived:
 		view["body"], view["name"], view["workflow"] = d["body"], str("name"), str("workflow")

@@ -100,6 +100,7 @@
                   "provider.limit_reached",
                   "provider.limit_reset",
                   "memory.saved",
+                  "manual.run",
                   "webhook.received",
                   "workflow.run_finished"
                 ]
@@ -436,6 +437,26 @@
               "properties": {
                 "type": {
                   "const": "memory.saved"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "type": {},
+                "where": {},
+                "concurrency": {}
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "manual.run"
                 }
               },
               "required": [
@@ -1138,6 +1159,7 @@
                             "provider.limit_reached",
                             "provider.limit_reset",
                             "memory.saved",
+                            "manual.run",
                             "webhook.received",
                             "workflow.run_finished"
                           ]
@@ -1881,6 +1903,64 @@
                         "properties": {
                           "event": {
                             "const": "memory.saved"
+                          }
+                        },
+                        "required": [
+                          "event"
+                        ]
+                      },
+                      "then": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "project"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "outcome"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "idle_for"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "provider"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "window"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "name"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "workflow"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "status"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "event": {
+                            "const": "manual.run"
                           }
                         },
                         "required": [

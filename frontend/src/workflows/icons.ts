@@ -28,6 +28,7 @@ export const typeIcons: Record<string, string> = {
   'provider.limit_reset': `${meter} M6 12h3`,
   'memory.saved': 'M6 3h9l4 4v14H6Z M9 12h7 M9 16h5',
   'custom.<name>': 'M5 5h14v14H5Z M9 12h6 M12 9v6',
+  'manual.run': 'M7 4l13 8-13 8Z',
   'webhook.received': 'M4 14v6h16v-6 M12 3v12 M8 11l4 4 4-4',
   'workflow.run_finished': 'M5 3v18 M5 4h13l-3 4 3 4H5',
 
