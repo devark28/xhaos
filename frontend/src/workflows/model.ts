@@ -36,7 +36,7 @@ export const ID = /^[a-z][a-z0-9_]*$/;
 export const SLUG = /^[a-z][a-z0-9-]*$/;
 const DURATION = /^(\d+[smhd])+$/;
 const MODEL = /^[\w.-]+\/[\w.:-]+$/;
-const ROOT_KEYS = ['workflow', 'name', 'description', 'enabled', 'vars', 'limits', 'events', 'actions', 'on_fail'];
+export const ROOT_KEYS = ['workflow', 'name', 'description', 'enabled', 'vars', 'limits', 'events', 'actions', 'on_fail'];
 const SECTIONS: [string, PartKind][] = [['events', 'event'], ['actions', 'action']];
 
 export const toList = (v: unknown): string[] => (v == null || v === '' ? [] : Array.isArray(v) ? v.map(String) : [String(v)]);

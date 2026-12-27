@@ -175,6 +175,11 @@ export const limitDefaults: Record<string, { value: string | number; help: strin
 };
 
 // The roots an expression may start from, and where each is valid.
+// What is under `event.agent` and `event.git`, for suggestions (the agentFields' help says it in words).
+export const eventSubFields: Record<string, string[]> = {
+  agent: ['id', 'title', 'parent', 'project', 'provider', 'model', 'origin', 'workflow'],
+  git: ['branch', 'worktree', 'head', 'changed_files'],
+};
 export const expressionRoots = ['event', 'incoming', 'actions', 'vars', 'run'];
 export const functions = ['len', 'startsWith', 'contains', 'endsWith'];
 export const runFields = ['id', 'started_by', 'visits', 'stopped_because', 'started_at'];
